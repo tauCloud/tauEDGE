@@ -215,6 +215,23 @@ struct network
     }
 };
 
+stack_config seeded_config()
+{
+    stack_config config;
+    config.seed = 1;
+    return config;
+}
+
+tcp_header header_of(std::uint32_t seq, std::uint32_t ack, std::uint8_t flags, std::uint16_t window = 0)
+{
+    tcp_header header;
+    header.seq = seq;
+    header.ack = ack;
+    header.flags = flags;
+    header.window = window;
+    return header;
+}
+
 const endpoint client{*ip_address::parse("10.0.0.2"), 40000};
 const endpoint server{*ip_address::parse("93.184.216.34"), 443};
 const endpoint client6{*ip_address::parse("fd00::2"), 40000};
@@ -569,9 +586,9 @@ TEST_CASE("closing a handle with unread data resets the peer")
 
 TEST_CASE("segments for unknown flows are answered with RST")
 {
-    stack net({.seed = 1});
+    stack net(seeded_config());
     std::vector<std::byte> packet;
-    build_tcp(packet, client, server, {.seq = 100, .ack = 5000, .flags = tcp_flag::ack, .window = 1000},
+    build_tcp(packet, client, server, header_of(100, 5000, tcp_flag::ack, 1000),
               bytes_of("x"));
     net.input(packet, {});
     auto reply = net.pop_output();
@@ -586,14 +603,14 @@ TEST_CASE("segments for unknown flows are answered with RST")
     CHECK(seg->destination_port == client.port);
 
     // An RST is never answered.
-    build_tcp(packet, client, server, {.seq = 1, .flags = tcp_flag::rst}, {});
+    build_tcp(packet, client, server, header_of(1, 0, tcp_flag::rst), {});
     net.input(packet, {});
     CHECK_FALSE(net.pop_output());
 }
 
 TEST_CASE("UDP datagrams in and out, ICMP echo")
 {
-    stack net({.seed = 1});
+    stack net(seeded_config());
     std::vector<std::byte> packet;
     build_udp(packet, client, server, bytes_of("query"));
     net.input(packet, {});
@@ -632,7 +649,7 @@ TEST_CASE("UDP datagrams in and out, ICMP echo")
 
 TEST_CASE("malformed, fragmented and unsupported packets are counted")
 {
-    stack net({.seed = 1});
+    stack net(seeded_config());
     std::vector<std::byte> garbage{std::byte{0x45}, std::byte{0}};
     net.input(garbage, {});
     std::vector<std::byte> packet;

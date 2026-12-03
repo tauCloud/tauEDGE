@@ -1,0 +1,440 @@
+#include <doctest/doctest.h>
+
+#include <tau/tun/device.hpp>
+#include <tau/tun/packet.hpp>
+#include <tau/tun/stack.hpp>
+
+#include <atomic>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <map>
+#include <random>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+using socket_type = SOCKET;
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+using socket_type = int;
+#endif
+
+using namespace tau::tun;
+using namespace std::chrono_literals;
+
+namespace
+{
+bool privileged()
+{
+    return std::getenv("TAU_TUN_PRIVILEGED") != nullptr;
+}
+
+std::span<const std::byte> bytes_of(std::string_view text)
+{
+    return std::as_bytes(std::span(text.data(), text.size()));
+}
+} // namespace
+
+TEST_CASE("ip_prefix")
+{
+    auto prefix = ip_prefix::parse("10.1.2.3/20");
+    REQUIRE(prefix);
+    CHECK(prefix->length == 20);
+    CHECK(prefix->network().to_string() == "10.1.0.0/20");
+    CHECK(prefix->contains(*ip_address::parse("10.1.15.255")));
+    CHECK_FALSE(prefix->contains(*ip_address::parse("10.1.16.0")));
+    CHECK_FALSE(prefix->contains(*ip_address::parse("::1")));
+    CHECK(ip_prefix::parse("fd00::1/64")->network().to_string() == "fd00::/64");
+    CHECK(ip_prefix::parse("192.0.2.1")->length == 32);
+    CHECK(ip_prefix::parse("::")->length == 128);
+    CHECK(ip_prefix::parse("0.0.0.0/0")->contains(*ip_address::parse("8.8.8.8")));
+    CHECK_FALSE(ip_prefix::parse("10.0.0.0/33"));
+    CHECK_FALSE(ip_prefix::parse("10.0.0.0/"));
+    CHECK_FALSE(ip_prefix::parse("nope/8"));
+}
+
+#ifndef _WIN32
+TEST_CASE("adopted descriptors: raw and address-family framing")
+{
+    for (auto mode : {framing::none, framing::address_family})
+    {
+        int pair[2];
+        REQUIRE(::socketpair(AF_UNIX, SOCK_DGRAM, 0, pair) == 0);
+        auto dev = device::adopt(pair[0], mode, 1500, true);
+        REQUIRE(dev);
+        std::array<std::byte, 2048> buffer{};
+        CHECK(dev->read(buffer).error() == std::make_error_code(std::errc::operation_would_block));
+
+        std::vector<std::byte> packet;
+        build_udp(packet, {*ip_address::parse("fd00::2"), 1}, {*ip_address::parse("fd00::1"), 2}, bytes_of("x"));
+        REQUIRE(dev->write(packet));
+        std::array<std::byte, 2048> raw{};
+        const auto received = ::recv(pair[1], raw.data(), raw.size(), 0);
+        if (mode == framing::none)
+        {
+            CHECK(static_cast<std::size_t>(received) == packet.size());
+        }
+        else
+        {
+            REQUIRE(static_cast<std::size_t>(received) == packet.size() + 4);
+            std::uint32_t family = 0;
+            std::memcpy(&family, raw.data(), 4);
+            CHECK(ntohl(family) == AF_INET6);
+        }
+        // And back: the peer writes a framed packet, the device strips the header.
+        std::vector<std::byte> framed;
+        if (mode == framing::address_family)
+        {
+            const std::uint32_t family = htonl(AF_INET6);
+            framed.resize(4);
+            std::memcpy(framed.data(), &family, 4);
+        }
+        framed.insert(framed.end(), packet.begin(), packet.end());
+        REQUIRE(::send(pair[1], framed.data(), framed.size(), 0) == static_cast<ssize_t>(framed.size()));
+        auto read = dev->read(buffer);
+        REQUIRE(read);
+        CHECK(*read == packet.size());
+        CHECK(std::memcmp(buffer.data(), packet.data(), packet.size()) == 0);
+        dev->close();
+        ::close(pair[1]);
+    }
+}
+#endif
+
+namespace
+{
+// Runs a stack on a real device in a thread: TCP echo for every connection, UDP echo for every datagram.
+class echo_service
+{
+public:
+    explicit echo_service(device& dev)
+        : device_(dev)
+        , stack_(make_config(dev.mtu()))
+        , thread_([this] { run(); })
+    {
+    }
+    ~echo_service()
+    {
+        stop_ = true;
+        thread_.join();
+    }
+
+    std::atomic<int> tcp_connections{0};
+    std::atomic<int> udp_datagrams{0};
+
+private:
+    static stack_config make_config(std::uint16_t mtu)
+    {
+        stack_config config;
+        config.mtu = mtu;
+        config.tcp.auto_accept = true;
+        return config;
+    }
+
+    void wait(std::chrono::milliseconds timeout)
+    {
+#ifdef _WIN32
+        ::WaitForSingleObject(device_.wait_handle(), static_cast<DWORD>(timeout.count()));
+#else
+        pollfd fd{device_.wait_handle(), POLLIN, 0};
+        ::poll(&fd, 1, static_cast<int>(timeout.count()));
+#endif
+    }
+
+    void run()
+    {
+        std::array<std::byte, 65536> buffer{};
+        while (!stop_)
+        {
+            auto now = clock::now();
+            auto timeout = 10ms;
+            if (auto deadline = stack_.next_deadline())
+            {
+                timeout = std::clamp(std::chrono::duration_cast<std::chrono::milliseconds>(*deadline - now), 0ms, 10ms);
+            }
+            wait(timeout);
+            now = clock::now();
+            for (;;)
+            {
+                auto read = device_.read(buffer);
+                if (!read)
+                {
+                    break;
+                }
+                stack_.input(std::span(buffer).first(*read), now);
+            }
+            stack_.advance(now);
+            while (auto event = stack_.pop_event())
+            {
+                handle(*event, now);
+            }
+            for (auto& [id, pending] : pending_)
+            {
+                flush(id, pending, now);
+            }
+            while (auto packet = stack_.pop_output())
+            {
+                for (int attempt = 0; attempt < 100; ++attempt)
+                {
+                    if (device_.write(*packet))
+                    {
+                        break;
+                    }
+                    std::this_thread::sleep_for(1ms);
+                }
+                stack_.recycle(std::move(*packet));
+            }
+        }
+    }
+
+    void flush(connection_id id, std::deque<std::byte>& pending, time_point now)
+    {
+        while (!pending.empty())
+        {
+            std::vector<std::byte> chunk(pending.begin(),
+                                         pending.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(
+                                                               pending.size(), 16384)));
+            const auto sent = stack_.tcp_send(id, chunk, now);
+            pending.erase(pending.begin(), pending.begin() + static_cast<std::ptrdiff_t>(sent));
+            if (sent < chunk.size())
+            {
+                return;
+            }
+        }
+        if (stack_.tcp_eof(id) && !shut_.contains(id))
+        {
+            shut_[id] = true;
+            stack_.tcp_shutdown(id, now);
+        }
+    }
+
+    void handle(const stack_event& event, time_point now)
+    {
+        switch (event.type)
+        {
+        case stack_event::kind::tcp_incoming:
+            ++tcp_connections;
+            break;
+        case stack_event::kind::tcp_readable:
+        {
+            auto& pending = pending_[event.connection];
+            std::array<std::byte, 16384> chunk{};
+            while (const auto n = stack_.tcp_receive(event.connection, chunk, now))
+            {
+                pending.insert(pending.end(), chunk.begin(), chunk.begin() + static_cast<std::ptrdiff_t>(n));
+            }
+            flush(event.connection, pending, now);
+            break;
+        }
+        case stack_event::kind::tcp_closed:
+            pending_.erase(event.connection);
+            shut_.erase(event.connection);
+            break;
+        case stack_event::kind::udp_datagram:
+            ++udp_datagrams;
+            stack_.udp_send(event.destination, event.source, event.payload);
+            break;
+        default:
+            break;
+        }
+    }
+
+    device& device_;
+    stack stack_;
+    std::map<connection_id, std::deque<std::byte>> pending_;
+    std::map<connection_id, bool> shut_;
+    std::atomic<bool> stop_{false};
+    std::thread thread_;
+};
+
+#ifdef _WIN32
+void close_socket(socket_type s)
+{
+    ::closesocket(s);
+}
+constexpr socket_type bad_socket = INVALID_SOCKET;
+#else
+void close_socket(socket_type s)
+{
+    ::close(s);
+}
+constexpr socket_type bad_socket = -1;
+#endif
+
+sockaddr_storage make_address(const char* text, std::uint16_t port, socklen_t& length)
+{
+    sockaddr_storage storage{};
+    if (std::strchr(text, ':'))
+    {
+        auto* in6 = reinterpret_cast<sockaddr_in6*>(&storage);
+        in6->sin6_family = AF_INET6;
+        in6->sin6_port = htons(port);
+        ::inet_pton(AF_INET6, text, &in6->sin6_addr);
+        length = sizeof(sockaddr_in6);
+    }
+    else
+    {
+        auto* in = reinterpret_cast<sockaddr_in*>(&storage);
+        in->sin_family = AF_INET;
+        in->sin_port = htons(port);
+        ::inet_pton(AF_INET, text, &in->sin_addr);
+        length = sizeof(sockaddr_in);
+    }
+    return storage;
+}
+
+void set_timeout(socket_type s, int seconds)
+{
+#ifdef _WIN32
+    DWORD value = static_cast<DWORD>(seconds * 1000);
+#else
+    timeval value{seconds, 0};
+#endif
+    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&value), sizeof(value));
+    ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&value), sizeof(value));
+}
+
+// Kernel TCP client: send `data`, half-close, read the echo to EOF.
+std::vector<std::byte> kernel_tcp_echo(const char* host, std::uint16_t port, const std::vector<std::byte>& data)
+{
+    socklen_t length = 0;
+    const auto address = make_address(host, port, length);
+    socket_type s = bad_socket;
+    // Fresh addresses (IPv6 in particular) can take a moment to become usable.
+    for (int attempt = 0; attempt < 50; ++attempt)
+    {
+        s = ::socket(address.ss_family, SOCK_STREAM, 0);
+        REQUIRE(s != bad_socket);
+        set_timeout(s, 10);
+        if (::connect(s, reinterpret_cast<const sockaddr*>(&address), length) == 0)
+        {
+            break;
+        }
+        close_socket(s);
+        s = bad_socket;
+        std::this_thread::sleep_for(100ms);
+    }
+    REQUIRE_MESSAGE(s != bad_socket, "connect to ", host, " failed");
+    std::thread writer([&] {
+        std::size_t offset = 0;
+        while (offset < data.size())
+        {
+            const auto n = ::send(s, reinterpret_cast<const char*>(data.data() + offset),
+                                  static_cast<int>(std::min<std::size_t>(data.size() - offset, 65536)), 0);
+            if (n <= 0)
+            {
+                break;
+            }
+            offset += static_cast<std::size_t>(n);
+        }
+#ifdef _WIN32
+        ::shutdown(s, SD_SEND);
+#else
+        ::shutdown(s, SHUT_WR);
+#endif
+    });
+    std::vector<std::byte> echoed;
+    std::array<char, 65536> buffer{};
+    for (;;)
+    {
+        const auto n = ::recv(s, buffer.data(), static_cast<int>(buffer.size()), 0);
+        if (n <= 0)
+        {
+            break;
+        }
+        const auto* first = reinterpret_cast<const std::byte*>(buffer.data());
+        echoed.insert(echoed.end(), first, first + n);
+    }
+    writer.join();
+    close_socket(s);
+    return echoed;
+}
+
+std::string kernel_udp_echo(const char* host, std::uint16_t port, std::string_view message)
+{
+    socklen_t length = 0;
+    const auto address = make_address(host, port, length);
+    socket_type s = ::socket(address.ss_family, SOCK_DGRAM, 0);
+    REQUIRE(s != bad_socket);
+    set_timeout(s, 2);
+    std::string reply;
+    for (int attempt = 0; attempt < 10 && reply.empty(); ++attempt)
+    {
+        ::sendto(s, message.data(), static_cast<int>(message.size()), 0, reinterpret_cast<const sockaddr*>(&address),
+                 length);
+        std::array<char, 2048> buffer{};
+        const auto n = ::recv(s, buffer.data(), static_cast<int>(buffer.size()), 0);
+        if (n > 0)
+        {
+            reply.assign(buffer.data(), static_cast<std::size_t>(n));
+        }
+    }
+    close_socket(s);
+    return reply;
+}
+
+device_config test_device_config()
+{
+    device_config config;
+#if defined(__linux__) || defined(__FreeBSD__)
+    config.name = "tautest0";
+#elif defined(_WIN32)
+    config.name = "tauEDGE-test";
+#endif
+    config.mtu = 1400;
+    config.addresses = {*ip_prefix::parse("10.77.0.1/24"), *ip_prefix::parse("fd77::1/64")};
+    config.routes = {*ip_prefix::parse("10.78.0.0/24"), *ip_prefix::parse("fd78::/64")};
+    return config;
+}
+} // namespace
+
+// Needs root/administrator (and wintun.dll on Windows): set TAU_TUN_PRIVILEGED=1 to run.
+TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privileged()))
+{
+#ifdef _WIN32
+    WSADATA wsa;
+    REQUIRE(::WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
+    auto dev = device::create(test_device_config());
+    REQUIRE_MESSAGE(dev, (dev ? "" : dev.error().message()));
+    MESSAGE("created ", dev->name(), " index ", dev->index());
+    {
+        echo_service service(*dev);
+        std::mt19937 random(42);
+        std::vector<std::byte> data(2 * 1024 * 1024);
+        for (auto& b : data)
+        {
+            b = static_cast<std::byte>(random());
+        }
+        for (const char* host : {"10.78.0.5", "fd78::5"})
+        {
+            CAPTURE(host);
+            const auto echoed = kernel_tcp_echo(host, 7000, data);
+            CHECK(echoed.size() == data.size());
+            CHECK((echoed == data));
+            CHECK(kernel_udp_echo(host, 5353, "hello tun") == "hello tun");
+        }
+        CHECK(service.tcp_connections >= 2);
+        CHECK(service.udp_datagrams >= 2);
+    }
+    dev->close();
+#ifdef _WIN32
+    ::WSACleanup();
+#endif
+}

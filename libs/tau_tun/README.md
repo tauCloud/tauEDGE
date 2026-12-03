@@ -27,13 +27,30 @@ the stack runs on any event loop and tests run in simulated time.
 Parsers and builders for IPv4/IPv6 (with extension headers), TCP (with options), UDP and ICMP, and RFC 1071
 checksum helpers.
 
-## Devices
+## Devices (`<tau/tun/device.hpp>`)
 
-Not implemented yet: Linux `/dev/net/tun` + rtnetlink, macOS `utun`, FreeBSD `/dev/tun`, Windows Wintun,
-Android `VpnService` and iOS `NEPacketTunnelProvider` descriptors.
+`device::create()` makes and configures an interface (MTU, addresses, routes, up); routes go away with it.
+`device::adopt()` wraps a descriptor the system VPN framework created. Devices are non-blocking: wait on
+`wait_handle()` (a descriptor, or a Win32 event on Windows) and `read()` until `operation_would_block`.
+
+| Platform | Creation | Configuration | Framing |
+|---|---|---|---|
+| Linux | `/dev/net/tun`, `IFF_TUN | IFF_NO_PI | IFF_MULTI_QUEUE`; `open_queue()` adds queues | rtnetlink | none |
+| macOS | `utun` kernel control socket | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
+| FreeBSD | cloned `/dev/tun`, `TUNSIFHEAD`; destroyed on close | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
+| Windows | Wintun (`wintun.dll` loaded at run time, shipped separately) | IP Helper API | none |
+| Android | `adopt()` the `VpnService` descriptor | `VpnService.Builder` | none |
+| iOS | `adopt(find_utun_descriptor())` in a packet tunnel provider | `NEPacketTunnelNetworkSettings` | 4-byte AF |
+
+Creating devices needs root/administrator (Linux: `CAP_NET_ADMIN`). DNS settings are not handled here yet.
 
 ## Tests
 
 `xmake test tau_tun_tests/*` runs two stacks against each other over a simulated link with loss, reordering
 and latency. `TAU_TUN_SEEDS=300` widens the randomized sweep, `TAU_TUN_PROFILE=<seed>:<index>` runs one
 combination, and `TAU_TUN_TRACE=1` prints every packet.
+
+With root/administrator rights, `TAU_TUN_PRIVILEGED=1` enables a test that creates a real device, routes two
+prefixes into it and runs kernel TCP (2 MiB echo) and UDP over IPv4 and IPv6 through the stack. CI runs it on
+Linux, macOS, Windows (with Wintun) and FreeBSD. The library also builds on its own:
+`xmake f -P libs/tau_tun -y && xmake build -P libs/tau_tun tau_tun_tests`.

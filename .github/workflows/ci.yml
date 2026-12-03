@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 concurrency:
@@ -23,7 +22,7 @@ jobs:
       matrix:
         include:
           - os: ubuntu-24.04
-            toolchain: --cc=gcc-14 --cxx=g++-14
+            toolchain: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
           - os: macos-15
             toolchain: ""
           - os: windows-2025
@@ -44,6 +43,73 @@ jobs:
         run: xmake build -a -y
       - name: Test
         run: xmake test
+
+  # tau_tun on its own (it has no dependencies), including the privileged test that creates a real TUN
+  # device and runs kernel TCP/UDP through the userspace stack.
+  tun-devices:
+    name: tun devices (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            toolchain: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
+            run: sudo TAU_TUN_PRIVILEGED=1
+          - os: macos-15
+            toolchain: ""
+            run: sudo TAU_TUN_PRIVILEGED=1
+          - os: windows-2025
+            toolchain: ""
+            run: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Install GCC 14
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y g++-14
+      - name: Build
+        run: |
+          xmake f -P libs/tau_tun -m release -y ${{ matrix.toolchain }}
+          xmake build -P libs/tau_tun -y tau_tun_tests
+      - name: Test (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          binary=$(find libs/tau_tun/build -type f -name tau_tun_tests | head -1)
+          ${{ matrix.run }} "$binary"
+      - name: Fetch Wintun
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest https://www.wintun.net/builds/wintun-0.14.1.zip -OutFile wintun.zip
+          $hash = (Get-FileHash wintun.zip -Algorithm SHA256).Hash
+          Write-Host "wintun-0.14.1.zip SHA256 $hash"
+          if ($hash -ne '07C256185D6EE3652E09FA55C0B673E2624B565E02C4B9091C79CA7D2F24EF51') { throw 'unexpected wintun.zip hash' }
+          Expand-Archive wintun.zip -DestinationPath wintun
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path libs/tau_tun/build -Filter tau_tun_tests.exe | Select-Object -First 1
+          Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
+          $env:TAU_TUN_PRIVILEGED = '1'
+          & $binary.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+  tun-devices-freebsd:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: vmactions/freebsd-vm@v1
+        with:
+          usesh: true
+          prepare: pkg install -y xmake-io git
+          run: |
+            xmake f -P libs/tau_tun -m release -y --root
+            xmake build -P libs/tau_tun -y --root tau_tun_tests
+            TAU_TUN_PRIVILEGED=1 "$(find libs/tau_tun/build -type f -name tau_tun_tests | head -1)"
 
   # Platforms where the PACE package cannot be installed yet (TabNahida/PACE#42) or that lack a hosted
   # runner: check the C++23 + glaze toolchain only.

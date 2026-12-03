@@ -62,13 +62,14 @@ TEST_CASE("TCP build and parse round trip with options, IPv4 and IPv6")
     for (const auto& [from, to] : {std::pair{client, server}, std::pair{client6, server6}})
     {
         std::vector<std::byte> packet;
-        tcp_header header{.seq = 0x01020304,
-                          .ack = 0xa0b0c0d0,
-                          .flags = tcp_flag::syn | tcp_flag::ack,
-                          .window = 65535,
-                          .mss = 1460,
-                          .window_scale = 7,
-                          .sack_permitted = true};
+        tcp_header header;
+        header.seq = 0x01020304;
+        header.ack = 0xa0b0c0d0;
+        header.flags = tcp_flag::syn | tcp_flag::ack;
+        header.window = 65535;
+        header.mss = 1460;
+        header.window_scale = 7;
+        header.sack_permitted = true;
         build_tcp(packet, from, to, header, bytes_of("hello"));
         auto ip = parse_ip(packet);
         REQUIRE(ip);
