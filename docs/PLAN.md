@@ -59,7 +59,7 @@ v3 的变化：
 | [#38](https://github.com/TabNahida/PACE/issues/38) | 原生 TLS：ClientHello 指纹模板；发送前改 session_id、读临时 key share 的钩子 | ⏳ REALITY 客户端和 uTLS 依赖它 |
 | [#39](https://github.com/TabNahida/PACE/issues/39) | 原生 TLS：在 record 边界脱离 TLS，交回未处理的传输层字节 | ⏳ XTLS Vision 依赖它 |
 | [#40](https://github.com/TabNahida/PACE/issues/40) | `pace::crypto` 补齐 SHA-1/MD5/SHA-512、BLAKE2s/b、BLAKE3、PBKDF2、AES-ECB/CFB/CBC、XChaCha20-Poly1305、MODP/ECP DH、raw Ed25519、增量哈希 | ⏳ WireGuard、IKEv2、Hy2 Salamander、SS、VMess、frp、VLESS 非 UUID id 依赖它 |
-| [#41](https://github.com/TabNahida/PACE/issues/41) | 包配置暴露 `cxxstandard`（目前固定按 C++20 编译） | ⏳ tauEDGE 是 C++23，暂时混用 |
+| [#41](https://github.com/TabNahida/PACE/issues/41) | 包配置暴露 `cxxstandard` | ✅ 已关闭；包配方迁到 `TabNahida/repo-xmake`，tauEDGE 以 `cxxstandard = "cxx23"` 引入 |
 | [#42](https://github.com/TabNahida/PACE/issues/42) | 包支持 `android` / `iphoneos` 安装 | ⏳ 移动端构建依赖它 |
 
 ### 2.2 直接复用的 PACE 能力
@@ -406,7 +406,7 @@ tauEDGE/
 
 ```lua
 set_languages("cxx23")
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace", {configs = {tls = true, native_tls = true, crypto = "openssl",
                                  quic = true, quic_backend = "native", http2 = true, http3 = true,
                                  websocket = true, dns = true, proxy = true}})
@@ -416,7 +416,7 @@ add_requires("glaze")
 - **开发时**把 PACE 仓库地址指向本地 `../../PACE`。
 - **PACE 编译选项**（M0 核对结果）：
   - `certificate_compression = "brotli"` 已在包配置里暴露并启用。
-  - `cxxstandard` 没有暴露，包固定按 C++20 编译（#41）。
+  - `cxxstandard` 已由 #41 加入，tauEDGE 用 C++23 构建 PACE。
   - 包还不支持 Android/iOS（#42），这两个平台目前只跑 `tests/toolchain` 的工具链探针。
 - **glaze**（M0 核对结果）：v9.1.0 能读写 TOML，`[[array]]`、嵌套可选表、未知键报错都正常。写出时可选子表输出为行内表。
 

@@ -15,10 +15,11 @@ end
 
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 
--- PACE doubles as an xmake package repository. For a local checkout set
+-- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
-add_repositories("pace https://github.com/TabNahida/PACE.git main")
+add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace 1.0.0-beta.1", {configs = {
+    cxxstandard = "cxx23", -- same standard as tauEDGE (TabNahida/PACE#41)
     tls = true, native_tls = true, crypto = "openssl", certificate_compression = "brotli",
     quic = true, quic_backend = "native",
     http2 = true, http3 = true, websocket = true,
