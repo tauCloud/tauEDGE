@@ -200,7 +200,10 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 - **未做**：
   - TSO/GRO 等更深的优化；计时器从 O(连接数) 扫描改成定时器轮。
   - PAWS（时间戳防回绕）。
-  - DNS 设置（设备层）。
+- **DNS 设置（v3.5）**：全局和分流两种模式。
+  - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；macOS 用 SystemConfiguration；Windows 用接口 DNS 加 NRPT 规则。
+  - 特权测试验证系统解析器确实把查询送进了 TUN。
+  - Android/iOS 由系统 VPN 框架负责；FreeBSD 留到 M9。
 
 **设备层（v3.3）**：
 - **六个平台都已实现**，具体做法见 §6.1。Windows 用 mingw 做过编译检查，iOS 做过语法检查，macOS 本机构建和单测通过。

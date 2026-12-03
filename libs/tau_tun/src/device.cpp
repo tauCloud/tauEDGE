@@ -23,6 +23,35 @@ std::array<std::uint8_t, 16> prefix_mask(ip_version version, std::uint8_t length
 }
 } // namespace detail
 
+std::optional<std::string> detail::normalize_domain(std::string_view domain)
+{
+    while (domain.starts_with('.'))
+    {
+        domain.remove_prefix(1);
+    }
+    while (domain.ends_with('.'))
+    {
+        domain.remove_suffix(1);
+    }
+    if (domain.empty() || domain.size() > 253)
+    {
+        return std::nullopt;
+    }
+    std::string out;
+    out.reserve(domain.size());
+    for (char c : domain)
+    {
+        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' ||
+                        c == '.' || c == '_';
+        if (!ok)
+        {
+            return std::nullopt;
+        }
+        out += static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+    }
+    return out;
+}
+
 std::optional<ip_prefix> ip_prefix::parse(std::string_view text)
 {
     const auto slash = text.find('/');
@@ -114,7 +143,58 @@ std::expected<device, std::error_code> device::create(const device_config& confi
     {
         return std::unexpected(impl.error());
     }
-    return device(std::move(*impl));
+    device result(std::move(*impl));
+    if (config.dns)
+    {
+        if (auto applied = result.set_dns(*config.dns); !applied)
+        {
+            return std::unexpected(applied.error());
+        }
+    }
+    return result;
+}
+
+std::expected<void, std::error_code> device::set_dns(const dns_settings& settings)
+{
+    if (!impl_)
+    {
+        return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
+    }
+    if (settings.servers.empty())
+    {
+        return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+    }
+    dns_settings normalized;
+    normalized.servers = settings.servers;
+    for (const auto* list : {&settings.search_domains, &settings.match_domains})
+    {
+        for (const auto& domain : *list)
+        {
+            auto clean = detail::normalize_domain(domain);
+            if (!clean)
+            {
+                return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            }
+            (list == &settings.search_domains ? normalized.search_domains : normalized.match_domains)
+                .push_back(std::move(*clean));
+        }
+    }
+    clear_dns();
+    if (auto error = detail::apply_dns(*impl_, normalized))
+    {
+        return std::unexpected(error);
+    }
+    return {};
+}
+
+void device::clear_dns() noexcept
+{
+    if (impl_ && impl_->dns_revert)
+    {
+        auto revert = std::move(impl_->dns_revert);
+        impl_->dns_revert = nullptr;
+        revert();
+    }
 }
 
 native_handle device::wait_handle() const noexcept
@@ -161,6 +241,7 @@ std::expected<void, std::error_code> device::write(std::span<const std::byte> pa
 
 void device::close() noexcept
 {
+    clear_dns();
     if (impl_)
     {
         detail::close_device(*impl_);

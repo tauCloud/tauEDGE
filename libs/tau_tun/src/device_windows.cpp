@@ -252,6 +252,7 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     impl->handle = api->get_read_wait_event(session);
     impl->name = name;
     impl->mtu = config.mtu;
+    impl->luid = luid.Value;
     NET_IFINDEX index = 0;
     if (::ConvertInterfaceLuidToIndex(&luid, &index) == NO_ERROR)
     {

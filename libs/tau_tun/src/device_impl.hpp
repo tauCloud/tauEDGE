@@ -6,6 +6,8 @@
 
 #include <array>
 #include <functional>
+#include <optional>
+#include <string_view>
 
 namespace tau::tun
 {
@@ -25,6 +27,11 @@ struct device::implementation
     std::uint32_t index = 0;
     /// Platform teardown run by close() before the descriptor is released (e.g. FreeBSD SIOCIFDESTROY).
     std::function<void()> on_close;
+    /// Undoes the active DNS settings; run by clear_dns() and close().
+    std::function<void()> dns_revert;
+#ifdef _WIN32
+    std::uint64_t luid = 0;
+#endif
 };
 
 namespace detail
@@ -36,6 +43,12 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
 std::expected<std::size_t, std::error_code> read_packet(device::implementation& impl, std::span<std::byte> buffer);
 std::expected<void, std::error_code> write_packet(device::implementation& impl, std::span<const std::byte> packet);
 void close_device(device::implementation& impl) noexcept;
+
+/// Per platform (dns_linux.cpp, dns_apple.cpp, dns_windows.cpp, dns_unsupported.cpp). On success it sets
+/// impl.dns_revert; the caller has already reverted earlier settings.
+std::error_code apply_dns(device::implementation& impl, const dns_settings& settings);
+/// Lower-case, without leading/trailing dots; nullopt for an invalid name.
+std::optional<std::string> normalize_domain(std::string_view domain);
 
 /// Contiguous network mask bytes for a prefix length.
 std::array<std::uint8_t, 16> prefix_mask(ip_version version, std::uint8_t length) noexcept;

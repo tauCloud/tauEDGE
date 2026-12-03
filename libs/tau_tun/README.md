@@ -45,7 +45,20 @@ checksum helpers.
 | Android | `adopt()` the `VpnService` descriptor | `VpnService.Builder` | none |
 | iOS | `adopt(find_utun_descriptor())` in a packet tunnel provider | `NEPacketTunnelNetworkSettings` | 4-byte AF |
 
-Creating devices needs root/administrator (Linux: `CAP_NET_ADMIN`). DNS settings are not handled here yet.
+Creating devices needs root/administrator (Linux: `CAP_NET_ADMIN`).
+
+### DNS
+
+`device_config::dns` or `device::set_dns()` points the system resolver at servers reached through the device,
+either for every name (full tunnel) or only for match domains (split DNS); `clear_dns()` and `close()` revert.
+
+| Platform | Mechanism | Crash cleanup |
+|---|---|---|
+| Linux | systemd-resolved link DNS and routing domains (`~.` for a full tunnel) via `resolvectl`; without it, a full tunnel replaces `/etc/resolv.conf` (split DNS unsupported) | resolved forgets the link with the interface; a saved resolv.conf is restored on the next `set_dns` |
+| macOS | SystemConfiguration: a supplemental resolver for split DNS; the primary service's resolvers for a full tunnel | supplemental keys vanish with the process; the primary override lasts until the next network change |
+| Windows | `SetInterfaceDnsSettings` plus volatile NRPT rules (`.domain`, or `.` for a full tunnel) | stale rules for the device name are removed on the next `set_dns`; volatile keys vanish at reboot |
+| Android / iOS / FreeBSD | not handled here (VpnService / NEPacketTunnelNetworkSettings; FreeBSD later) | |
+
 
 ## Performance
 
@@ -60,6 +73,8 @@ and latency. `TAU_TUN_SEEDS=300` widens the randomized sweep, `TAU_TUN_PROFILE=<
 combination, and `TAU_TUN_TRACE=1` prints every packet.
 
 With root/administrator rights, `TAU_TUN_PRIVILEGED=1` enables a test that creates a real device, routes two
-prefixes into it and runs kernel TCP (2 MiB echo) and UDP over IPv4 and IPv6 through the stack. CI runs it on
+prefixes into it and runs kernel TCP (2 MiB echo) and UDP (including 4000-byte fragmented datagrams) over IPv4
+and IPv6 through the stack, then checks that the system resolver sends split-DNS and full-tunnel queries to a DNS
+responder running on the stack. CI runs it on
 Linux, macOS and Windows (with Wintun); FreeBSD comes later. The library also builds on its own:
 `xmake f -P libs/tau_tun -y && xmake build -P libs/tau_tun tau_tun_tests`.

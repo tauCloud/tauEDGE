@@ -27,6 +27,7 @@
 using socket_type = SOCKET;
 #else
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -111,6 +112,12 @@ TEST_CASE("adopted descriptors: raw and address-family framing")
         REQUIRE(read);
         CHECK(*read == packet.size());
         CHECK(std::memcmp(buffer.data(), packet.data(), packet.size()) == 0);
+        // DNS needs a named interface; arguments are validated first.
+        CHECK(dev->set_dns(dns_settings{}).error() == std::make_error_code(std::errc::invalid_argument));
+        CHECK(dev->set_dns(dns_settings{{*ip_address::parse("10.0.0.53")}, {}, {"bad domain"}}).error() ==
+              std::make_error_code(std::errc::invalid_argument));
+        CHECK(dev->set_dns(dns_settings{{*ip_address::parse("10.0.0.53")}, {}, {}}).error() ==
+              std::make_error_code(std::errc::operation_not_supported));
         dev->close();
         ::close(pair[1]);
     }
@@ -137,8 +144,54 @@ public:
 
     std::atomic<int> tcp_connections{0};
     std::atomic<int> udp_datagrams{0};
+    std::atomic<int> dns_queries{0};
+    /// The address every A query is answered with.
+    static constexpr std::array<std::uint8_t, 4> answer_address{10, 78, 0, 99};
 
 private:
+    // A minimal authoritative answer: A queries get answer_address, everything else NOERROR without records.
+    static std::optional<std::vector<std::byte>> answer_dns(const std::vector<std::byte>& query)
+    {
+        if (query.size() < 12)
+        {
+            return std::nullopt;
+        }
+        std::size_t position = 12;
+        while (position < query.size() && query[position] != std::byte{0})
+        {
+            position += 1 + std::to_integer<std::size_t>(query[position]);
+        }
+        if (position + 5 > query.size())
+        {
+            return std::nullopt;
+        }
+        const std::size_t question_end = position + 5; // root label, type, class
+        const bool type_a = query[position + 1] == std::byte{0} && query[position + 2] == std::byte{1};
+        std::vector<std::byte> answer(query.begin(), query.begin() + static_cast<std::ptrdiff_t>(question_end));
+        answer[2] = std::byte{0x81}; // response, recursion desired
+        answer[3] = std::byte{0x80}; // recursion available, NOERROR
+        answer[4] = std::byte{0};
+        answer[5] = std::byte{1}; // one question
+        answer[6] = std::byte{0};
+        answer[7] = type_a ? std::byte{1} : std::byte{0};
+        for (int i = 8; i < 12; ++i)
+        {
+            answer[static_cast<std::size_t>(i)] = std::byte{0}; // no authority or additional records
+        }
+        if (type_a)
+        {
+            for (int value : {0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 5, 0, 4})
+            {
+                answer.push_back(static_cast<std::byte>(value)); // name pointer, A, IN, TTL 5, length 4
+            }
+            for (auto octet : answer_address)
+            {
+                answer.push_back(static_cast<std::byte>(octet));
+            }
+        }
+        return answer;
+    }
+
     static stack_config make_config(std::uint16_t mtu)
     {
         stack_config config;
@@ -247,6 +300,15 @@ private:
             shut_.erase(event.connection);
             break;
         case stack_event::kind::udp_datagram:
+            if (event.destination.port == 53)
+            {
+                ++dns_queries;
+                if (auto answer = answer_dns(event.payload))
+                {
+                    stack_.udp_send(event.destination, event.source, *answer);
+                }
+                break;
+            }
             ++udp_datagrams;
             stack_.udp_send(event.destination, event.source, event.payload);
             break;
@@ -389,6 +451,30 @@ std::string kernel_udp_echo(const char* host, std::uint16_t port, std::string_vi
     return reply;
 }
 
+// Resolves `name` to IPv4 through the system resolver, retrying while new settings propagate.
+std::string system_resolve(const char* name)
+{
+    for (int attempt = 0; attempt < 30; ++attempt)
+    {
+        addrinfo hints{};
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        addrinfo* result = nullptr;
+        if (::getaddrinfo(name, nullptr, &hints, &result) == 0 && result)
+        {
+            char text[INET_ADDRSTRLEN] = {};
+            ::inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(result->ai_addr)->sin_addr, text, sizeof(text));
+            ::freeaddrinfo(result);
+            if (std::string_view(text) == "10.78.0.99")
+            {
+                return text;
+            }
+        }
+        std::this_thread::sleep_for(500ms);
+    }
+    return {};
+}
+
 device_config test_device_config()
 {
     device_config config;
@@ -400,6 +486,8 @@ device_config test_device_config()
     config.mtu = 1400;
     config.addresses = {*ip_prefix::parse("10.77.0.1/24"), *ip_prefix::parse("fd77::1/64")};
     config.routes = {*ip_prefix::parse("10.78.0.0/24"), *ip_prefix::parse("fd78::/64")};
+    // Split DNS for tau.test, answered by the stack itself (10.78.0.53 is routed into the device).
+    config.dns = dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {"tau.test"}};
     return config;
 }
 } // namespace
@@ -436,6 +524,14 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         }
         CHECK(service.tcp_connections >= 2);
         CHECK(service.udp_datagrams >= 4);
+
+        // Split DNS: the system resolver sends tau.test queries into the tunnel.
+        CHECK(system_resolve("probe.tau.test") == "10.78.0.99");
+        // Full tunnel: every name goes to the tunnel's server.
+        REQUIRE(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {}}));
+        CHECK(system_resolve("full-tunnel-check.example") == "10.78.0.99");
+        dev->clear_dns();
+        CHECK(service.dns_queries >= 2);
     }
     dev->close();
 #ifdef _WIN32

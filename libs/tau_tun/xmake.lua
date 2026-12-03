@@ -21,8 +21,10 @@ target("tau_tun")
     add_includedirs("include", {public = true})
     add_headerfiles("include/(tau/tun/**.hpp)")
     if is_plat("windows", "mingw") then
-        add_syslinks("iphlpapi", {public = true})
+        add_syslinks("iphlpapi", "advapi32", {public = true})
         add_defines("_WIN32_WINNT=0x0A00")
+    elseif is_plat("macosx") then
+        add_frameworks("SystemConfiguration", "CoreFoundation", {public = true})
     end
 target_end()
 

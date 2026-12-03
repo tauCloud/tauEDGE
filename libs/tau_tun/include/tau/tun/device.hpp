@@ -46,6 +46,16 @@ enum class framing
     address_family, ///< A 4-byte big-endian address family before each packet (macOS/iOS utun, BSD tun).
 };
 
+/// Resolver settings routed through the device.
+struct dns_settings
+{
+    std::vector<ip_address> servers;
+    std::vector<std::string> search_domains;
+    /// Empty: the servers answer every query (full tunnel). Otherwise only these domains and their subdomains
+    /// use them (split DNS); everything else keeps the system's resolvers.
+    std::vector<std::string> match_domains;
+};
+
 struct device_config
 {
     /// Interface name. Linux/FreeBSD/Windows use it as given (Linux accepts a "%d" pattern; empty means "tau%d").
@@ -58,6 +68,8 @@ struct device_config
     std::vector<ip_prefix> routes;
     /// Windows: the adapter's tunnel type shown by the system.
     std::string tunnel_type = "tauEDGE";
+    /// Applied after the interface is up; reverted when the device closes.
+    std::optional<dns_settings> dns;
 };
 
 /// A TUN interface: IP packets in and out, non-blocking.
@@ -92,6 +104,21 @@ public:
     /// Open another queue of a multi-queue interface (created with IFF_MULTI_QUEUE), for one reader per thread.
     [[nodiscard]] std::expected<device, std::error_code> open_queue() const;
 #endif
+
+    /// Point the system resolver at `settings`, replacing earlier settings of this device. Reverted by
+    /// clear_dns() or close().
+    ///
+    /// - Linux: systemd-resolved per-link servers and routing domains ("~." for a full tunnel). Without
+    ///   systemd-resolved, a full tunnel replaces /etc/resolv.conf (backed up, restored on close and on the next
+    ///   start after a crash); split DNS then reports `operation_not_supported`.
+    /// - macOS: SystemConfiguration. Split DNS adds a supplemental resolver that disappears with the process; a
+    ///   full tunnel overrides the primary service's resolvers until close (or the next network change).
+    /// - Windows: the adapter's DNS servers plus Name Resolution Policy Table rules (one per match domain, or "."
+    ///   for a full tunnel) so other interfaces cannot answer first.
+    /// - Android, iOS, FreeBSD: `operation_not_supported` (Android and iOS configure DNS through VpnService and
+    ///   NEPacketTunnelNetworkSettings).
+    [[nodiscard]] std::expected<void, std::error_code> set_dns(const dns_settings& settings);
+    void clear_dns() noexcept;
 
     [[nodiscard]] native_handle wait_handle() const noexcept;
     [[nodiscard]] const std::string& name() const noexcept;
