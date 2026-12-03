@@ -242,6 +242,12 @@ std::span<const std::byte> bytes_of(std::string_view text)
     return std::as_bytes(std::span(text.data(), text.size()));
 }
 
+std::vector<std::byte> to_vector(std::string_view text)
+{
+    const auto bytes = bytes_of(text);
+    return {bytes.begin(), bytes.end()};
+}
+
 std::vector<std::byte> pattern(std::size_t size, std::uint32_t seed)
 {
     std::vector<std::byte> out(size);
@@ -371,14 +377,14 @@ TEST_CASE("handshake, echo and graceful close")
 {
     network net({}, {});
     // A connects to `server` from `client`: A's local is the client, its remote is the server.
-    auto result = transfer(net, server, client, std::vector<std::byte>(bytes_of("ping").begin(), bytes_of("ping").end()),
-                           std::vector<std::byte>(bytes_of("pong!").begin(), bytes_of("pong!").end()));
+    auto result = transfer(net, server, client, to_vector("ping"),
+                           to_vector("pong!"));
     CHECK(result.a_closed);
     CHECK(result.b_closed);
     CHECK(result.a_reason == close_reason::normal);
     CHECK(result.b_reason == close_reason::normal);
-    CHECK((result.at_b == std::vector<std::byte>(bytes_of("ping").begin(), bytes_of("ping").end())));
-    CHECK((result.at_a == std::vector<std::byte>(bytes_of("pong!").begin(), bytes_of("pong!").end())));
+    CHECK((result.at_b == to_vector("ping")));
+    CHECK((result.at_a == to_vector("pong!")));
 
     const auto incoming = find_event(net.b, stack_event::kind::tcp_incoming);
     REQUIRE(incoming);
