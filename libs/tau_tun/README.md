@@ -17,10 +17,13 @@ the stack runs on any event loop and tests run in simulated time.
   - RFC 6298 RTO with Karn's rule; NewReno fast retransmit and recovery (RFC 6582) with the RFC 6928
     initial window.
   - Zero-window persist probing; RFC 5961 RST/SYN challenge ACKs; TIME-WAIT reuse by a newer SYN.
-- **UDP** datagrams become `udp_datagram` events; `udp_send()` writes replies.
+  - SACK (RFC 2018) with SACK-based loss recovery (RFC 6675) and timestamps for per-ACK RTT measurement
+    (RFC 7323); both negotiated and individually switchable. PAWS is not implemented.
+- **UDP** datagrams become `udp_datagram` events; `udp_send()` writes replies and fragments them when they
+  exceed the MTU.
+- **Fragments** (IPv4 and IPv6) are reassembled with bounded memory and a timeout; overlapping fragments
+  discard the datagram (RFC 5722).
 - **ICMP/ICMPv6** echo requests are answered for any destination.
-- IPv4 fragments are counted and dropped (reassembly is not implemented yet). SACK and timestamps are parsed
-  but not used.
 
 ## Packets (`<tau/tun/packet.hpp>`)
 
@@ -43,6 +46,12 @@ checksum helpers.
 | iOS | `adopt(find_utun_descriptor())` in a packet tunnel provider | `NEPacketTunnelNetworkSettings` | 4-byte AF |
 
 Creating devices needs root/administrator (Linux: `CAP_NET_ADMIN`). DNS settings are not handled here yet.
+
+## Performance
+
+`xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu]` pushes a bulk transfer between two stacks
+in one thread (both ends' CPU cost). On an Apple M-series laptop: about 35 Gbit/s at MTU 1500 and 60 Gbit/s at
+MTU 9000. Checksums sum 32-bit words; TCP buffers are memcpy ring buffers.
 
 ## Tests
 

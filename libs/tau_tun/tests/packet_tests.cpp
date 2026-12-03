@@ -156,6 +156,41 @@ TEST_CASE("malformed packets")
     auto parsed = parse_ip(fragment);
     REQUIRE(parsed);
     CHECK(parsed->fragment);
+    CHECK(parsed->more_fragments);
+    CHECK(parsed->fragment_offset == 0);
+}
+
+TEST_CASE("fragment builders and fragment metadata")
+{
+    std::vector<std::byte> transport(3000, std::byte{0x5a});
+    for (const auto& [from, to] : {std::pair{client, server}, std::pair{client6, server6}})
+    {
+        std::vector<std::vector<std::byte>> fragments;
+        build_fragments(fragments, from.address, to.address, ip_protocol::udp, transport, 0xabcd, 1280);
+        REQUIRE(fragments.size() == 3);
+        std::size_t covered = 0;
+        for (std::size_t i = 0; i < fragments.size(); ++i)
+        {
+            auto ip = parse_ip(fragments[i]);
+            REQUIRE(ip);
+            CHECK(ip->fragment);
+            CHECK(ip->protocol == ip_protocol::udp);
+            CHECK(ip->fragment_id == 0xabcd);
+            CHECK(ip->fragment_offset == covered);
+            CHECK(ip->more_fragments == (i + 1 < fragments.size()));
+            covered += ip->payload.size();
+        }
+        CHECK(covered == transport.size());
+    }
+    // An atomic IPv6 fragment (offset 0, no more fragments) is an ordinary packet.
+    std::vector<std::vector<std::byte>> single;
+    build_fragments(single, client6.address, server6.address, ip_protocol::udp, std::span(transport).first(16), 1,
+                    1500);
+    REQUIRE(single.size() == 1);
+    auto ip = parse_ip(single[0]);
+    REQUIRE(ip);
+    CHECK_FALSE(ip->fragment);
+    CHECK(ip->protocol == ip_protocol::udp);
 }
 
 TEST_CASE("IPv6 extension headers are skipped")
@@ -179,4 +214,47 @@ TEST_CASE("IPv6 extension headers are skipped")
     auto udp = parse_udp(*ip);
     REQUIRE(udp);
     CHECK(udp->payload.size() == 7);
+}
+
+TEST_CASE("fast checksum matches a byte-wise reference on random data")
+{
+    const auto reference = [](std::span<const std::byte> data, std::uint32_t sum) {
+        std::uint64_t total = sum;
+        for (std::size_t i = 0; i + 1 < data.size(); i += 2)
+        {
+            total += static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data[i]) << 8 |
+                                                std::to_integer<std::uint8_t>(data[i + 1]));
+        }
+        if (data.size() % 2)
+        {
+            total += static_cast<std::uint32_t>(std::to_integer<std::uint8_t>(data.back()) << 8);
+        }
+        while (total >> 16)
+        {
+            total = (total & 0xffff) + (total >> 16);
+        }
+        return static_cast<std::uint16_t>(~total);
+    };
+    std::uint32_t state = 12345;
+    std::vector<std::byte> data(70'000);
+    for (auto& b : data)
+    {
+        state = state * 1103515245 + 12345;
+        b = static_cast<std::byte>(state >> 16);
+    }
+    for (std::size_t length : {0, 1, 2, 3, 4, 5, 7, 31, 32, 33, 63, 64, 65, 1499, 1500, 65'535, 70'000})
+    {
+        for (std::uint32_t seed : {0u, 0x1234u, 0xffffu, 0x1fffeu, 0xfffffffu})
+        {
+            CAPTURE(length);
+            CAPTURE(seed);
+            const auto span = std::span<const std::byte>(data).first(length);
+            CHECK(checksum_fold(checksum_partial(span, seed)) == reference(span, seed));
+        }
+    }
+    // Chained partial sums over even-length pieces equal one sum over the whole.
+    const auto whole = checksum_fold(checksum_partial(std::span(data).first(4000)));
+    const auto chained =
+        checksum_fold(checksum_partial(std::span(data).subspan(1000, 3000), checksum_partial(std::span(data).first(1000))));
+    CHECK(whole == chained);
 }

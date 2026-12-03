@@ -41,3 +41,10 @@ if has_config("tests") then
         add_tests("default")
     target_end()
 end
+
+target("tau_tun_bench")
+    set_kind("binary")
+    set_default(false)
+    add_files("bench/*.cpp")
+    add_deps("tau_tun")
+target_end()

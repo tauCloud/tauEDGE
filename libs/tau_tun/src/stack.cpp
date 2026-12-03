@@ -1,3 +1,6 @@
+#include "byte_ring.hpp"
+#include "reassembly.hpp"
+
 #include <tau/tun/packet.hpp>
 #include <tau/tun/stack.hpp>
 
@@ -75,17 +78,27 @@ struct connection
     std::uint8_t snd_wscale = 0;
     std::uint16_t smss = 536;
     std::uint32_t send_base = 0; // sequence number of send_buffer[0]
-    std::deque<std::byte> send_buffer;
+    detail::byte_ring send_buffer;
     bool fin_requested = false;
+    // SACK scoreboard: sorted, merged ranges [first, second) above snd_una the peer reported holding.
+    std::vector<std::pair<std::uint32_t, std::uint32_t>> sacked;
+    std::uint32_t high_rxt = 0; // retransmissions during SACK recovery have covered everything below this
+
+    // Negotiated options.
+    bool sack_ok = false;
+    bool timestamps_ok = false;
+    std::uint32_t ts_recent = 0;     // peer's latest TSval to echo
+    std::uint32_t last_ack_sent = 0; // RCV.NXT in our latest ACK
 
     // Receive side.
     std::uint32_t irs = 0;
     std::uint32_t rcv_nxt = 0;
     std::uint8_t rcv_wscale = 0;
     bool window_scaling = false; // both ends agreed (RFC 7323); otherwise both shifts are zero
-    std::deque<std::byte> receive_buffer;
+    detail::byte_ring receive_buffer;
     std::vector<ooo_segment> out_of_order; // sorted by seq, non-overlapping not guaranteed
     std::size_t out_of_order_bytes = 0;
+    std::uint32_t last_out_of_order = 0; // start of the most recent out-of-order arrival (first SACK block)
     std::optional<std::uint32_t> remote_fin; // sequence number of a FIN not yet reached
     bool fin_received = false;
     std::uint32_t advertised_window = 0;
@@ -126,6 +139,15 @@ struct connection
     }
     [[nodiscard]] bool fin_sent() const noexcept { return fin_requested && seq_gt(snd_max, fin_seq()); }
     [[nodiscard]] std::uint32_t flight() const noexcept { return snd_nxt - snd_una; }
+    [[nodiscard]] std::uint32_t sacked_bytes() const noexcept
+    {
+        std::uint32_t total = 0;
+        for (const auto& [left, right] : sacked)
+        {
+            total += right - left;
+        }
+        return total;
+    }
     [[nodiscard]] bool can_receive_data() const noexcept
     {
         return state == tcp_state::established || state == tcp_state::fin_wait_1 ||
@@ -145,9 +167,20 @@ struct stack::implementation
     std::deque<std::vector<std::byte>> output;
     std::vector<std::vector<std::byte>> spare_buffers;
     std::deque<stack_event> events;
+    detail::reassembler reassembly;
+    std::uint32_t next_fragment_id = 0;
+    time_point clock{}; // the latest time any entry point was given; TSval source
+    std::vector<std::byte> scratch; // segment payload staging
+
+    std::uint32_t timestamp_value() const
+    {
+        return static_cast<std::uint32_t>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(clock.time_since_epoch()).count());
+    }
 
     explicit implementation(stack_config value)
         : config(std::move(value))
+        , reassembly(config.max_reassembly_bytes, config.max_reassembly_datagrams, config.fragment_timeout)
     {
         if (config.seed)
         {
@@ -157,6 +190,49 @@ struct stack::implementation
         {
             std::random_device device;
             rng.seed((static_cast<std::uint64_t>(device()) << 32) ^ device());
+        }
+        next_fragment_id = static_cast<std::uint32_t>(rng());
+    }
+
+    void dispatch(const ip_packet& ip, time_point now)
+    {
+        if (ip.fragment)
+        {
+            auto whole = reassembly.add(ip, now);
+            stats.dropped_fragments = reassembly.dropped;
+            stats.reassembled_datagrams = reassembly.completed;
+            if (whole)
+            {
+                auto parsed = parse_ip(*whole);
+                if (parsed && !parsed->fragment)
+                {
+                    dispatch(*parsed, now);
+                }
+            }
+            return;
+        }
+        switch (ip.protocol)
+        {
+        case ip_protocol::tcp:
+            on_tcp(ip, now);
+            break;
+        case ip_protocol::udp:
+            on_udp(ip);
+            break;
+        case ip_protocol::icmp:
+        case ip_protocol::icmpv6:
+            if ((ip.protocol == ip_protocol::icmp) == (ip.version == ip_version::v4))
+            {
+                on_icmp(ip);
+            }
+            else
+            {
+                ++stats.dropped_unsupported;
+            }
+            break;
+        default:
+            ++stats.dropped_unsupported;
+            break;
         }
     }
 
@@ -294,7 +370,9 @@ struct stack::implementation
             {
                 header.window_scale = c.rcv_wscale;
             }
+            header.sack_permitted = c.sack_ok;
         }
+        add_data_options(c, header, (flags & tcp_flag::ack) != 0);
         auto packet = take_buffer();
         build_tcp(packet, c.local, c.remote, header, payload, config.hop_limit);
         emit_packet(std::move(packet));
@@ -303,7 +381,59 @@ struct stack::implementation
             c.ack_now = false;
             c.unacked_segments = 0;
             c.delayed_ack_deadline.reset();
+            c.last_ack_sent = c.rcv_nxt;
         }
+    }
+
+    // Timestamps on every segment once negotiated; SACK blocks on ACKs while data is held out of order.
+    void add_data_options(connection& c, tcp_header& header, bool ack)
+    {
+        if (c.timestamps_ok)
+        {
+            header.timestamps = std::pair{timestamp_value(), ack ? c.ts_recent : 0u};
+        }
+        if (!ack || !c.sack_ok || c.out_of_order.empty())
+        {
+            return;
+        }
+        // Merge held segments into ranges; the one with the latest arrival goes first (RFC 2018 4).
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> ranges;
+        for (const auto& segment : c.out_of_order)
+        {
+            const std::uint32_t end = segment.seq + static_cast<std::uint32_t>(segment.data.size());
+            if (!ranges.empty() && seq_le(segment.seq, ranges.back().second))
+            {
+                if (seq_gt(end, ranges.back().second))
+                {
+                    ranges.back().second = end;
+                }
+            }
+            else
+            {
+                ranges.emplace_back(segment.seq, end);
+            }
+        }
+        const std::size_t limit = c.timestamps_ok ? 3 : 4;
+        auto latest = std::ranges::find_if(ranges, [&](const auto& r) {
+            return seq_le(r.first, c.last_out_of_order) && seq_lt(c.last_out_of_order, r.second);
+        });
+        if (latest != ranges.end())
+        {
+            header.sack[header.sack_count++] = *latest;
+            ranges.erase(latest);
+        }
+        for (auto it = ranges.rbegin(); it != ranges.rend() && header.sack_count < limit; ++it)
+        {
+            header.sack[header.sack_count++] = *it;
+        }
+    }
+
+    // Option bytes on data segments: payload shrinks so the packet still fits the MTU.
+    std::uint32_t data_option_bytes(connection& c)
+    {
+        tcp_header probe;
+        add_data_options(c, probe, true);
+        return static_cast<std::uint32_t>(tcp_options_size(probe));
     }
 
     void send_ack(connection& c)
@@ -369,17 +499,26 @@ struct stack::implementation
             return 0; // only the FIN lies beyond the buffer, and it was already sent
         }
         const std::uint32_t available = buffered - offset;
-        const std::uint32_t length = std::min({available, limit, static_cast<std::uint32_t>(c.smss)});
+        const std::uint32_t options = data_option_bytes(c);
+        const std::uint32_t segment = c.smss > options + 64 ? c.smss - options : 64;
+        std::uint32_t length = std::min({available, limit, segment});
+        // Never resend bytes the peer already SACKed: stop at the next SACKed range.
+        for (const auto& [left, right] : c.sacked)
+        {
+            if (seq_gt(left, seq) && seq_lt(left, seq + length))
+            {
+                length = left - seq;
+                break;
+            }
+        }
         const bool fin = c.fin_requested && offset + length == buffered && seq_le(seq + length, c.fin_seq());
         if (length == 0 && !fin)
         {
             return 0;
         }
-        std::vector<std::byte> payload(length);
-        if (length > 0) // offset may sit past the buffer (after a sent FIN); never form that iterator
-        {
-            std::copy_n(c.send_buffer.begin() + offset, length, payload.begin());
-        }
+        scratch.resize(length);
+        c.send_buffer.copy(offset, scratch);
+        const std::span<const std::byte> payload(scratch);
         std::uint8_t flags = tcp_flag::ack;
         if (length > 0 && offset + length == buffered)
         {
@@ -407,6 +546,102 @@ struct stack::implementation
         return used;
     }
 
+    // Move snd_nxt past data the peer already SACKed (after a timeout rewound it).
+    void skip_sacked(connection& c)
+    {
+        for (const auto& [left, right] : c.sacked)
+        {
+            if (seq_le(left, c.snd_nxt) && seq_lt(c.snd_nxt, right))
+            {
+                c.snd_nxt = right;
+            }
+        }
+    }
+
+    // Bytes below `limit` that are in flight from the sender's view: not SACKed.
+    std::uint32_t unsacked_below(const connection& c, std::uint32_t limit) const
+    {
+        std::uint32_t total = limit - c.snd_una;
+        for (const auto& [left, right] : c.sacked)
+        {
+            if (seq_ge(left, limit))
+            {
+                break;
+            }
+            total -= (seq_lt(right, limit) ? right : limit) - left;
+        }
+        return total;
+    }
+
+    // RFC 6675: everything unSACKed below the point where at least three segments' worth of data above it was
+    // SACKed is considered lost.
+    std::uint32_t lost_boundary(const connection& c) const
+    {
+        std::uint32_t above = 0;
+        for (auto it = c.sacked.rbegin(); it != c.sacked.rend(); ++it)
+        {
+            above += it->second - it->first;
+            if (above >= 3u * c.smss)
+            {
+                return it->first;
+            }
+        }
+        return c.sacked.empty() ? c.snd_una : c.sacked.front().first; // the first hole, after 3 duplicate ACKs
+    }
+
+    // SACK-based loss recovery: fill holes first, then new data, while the estimated pipe is below cwnd.
+    void recovery_transmit(connection& c, time_point now)
+    {
+        for (int guard = 0; guard < 1024; ++guard)
+        {
+            const std::uint32_t boundary = lost_boundary(c);
+            const std::uint32_t from = seq_gt(c.high_rxt, c.snd_una) ? c.high_rxt : c.snd_una;
+            // pipe = unSACKed in flight minus what is deemed lost and not yet retransmitted.
+            std::uint32_t pipe = unsacked_below(c, c.snd_max);
+            if (seq_lt(from, boundary))
+            {
+                pipe -= unsacked_below(c, boundary) - unsacked_below(c, from);
+            }
+            if (pipe >= c.cwnd)
+            {
+                return;
+            }
+            // Next hole: the first unSACKed byte at or after `from`, below the loss boundary.
+            std::uint32_t hole = from;
+            for (const auto& [left, right] : c.sacked)
+            {
+                if (seq_le(left, hole) && seq_lt(hole, right))
+                {
+                    hole = right;
+                }
+            }
+            if (seq_lt(hole, boundary))
+            {
+                const std::uint32_t used = send_from(c, hole, boundary - hole, now);
+                if (used == 0)
+                {
+                    return;
+                }
+                c.high_rxt = hole + used;
+                continue;
+            }
+            c.high_rxt = seq_gt(boundary, c.high_rxt) ? boundary : c.high_rxt;
+            // New data, still bounded by the peer's window.
+            const std::uint32_t outstanding = c.snd_max - c.snd_una;
+            if (outstanding >= c.snd_wnd)
+            {
+                return;
+            }
+            const std::uint32_t used = send_from(c, c.snd_max, c.snd_wnd - outstanding, now);
+            if (used == 0)
+            {
+                return;
+            }
+            c.snd_max += used;
+            c.snd_nxt = c.snd_max;
+        }
+    }
+
     // Send what the windows allow.
     void transmit(connection& c, time_point now)
     {
@@ -414,10 +649,16 @@ struct stack::implementation
         {
             return;
         }
+        if (c.in_recovery && c.sack_ok)
+        {
+            recovery_transmit(c, now);
+            return;
+        }
         for (;;)
         {
+            skip_sacked(c);
             const std::uint32_t window = std::min(c.cwnd, c.snd_wnd);
-            const std::uint32_t flight = c.flight();
+            const std::uint32_t flight = unsacked_below(c, c.snd_nxt);
             const std::uint32_t usable = window > flight ? window - flight : 0;
             const std::uint32_t offset = c.snd_nxt - c.send_base;
             const bool has_data = offset < c.send_buffer.size();
@@ -529,7 +770,7 @@ struct stack::implementation
         c.delayed_ack_deadline.reset();
         c.state_deadline = now + config.tcp.time_wait;
         // Nothing is sent or reassembled any more; keep the entry small.
-        c.send_buffer = {};
+        c.send_buffer.release();
         c.out_of_order = {};
         c.out_of_order_bytes = 0;
         complete_if_drained(c);
@@ -602,6 +843,12 @@ struct stack::implementation
             c.window_scaling = true;
             c.snd_wscale = std::min<std::uint8_t>(*seg.options.window_scale, 14);
             c.rcv_wscale = choose_window_scale();
+        }
+        c.sack_ok = config.tcp.sack && seg.options.sack_permitted;
+        c.timestamps_ok = config.tcp.timestamps && seg.options.timestamps.has_value();
+        if (c.timestamps_ok)
+        {
+            c.ts_recent = seg.options.timestamps->first;
         }
         c.state_deadline = now + config.tcp.accept_timeout;
         reset_rto(c);
@@ -687,6 +934,12 @@ struct stack::implementation
             c.window_scaling = false; // the peer did not agree to scaling
             c.rcv_wscale = 0;
         }
+        c.sack_ok = c.sack_ok && seg.options.sack_permitted;
+        c.timestamps_ok = c.timestamps_ok && seg.options.timestamps.has_value();
+        if (c.timestamps_ok)
+        {
+            c.ts_recent = seg.options.timestamps->first;
+        }
         c.snd_wnd = seg.window;
         c.snd_wl1 = seg.seq;
         c.snd_wl2 = seg.ack;
@@ -754,6 +1007,13 @@ struct stack::implementation
                 send_ack(c);
             }
             return;
+        }
+
+        // RFC 7323 4.3: remember the TSval to echo from segments that advance the left window edge.
+        if (c.timestamps_ok && seg.options.timestamps && seq_le(seg.seq, c.last_ack_sent) &&
+            static_cast<std::int32_t>(seg.options.timestamps->first - c.ts_recent) >= 0)
+        {
+            c.ts_recent = seg.options.timestamps->first;
         }
 
         // 4. ACK.
@@ -826,6 +1086,66 @@ struct stack::implementation
         flush(c, now);
     }
 
+    void record_sack(connection& c, const tcp_segment& seg)
+    {
+        for (std::size_t i = 0; i < seg.options.sack_count; ++i)
+        {
+            auto [left, right] = seg.options.sack[i];
+            // Only ranges that are new to us, above the cumulative ACK and within what we sent.
+            if (!seq_lt(left, right) || !seq_gt(right, seg.ack) || seq_gt(right, c.snd_max))
+            {
+                continue;
+            }
+            if (seq_lt(left, seg.ack))
+            {
+                left = seg.ack;
+            }
+            auto position = std::ranges::find_if(c.sacked, [&](const auto& r) { return seq_gt(r.first, left); });
+            position = c.sacked.insert(position, {left, right});
+            // Merge with neighbours.
+            if (position != c.sacked.begin() && seq_ge(std::prev(position)->second, position->first))
+            {
+                --position;
+                if (seq_gt(std::next(position)->second, position->second))
+                {
+                    position->second = std::next(position)->second;
+                }
+                c.sacked.erase(std::next(position));
+            }
+            while (std::next(position) != c.sacked.end() && seq_ge(position->second, std::next(position)->first))
+            {
+                if (seq_gt(std::next(position)->second, position->second))
+                {
+                    position->second = std::next(position)->second;
+                }
+                c.sacked.erase(std::next(position));
+            }
+        }
+    }
+
+    void drop_acknowledged_sacks(connection& c)
+    {
+        while (!c.sacked.empty() && seq_le(c.sacked.front().second, c.snd_una))
+        {
+            c.sacked.erase(c.sacked.begin());
+        }
+        if (!c.sacked.empty() && seq_lt(c.sacked.front().first, c.snd_una))
+        {
+            c.sacked.front().first = c.snd_una;
+        }
+    }
+
+    void enter_sack_recovery(connection& c)
+    {
+        const std::uint32_t flight = unsacked_below(c, c.snd_max);
+        c.ssthresh = std::max(flight / 2, 2u * c.smss);
+        c.cwnd = c.ssthresh;
+        c.recover = c.snd_max;
+        c.high_rxt = c.snd_una;
+        c.in_recovery = true;
+        c.snd_nxt = c.snd_max;
+    }
+
     // Returns false if the connection was closed and erased.
     bool on_ack(connection& c, const tcp_segment& seg, time_point now)
     {
@@ -835,6 +1155,11 @@ struct stack::implementation
             return true;
         }
         const std::uint32_t window = static_cast<std::uint32_t>(seg.window) << c.snd_wscale;
+        const std::uint32_t sacked_before = c.sacked_bytes();
+        if (c.sack_ok)
+        {
+            record_sack(c, seg);
+        }
         if (seq_gt(seg.ack, c.snd_una))
         {
             const std::uint32_t acked = seg.ack - c.snd_una;
@@ -842,14 +1167,25 @@ struct stack::implementation
             const std::uint32_t data_acked = std::min<std::uint32_t>(
                 seg.ack - c.send_base, static_cast<std::uint32_t>(c.send_buffer.size()));
             const bool fin_acked = c.fin_sent() && seq_ge(seg.ack, c.fin_seq() + 1);
-            c.send_buffer.erase(c.send_buffer.begin(), c.send_buffer.begin() + data_acked);
+            c.send_buffer.consume(data_acked);
             c.send_base += data_acked;
             c.snd_una = seg.ack;
             if (seq_lt(c.snd_nxt, c.snd_una))
             {
                 c.snd_nxt = c.snd_una;
             }
-            if (c.rtt_probe && seq_ge(seg.ack, c.rtt_probe->first))
+            drop_acknowledged_sacks(c);
+            if (c.timestamps_ok && seg.options.timestamps && seg.options.timestamps->second != 0)
+            {
+                // RFC 7323 RTTM: every ACK that advances carries a usable sample, retransmissions included.
+                const auto echoed = static_cast<std::int32_t>(timestamp_value() - seg.options.timestamps->second);
+                if (echoed >= 0)
+                {
+                    rtt_sample(c, std::chrono::milliseconds(echoed));
+                }
+                c.rtt_probe.reset();
+            }
+            else if (c.rtt_probe && seq_ge(seg.ack, c.rtt_probe->first))
             {
                 rtt_sample(c, duration_cast<microseconds>(now - c.rtt_probe->second));
                 c.rtt_probe.reset();
@@ -862,6 +1198,10 @@ struct stack::implementation
                 {
                     c.in_recovery = false;
                     c.cwnd = c.ssthresh;
+                }
+                else if (c.sack_ok)
+                {
+                    // Partial ACK under SACK: recovery_transmit() keeps filling the remaining holes.
                 }
                 else
                 {
@@ -919,7 +1259,17 @@ struct stack::implementation
                  c.snd_max != c.snd_una)
         {
             ++c.dup_acks;
-            if (c.dup_acks == 3 && !c.in_recovery)
+            if (c.sack_ok)
+            {
+                // RFC 6675: three duplicate ACKs, or three segments' worth SACKed above the first hole.
+                const bool lost = c.dup_acks >= 3 || c.sacked_bytes() >= 3u * c.smss;
+                if (lost && !c.in_recovery)
+                {
+                    enter_sack_recovery(c);
+                }
+                (void)sacked_before;
+            }
+            else if (c.dup_acks == 3 && !c.in_recovery)
             {
                 // RFC 6582 fast retransmit / fast recovery.
                 c.ssthresh = std::max(c.flight() / 2, 2u * c.smss);
@@ -1005,7 +1355,7 @@ struct stack::implementation
         {
             if (seq == c.rcv_nxt)
             {
-                c.receive_buffer.insert(c.receive_buffer.end(), payload.begin(), payload.end());
+                c.receive_buffer.append(payload);
                 c.rcv_nxt += static_cast<std::uint32_t>(payload.size());
                 merge_out_of_order(c);
                 ++c.unacked_segments;
@@ -1058,6 +1408,7 @@ struct stack::implementation
 
     void store_out_of_order(connection& c, std::uint32_t seq, std::span<const std::byte> payload)
     {
+        c.last_out_of_order = seq;
         if (c.out_of_order_bytes + payload.size() > config.tcp.receive_buffer)
         {
             return; // bounded: the sender will retransmit
@@ -1089,7 +1440,7 @@ struct stack::implementation
             if (seq_gt(end, c.rcv_nxt))
             {
                 const std::uint32_t skip = c.rcv_nxt - front.seq;
-                c.receive_buffer.insert(c.receive_buffer.end(), front.data.begin() + skip, front.data.end());
+                c.receive_buffer.append(std::span<const std::byte>(front.data).subspan(skip));
                 c.rcv_nxt = end;
             }
             c.out_of_order_bytes -= front.data.size();
@@ -1206,8 +1557,14 @@ struct stack::implementation
             send_syn(c);
             return true;
         }
-        // RFC 5681: collapse to one segment and go back to the first unacknowledged byte.
-        c.ssthresh = std::max(c.flight() / 2, 2u * c.smss);
+        // RFC 5681: collapse to one segment and go back to the first unacknowledged byte. SACKed data is
+        // skipped, unless timeouts repeat: then the peer may have reneged (RFC 2018 8), so forget the scoreboard.
+        if (c.retransmits > 1)
+        {
+            c.sacked.clear();
+        }
+        c.high_rxt = c.snd_una;
+        c.ssthresh = std::max(unsacked_below(c, c.snd_max) / 2, 2u * c.smss);
         c.cwnd = c.smss;
         c.in_recovery = false;
         c.dup_acks = 0;
@@ -1232,6 +1589,7 @@ stack& stack::operator=(stack&&) noexcept = default;
 void stack::input(std::span<const std::byte> packet, time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
     ++s.stats.packets_in;
     auto ip = parse_ip(packet);
     if (!ip)
@@ -1239,48 +1597,15 @@ void stack::input(std::span<const std::byte> packet, time_point now)
         ++s.stats.dropped_malformed;
         return;
     }
-    if (ip->fragment)
-    {
-        ++s.stats.dropped_fragments;
-        return;
-    }
-    switch (ip->protocol)
-    {
-    case ip_protocol::tcp:
-        s.on_tcp(*ip, now);
-        break;
-    case ip_protocol::udp:
-        s.on_udp(*ip);
-        break;
-    case ip_protocol::icmp:
-        if (ip->version == ip_version::v4)
-        {
-            s.on_icmp(*ip);
-        }
-        else
-        {
-            ++s.stats.dropped_unsupported;
-        }
-        break;
-    case ip_protocol::icmpv6:
-        if (ip->version == ip_version::v6)
-        {
-            s.on_icmp(*ip);
-        }
-        else
-        {
-            ++s.stats.dropped_unsupported;
-        }
-        break;
-    default:
-        ++s.stats.dropped_unsupported;
-        break;
-    }
+    s.dispatch(*ip, now);
 }
 
 void stack::advance(time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
+    s.reassembly.expire(now);
+    s.stats.dropped_fragments = s.reassembly.dropped;
     std::vector<connection_id> due;
     for (const auto& [id, c] : s.connections)
     {
@@ -1304,7 +1629,7 @@ void stack::advance(time_point now)
 
 std::optional<time_point> stack::next_deadline() const
 {
-    std::optional<time_point> earliest;
+    std::optional<time_point> earliest = impl_->reassembly.next_deadline();
     for (const auto& [id, c] : impl_->connections)
     {
         for (const auto& deadline : {c.rto_deadline, c.persist_deadline, c.delayed_ack_deadline, c.state_deadline})
@@ -1353,6 +1678,7 @@ std::optional<stack_event> stack::pop_event()
 
 void stack::tcp_accept(connection_id id, time_point now)
 {
+    impl_->clock = now;
     auto* c = impl_->owned(id);
     if (c && c->state == tcp_state::syn_pending)
     {
@@ -1382,6 +1708,7 @@ std::expected<connection_id, std::errc> stack::tcp_connect(const endpoint& local
                                                           time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
     if (local.address.version != remote.address.version)
     {
         return std::unexpected(std::errc::address_family_not_supported);
@@ -1410,6 +1737,8 @@ std::expected<connection_id, std::errc> stack::tcp_connect(const endpoint& local
         c.window_scaling = true;
         c.rcv_wscale = s.choose_window_scale();
     }
+    c.sack_ok = s.config.tcp.sack;              // offered; confirmed by the SYN-ACK
+    c.timestamps_ok = s.config.tcp.timestamps;  // likewise
     s.reset_rto(c);
     const auto id = c.id;
     s.flows.emplace(key, id);
@@ -1424,6 +1753,7 @@ std::expected<connection_id, std::errc> stack::tcp_connect(const endpoint& local
 std::size_t stack::tcp_send(connection_id id, std::span<const std::byte> data, time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
     auto* c = s.owned(id);
     if (!c || c->fin_requested || c->app_closed)
     {
@@ -1438,7 +1768,7 @@ std::size_t stack::tcp_send(connection_id id, std::span<const std::byte> data, t
     const std::size_t room =
         c->send_buffer.size() >= s.config.tcp.send_buffer ? 0 : s.config.tcp.send_buffer - c->send_buffer.size();
     const std::size_t accepted = std::min(room, data.size());
-    c->send_buffer.insert(c->send_buffer.end(), data.begin(), data.begin() + static_cast<std::ptrdiff_t>(accepted));
+    c->send_buffer.append(data.first(accepted));
     if (accepted < data.size())
     {
         c->writable_wanted = true;
@@ -1450,14 +1780,15 @@ std::size_t stack::tcp_send(connection_id id, std::span<const std::byte> data, t
 std::size_t stack::tcp_receive(connection_id id, std::span<std::byte> buffer, time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
     auto* c = s.owned(id);
     if (!c)
     {
         return 0;
     }
     const std::size_t count = std::min(buffer.size(), c->receive_buffer.size());
-    std::copy_n(c->receive_buffer.begin(), count, buffer.begin());
-    c->receive_buffer.erase(c->receive_buffer.begin(), c->receive_buffer.begin() + static_cast<std::ptrdiff_t>(count));
+    c->receive_buffer.copy(0, buffer.first(count));
+    c->receive_buffer.consume(count);
     if (c->receive_buffer.empty())
     {
         c->readable_pending = false;
@@ -1477,13 +1808,13 @@ std::size_t stack::tcp_receive(connection_id id, std::span<std::byte> buffer, ti
             s.send_ack(*c);
         }
     }
-    (void)now;
     return count;
 }
 
 void stack::tcp_shutdown(connection_id id, time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
     auto* c = s.owned(id);
     if (!c || c->fin_requested)
     {
@@ -1517,6 +1848,7 @@ void stack::tcp_shutdown(connection_id id, time_point now)
 void stack::tcp_close(connection_id id, time_point now)
 {
     auto& s = *impl_;
+    s.clock = now;
     auto* c = s.owned(id);
     if (!c)
     {
@@ -1611,13 +1943,26 @@ bool stack::udp_send(const endpoint& source, const endpoint& destination, std::s
     {
         return false;
     }
-    if (ip_header_size(source.address.version) + 8 + payload.size() > s.config.mtu)
+    if (payload.size() > 65'507)
     {
         return false;
     }
     auto packet = s.take_buffer();
     build_udp(packet, source, destination, payload, s.config.hop_limit);
-    s.emit_packet(std::move(packet));
+    if (packet.size() <= s.config.mtu)
+    {
+        s.emit_packet(std::move(packet));
+        return true;
+    }
+    // Larger than the MTU (a big DNS answer, say): fragment the UDP datagram.
+    const auto transport = std::span<const std::byte>(packet).subspan(ip_header_size(source.address.version));
+    std::vector<std::vector<std::byte>> fragments;
+    build_fragments(fragments, source.address, destination.address, ip_protocol::udp, transport,
+                    s.next_fragment_id++, s.config.mtu, s.config.hop_limit);
+    for (auto& fragment : fragments)
+    {
+        s.emit_packet(std::move(fragment));
+    }
     return true;
 }
 

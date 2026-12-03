@@ -61,6 +61,10 @@ struct tcp_config
     unsigned max_retransmissions = 12;
     std::size_t max_connections = 65'536;
     bool window_scaling = true;
+    /// Selective acknowledgements (RFC 2018) with SACK-based loss recovery (RFC 6675).
+    bool sack = true;
+    /// Timestamps (RFC 7323) for per-ACK RTT measurement.
+    bool timestamps = true;
     /// Complete handshakes without waiting for tcp_accept(); tcp_incoming is still reported.
     bool auto_accept = false;
 };
@@ -71,6 +75,11 @@ struct stack_config
     tcp_config tcp;
     /// Answer ICMP/ICMPv6 echo requests for any destination (what users expect from a full tunnel).
     bool reply_to_echo = true;
+    /// Fragment reassembly limits: incomplete datagrams expire after the timeout; beyond the byte or datagram
+    /// limits new fragments are dropped (the oldest datagram is evicted when the datagram limit is hit).
+    std::chrono::milliseconds fragment_timeout{30'000};
+    std::size_t max_reassembly_bytes = 1024 * 1024;
+    std::size_t max_reassembly_datagrams = 64;
     std::uint8_t hop_limit = 64;
     /// Fixed seed for initial sequence numbers; unset uses std::random_device. Tests only.
     std::optional<std::uint64_t> seed;
@@ -103,7 +112,8 @@ struct stack_statistics
     std::uint64_t packets_in = 0;
     std::uint64_t packets_out = 0;
     std::uint64_t dropped_malformed = 0;
-    std::uint64_t dropped_fragments = 0;
+    std::uint64_t dropped_fragments = 0;     ///< Fragments discarded by reassembly limits, overlap or timeout.
+    std::uint64_t reassembled_datagrams = 0;
     std::uint64_t dropped_unsupported = 0;
     std::uint64_t tcp_resets_sent = 0;
     std::uint64_t tcp_retransmissions = 0;
@@ -165,7 +175,8 @@ public:
     [[nodiscard]] std::size_t tcp_readable(connection_id id) const;
     [[nodiscard]] std::size_t tcp_writable(connection_id id) const;
 
-    /// Send a UDP datagram to the device. Returns false if it does not fit in one packet of the MTU.
+    /// Send a UDP datagram to the device, fragmenting it when it exceeds the MTU. Returns false if it exceeds
+    /// the 65,507-byte UDP limit or the addresses differ in version.
     bool udp_send(const endpoint& source, const endpoint& destination, std::span<const std::byte> payload);
 
     [[nodiscard]] const stack_statistics& statistics() const noexcept;

@@ -637,7 +637,10 @@ TEST_CASE("UDP datagrams in and out, ICMP echo")
     CHECK(udp->destination_port == client.port);
     CHECK(udp->payload.size() == 6);
     std::vector<std::byte> big(1500);
-    CHECK_FALSE(net.udp_send(server, client, big));
+    CHECK(net.udp_send(server, client, big)); // fragmented into two packets
+    CHECK(net.pop_output());
+    CHECK(net.pop_output());
+    CHECK_FALSE(net.pop_output());
 
     using namespace std::string_view_literals;
     build_icmp(packet, client6.address, server6.address, 128, 0, bytes_of("\x00\x01\x00\x02hi"sv));
@@ -701,7 +704,15 @@ TEST_CASE("randomized links: many seeds, loss and reordering rates")
             config.tcp.receive_buffer = 64 * 1024 + static_cast<std::uint32_t>(seed) * 7919;
             config.tcp.send_buffer = 32 * 1024 + static_cast<std::uint32_t>(seed) * 3001;
             config.tcp.max_rto = 10s; // keeps FIN retransmissions well inside TIME-WAIT at 20 % loss
-            network net(config, config);
+            // Cover SACK and timestamps on both, one or neither side.
+            stack_config other = config;
+            config.tcp.sack = seed % 4 != 3;
+            config.tcp.timestamps = seed % 3 != 2;
+            other.tcp.sack = seed % 4 != 1;
+            other.tcp.timestamps = seed % 5 != 4;
+            CAPTURE(config.tcp.sack);
+            CAPTURE(other.tcp.sack);
+            network net(config, other);
             net.rng.seed(seed * 1000003);
             net.loss = p.loss;
             net.reorder = p.reorder;
@@ -721,4 +732,187 @@ TEST_CASE("randomized links: many seeds, loss and reordering rates")
             CHECK(net.b.net.statistics().tcp_connections == 0);
         }
     }
+}
+
+namespace
+{
+std::vector<std::vector<std::byte>> udp_fragments(const endpoint& from, const endpoint& to,
+                                                  const std::vector<std::byte>& payload, std::uint32_t id,
+                                                  std::uint16_t mtu)
+{
+    std::vector<std::byte> whole;
+    build_udp(whole, from, to, payload);
+    std::vector<std::vector<std::byte>> fragments;
+    build_fragments(fragments, from.address, to.address, ip_protocol::udp,
+                    std::span<const std::byte>(whole).subspan(ip_header_size(from.address.version)), id, mtu);
+    return fragments;
+}
+} // namespace
+
+TEST_CASE("fragments are reassembled in any order, IPv4 and IPv6")
+{
+    for (const auto& [from, to] : {std::pair{client, server}, std::pair{client6, server6}})
+    {
+        stack net(seeded_config());
+        const auto payload = pattern(5000, 77);
+        auto fragments = udp_fragments(from, to, payload, 0x1234, 1280);
+        REQUIRE(fragments.size() >= 4);
+        for (const auto& f : fragments)
+        {
+            CHECK(f.size() <= 1280);
+            auto ip = parse_ip(f);
+            REQUIRE(ip);
+            CHECK(ip->fragment);
+        }
+        std::ranges::reverse(fragments);
+        std::swap(fragments[1], fragments[2]);
+        for (const auto& f : fragments)
+        {
+            CHECK_FALSE(net.pop_event());
+            net.input(f, {});
+        }
+        auto event = net.pop_event();
+        REQUIRE(event);
+        CHECK(event->type == stack_event::kind::udp_datagram);
+        CHECK(event->source == from);
+        CHECK((event->payload == payload));
+        CHECK(net.statistics().reassembled_datagrams == 1);
+    }
+}
+
+TEST_CASE("overlapping fragments discard the datagram, incomplete ones expire")
+{
+    stack net(seeded_config());
+    const auto payload = pattern(3000, 5);
+    auto fragments = udp_fragments(client, server, payload, 7, 1000);
+    REQUIRE(fragments.size() >= 3);
+    // A forged fragment overlapping the second one (offset 8 bytes in) poisons the datagram.
+    auto forged = udp_fragments(client, server, payload, 7, 1000)[1];
+    auto ip = parse_ip(forged);
+    REQUIRE(ip);
+    const auto offset_field = static_cast<std::uint16_t>(((ip->fragment_offset + 8) / 8) | 0x2000);
+    forged[6] = static_cast<std::byte>(offset_field >> 8);
+    forged[7] = static_cast<std::byte>(offset_field);
+    forged[10] = forged[11] = std::byte{0};
+    const auto sum = checksum_fold(checksum_partial(std::span(forged).first(20)));
+    forged[10] = static_cast<std::byte>(sum >> 8);
+    forged[11] = static_cast<std::byte>(sum);
+    net.input(fragments[0], {});
+    net.input(fragments[1], {});
+    net.input(forged, {});
+    for (std::size_t i = 2; i < fragments.size(); ++i)
+    {
+        net.input(fragments[i], {});
+    }
+    CHECK_FALSE(net.pop_event());
+    CHECK(net.statistics().dropped_fragments > 0);
+
+    // A datagram missing a piece expires.
+    stack timed(seeded_config());
+    auto parts = udp_fragments(client, server, payload, 8, 1000);
+    timed.input(parts[0], {});
+    REQUIRE(timed.next_deadline());
+    timed.advance(*timed.next_deadline());
+    CHECK_FALSE(timed.next_deadline());
+    for (std::size_t i = 1; i < parts.size(); ++i)
+    {
+        timed.input(parts[i], {});
+    }
+    CHECK_FALSE(timed.pop_event()); // the first piece is gone
+}
+
+TEST_CASE("udp_send fragments large datagrams and the peer reassembles them")
+{
+    for (const auto& [from, to] : {std::pair{server, client}, std::pair{server6, client6}})
+    {
+        stack sender(seeded_config());
+        stack receiver(seeded_config());
+        const auto payload = pattern(9000, 9);
+        REQUIRE(sender.udp_send(from, to, payload));
+        std::size_t packets = 0;
+        while (auto packet = sender.pop_output())
+        {
+            CHECK(packet->size() <= 1500);
+            receiver.input(*packet, {});
+            ++packets;
+        }
+        CHECK(packets == (from.address.version == ip_version::v4 ? 7 : 7));
+        auto event = receiver.pop_event();
+        REQUIRE(event);
+        CHECK((event->payload == payload));
+        CHECK(event->destination == to);
+    }
+    stack net(seeded_config());
+    CHECK_FALSE(net.udp_send(server, client, std::vector<std::byte>(70'000)));
+}
+
+TEST_CASE("an out-of-order arrival is answered with a SACK block naming it first")
+{
+    stack net(seeded_config());
+    const endpoint peer = client;
+    std::vector<std::byte> packet;
+    tcp_header syn = header_of(1000, 0, tcp_flag::syn, 65535);
+    syn.sack_permitted = true;
+    syn.timestamps = std::pair{100u, 0u};
+    build_tcp(packet, peer, server, syn, {});
+    net.input(packet, {});
+    const auto incoming = net.pop_event();
+    REQUIRE(incoming);
+    net.tcp_accept(incoming->connection, {});
+    auto synack = net.pop_output();
+    REQUIRE(synack);
+    auto synack_ip = parse_ip(*synack);
+    auto synack_tcp = parse_tcp(*synack_ip);
+    REQUIRE(synack_tcp);
+    CHECK(synack_tcp->options.sack_permitted);
+    REQUIRE(synack_tcp->options.timestamps);
+    CHECK(synack_tcp->options.timestamps->second == 100u); // echoes our TSval
+    const std::uint32_t their_iss = synack_tcp->seq;
+
+    auto segment = [&](std::uint32_t seq, std::size_t size) {
+        tcp_header h = header_of(seq, their_iss + 1, tcp_flag::ack, 65535);
+        h.timestamps = std::pair{101u, synack_tcp->options.timestamps->first};
+        std::vector<std::byte> data(size, std::byte{1});
+        build_tcp(packet, peer, server, h, data);
+        net.input(packet, {});
+    };
+    segment(1001, 0);      // handshake ACK
+    segment(1001 + 2000, 500); // hole at 1001..3001
+    segment(1001 + 4000, 500); // second hole
+    std::vector<std::byte> keep;
+    while (auto out = net.pop_output())
+    {
+        keep = *out;
+    }
+    auto ip = parse_ip(keep);
+    REQUIRE(ip);
+    auto ack = parse_tcp(*ip);
+    REQUIRE(ack);
+    CHECK(ack->ack == 1001);
+    REQUIRE(ack->options.sack_count == 2);
+    CHECK(ack->options.sack[0].first == 1001 + 4000); // the most recent arrival first
+    CHECK(ack->options.sack[0].second == 1001 + 4500);
+    CHECK(ack->options.sack[1].first == 1001 + 2000);
+}
+
+TEST_CASE("SACK recovery retransmits far less than go-back-N on a lossy link")
+{
+    std::uint64_t retransmissions[2] = {};
+    for (int with_sack = 0; with_sack < 2; ++with_sack)
+    {
+        stack_config config;
+        config.tcp.sack = with_sack == 1;
+        config.tcp.receive_buffer = 512 * 1024;
+        config.tcp.send_buffer = 512 * 1024;
+        network net(config, config);
+        net.rng.seed(42);
+        net.loss = 0.03;
+        net.latency = 10ms;
+        auto data = pattern(2'000'000, 3);
+        auto result = transfer(net, server, client, data, {}, 600s);
+        REQUIRE((result.at_b == data));
+        retransmissions[with_sack] = net.a.net.statistics().tcp_retransmissions;
+    }
+    MESSAGE("retransmissions without SACK ", retransmissions[0], ", with SACK ", retransmissions[1]);
+    CHECK(retransmissions[1] < retransmissions[0]);
 }

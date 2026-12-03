@@ -378,7 +378,7 @@ std::string kernel_udp_echo(const char* host, std::uint16_t port, std::string_vi
     {
         ::sendto(s, message.data(), static_cast<int>(message.size()), 0, reinterpret_cast<const sockaddr*>(&address),
                  length);
-        std::array<char, 2048> buffer{};
+        std::vector<char> buffer(65536);
         const auto n = ::recv(s, buffer.data(), static_cast<int>(buffer.size()), 0);
         if (n > 0)
         {
@@ -429,9 +429,13 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
             CHECK(echoed.size() == data.size());
             CHECK((echoed == data));
             CHECK(kernel_udp_echo(host, 5353, "hello tun") == "hello tun");
+            // Larger than the 1400-byte MTU: the kernel fragments, the stack reassembles, and the echo is
+            // fragmented by the stack and reassembled by the kernel.
+            const std::string large(4000, 'z');
+            CHECK(kernel_udp_echo(host, 5354, large) == large);
         }
         CHECK(service.tcp_connections >= 2);
-        CHECK(service.udp_datagrams >= 2);
+        CHECK(service.udp_datagrams >= 4);
     }
     dev->close();
 #ifdef _WIN32
