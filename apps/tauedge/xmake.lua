@@ -1,0 +1,7 @@
+target("tauedge")
+    set_kind("binary")
+    add_files("*.cpp")
+    add_deps("tauedge_core")
+    add_tests("version", {runargs = "--version", pass_outputs = "tauedge 0.1.0\n"})
+    add_tests("check_example", {runargs = {"check", "-c", path.join(os.projectdir(), "examples", "tauedge.toml")}})
+target_end()

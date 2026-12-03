@@ -1,0 +1,44 @@
+# Example tauEDGE node configuration (M0 schema; sections grow with each milestone).
+
+[node]
+id = "edge-example"
+roles = ["server", "gateway"]
+
+[log]
+level = "info"
+
+[backend]
+url = "https://panel.example.com/api/v1"
+token_file = "/etc/tauedge/node.token"
+managed = ["users", "limits", "routes"]
+sync_interval = "60s"
+report_interval = "1m"
+
+[[inbound]]
+tag = "mixed-in"
+type = "mixed"
+listen = "127.0.0.1:2080"
+
+[[inbound]]
+tag = "reality-443"
+type = "vless"
+listen = "[::]:443/tcp"
+flow = "xtls-rprx-vision"
+
+[inbound.reality]
+dest = "www.example.com:443"
+server_names = ["www.example.com"]
+private_key_file = "/etc/tauedge/reality.key"
+short_ids = ["0123456789abcdef"]
+
+[[inbound]]
+tag = "hy2-443"
+type = "hysteria2"
+listen = "[::]:443/udp"
+obfs = { type = "salamander", password_file = "/etc/tauedge/obfs" }
+bandwidth = { up = "200mbps", down = "1gbps" }
+
+[vnet]
+ipv4_pool = "100.80.0.0/12"
+per_account_prefix = 24
+ipv6_pool = "fd7a:7a75::/48"

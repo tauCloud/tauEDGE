@@ -1,0 +1,40 @@
+# Contributing to tauEDGE
+
+## Licensing and the CLA
+
+tauEDGE is dual-licensed: [AGPL-3.0](LICENSE) for everyone, and a separate commercial license from the
+copyright holder. To keep both possible, every external contribution must be covered by a signed
+Contributor License Agreement (see [CLA.md](CLA.md)) before it can be merged.
+
+Dependencies linked into tauEDGE must use a permissive license (MIT, BSD, Apache-2.0, ISC, zlib or the
+OpenSSL license). GPL/LGPL software may only be used as an external test peer, never linked or vendored.
+
+## Layout
+
+| Path | What lives there | May depend on |
+|---|---|---|
+| `libs/tau_<name>/` | Shared libraries meant to move to `tauCloud/tau_<name>/` later | PACE and permissive third-party code only; never another `tau_*` library, `edge/`, or glaze |
+| `edge/` | tauEDGE-only logic, built as `tauedge_core` | Shared libraries, PACE, glaze; `edge/core` must not include other `edge/` modules |
+| `apps/` | Executables | Everything |
+
+`python3 -I scripts/check_layering.py` enforces the include rules; CI runs it on every change.
+
+## Building
+
+Requires xmake 3.0+ and a C++23 compiler (GCC 14+, Clang 18+/Apple Clang 16+, MSVC 19.4x).
+
+```sh
+xmake f -m debug -y
+xmake build -a
+xmake test
+```
+
+To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
+
+`tests/toolchain/` is a standalone probe for platforms where the full build is not available yet
+(Android, iOS, FreeBSD): `cd tests/toolchain && xmake f -P . -p <plat> -y && xmake -P .`.
+
+## Style
+
+Format with the repository `.clang-format` (the PACE style: Allman braces, 120 columns, 4-space indent).
+Public headers carry `///` comments for every declaration.

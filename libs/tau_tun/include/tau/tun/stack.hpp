@@ -1,0 +1,177 @@
+#pragma once
+
+#include <tau/tun/address.hpp>
+
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <expected>
+#include <memory>
+#include <optional>
+#include <span>
+#include <system_error>
+#include <vector>
+
+namespace tau::tun
+{
+using clock = std::chrono::steady_clock;
+using time_point = clock::time_point;
+
+/// Handle of a TCP connection. Never reused within one stack.
+using connection_id = std::uint64_t;
+
+enum class tcp_state
+{
+    syn_pending,  ///< SYN received, waiting for tcp_accept() or tcp_reject().
+    syn_sent,
+    syn_received,
+    established,
+    fin_wait_1,
+    fin_wait_2,
+    close_wait,
+    closing,
+    last_ack,
+    time_wait,
+    closed, ///< Finished, but unread data keeps the handle until it is read.
+};
+
+enum class close_reason
+{
+    normal,  ///< Both directions finished.
+    reset,   ///< The peer sent RST.
+    timeout, ///< Retransmissions or the handshake gave up.
+    refused, ///< Active open answered with RST.
+};
+
+struct tcp_config
+{
+    std::uint32_t receive_buffer = 256 * 1024; ///< Bytes; also bounds the advertised window.
+    std::uint32_t send_buffer = 256 * 1024;    ///< Bytes accepted by tcp_send() but not yet acknowledged.
+    std::chrono::milliseconds initial_rto{1000};
+    std::chrono::milliseconds min_rto{200};
+    std::chrono::milliseconds max_rto{60'000};
+    std::chrono::milliseconds delayed_ack{40};
+    /// 2*MSL as on Linux. It must exceed the peer's FIN retransmission interval, or a lost final ACK turns a
+    /// clean close into RST. Entries hold no buffers; a newer SYN for the same 4-tuple replaces one early.
+    std::chrono::milliseconds time_wait{60'000};
+    std::chrono::milliseconds accept_timeout{30'000}; ///< How long a SYN may wait for tcp_accept().
+    /// How long a closed handle waits in FIN-WAIT-2 for the peer's FIN.
+    std::chrono::milliseconds fin_wait_2_timeout{60'000};
+    unsigned syn_retries = 5;
+    unsigned max_retransmissions = 12;
+    std::size_t max_connections = 65'536;
+    bool window_scaling = true;
+    /// Complete handshakes without waiting for tcp_accept(); tcp_incoming is still reported.
+    bool auto_accept = false;
+};
+
+struct stack_config
+{
+    std::uint16_t mtu = 1500;
+    tcp_config tcp;
+    /// Answer ICMP/ICMPv6 echo requests for any destination (what users expect from a full tunnel).
+    bool reply_to_echo = true;
+    std::uint8_t hop_limit = 64;
+    /// Fixed seed for initial sequence numbers; unset uses std::random_device. Tests only.
+    std::optional<std::uint64_t> seed;
+};
+
+struct stack_event
+{
+    enum class kind
+    {
+        tcp_incoming,    ///< A SYN arrived; call tcp_accept() or tcp_reject() (also reported with auto_accept).
+        tcp_established, ///< Handshake complete; data can flow.
+        tcp_readable,    ///< Data (or EOF) became available while none was pending; read until tcp_receive() returns 0.
+        tcp_writable,    ///< Send buffer space returned after a short tcp_send().
+        tcp_closed,      ///< The connection ended; the handle is released. A normal close is reported only after
+                         ///< every received byte was read; resets and timeouts discard unread data.
+        udp_datagram,    ///< A UDP datagram from the device.
+    };
+    kind type = kind::udp_datagram;
+    connection_id connection = 0;
+    /// TCP: the device-side peer. UDP: the sender.
+    endpoint source;
+    /// TCP: the endpoint this stack impersonates (the original destination). UDP: the original destination.
+    endpoint destination;
+    close_reason reason = close_reason::normal;
+    std::vector<std::byte> payload; ///< UDP payload.
+};
+
+struct stack_statistics
+{
+    std::uint64_t packets_in = 0;
+    std::uint64_t packets_out = 0;
+    std::uint64_t dropped_malformed = 0;
+    std::uint64_t dropped_fragments = 0;
+    std::uint64_t dropped_unsupported = 0;
+    std::uint64_t tcp_resets_sent = 0;
+    std::uint64_t tcp_retransmissions = 0;
+    std::uint64_t tcp_connections = 0; ///< Currently tracked, including TIME-WAIT.
+};
+
+/// A sans-I/O userspace TCP/IP stack for a TUN device.
+///
+/// The caller reads IP packets from the device and feeds them to input(), writes every packet returned by
+/// pop_output() back to the device, handles pop_event(), and calls advance() at next_deadline(). Nothing here
+/// reads clocks, sleeps or touches descriptors; all methods take the current time explicitly. One stack is used
+/// by one thread at a time.
+///
+/// TCP terminates locally: every SYN from the device opens a connection whose local end impersonates the original
+/// destination. tcp_connect() opens the reverse direction (towards a host behind the device).
+class stack
+{
+public:
+    explicit stack(stack_config config = {});
+    ~stack();
+    stack(stack&&) noexcept;
+    stack& operator=(stack&&) noexcept;
+    stack(const stack&) = delete;
+    stack& operator=(const stack&) = delete;
+
+    /// Process one IP packet read from the device. Invalid packets are counted and dropped.
+    void input(std::span<const std::byte> packet, time_point now);
+    /// Run timers that expired at or before `now`.
+    void advance(time_point now);
+    /// The earliest pending timer, if any.
+    [[nodiscard]] std::optional<time_point> next_deadline() const;
+
+    /// Next packet to write to the device, in order.
+    [[nodiscard]] std::optional<std::vector<std::byte>> pop_output();
+    /// Return a packet buffer obtained from pop_output() for reuse.
+    void recycle(std::vector<std::byte>&& buffer);
+    [[nodiscard]] std::optional<stack_event> pop_event();
+
+    void tcp_accept(connection_id id, time_point now);
+    /// Answer a pending SYN with RST. The handle is released without an event.
+    void tcp_reject(connection_id id);
+    /// Open a connection from `local` (impersonated) to `remote` (behind the device).
+    [[nodiscard]] std::expected<connection_id, std::errc> tcp_connect(const endpoint& local, const endpoint& remote,
+                                                                     time_point now);
+    /// Queue bytes; returns how many fit in the send buffer (0 when full or the connection cannot send).
+    std::size_t tcp_send(connection_id id, std::span<const std::byte> data, time_point now);
+    /// Read received bytes; returns 0 when nothing is available (check tcp_eof()).
+    std::size_t tcp_receive(connection_id id, std::span<std::byte> buffer, time_point now);
+    /// Send FIN after the queued data; receiving continues.
+    void tcp_shutdown(connection_id id, time_point now);
+    /// Release the handle: shutdown gracefully, discard later input. Unread data turns the close into RST.
+    void tcp_close(connection_id id, time_point now);
+    /// Send RST and release the handle immediately.
+    void tcp_abort(connection_id id);
+
+    [[nodiscard]] std::optional<tcp_state> tcp_get_state(connection_id id) const;
+    /// The peer finished sending and every byte has been read.
+    [[nodiscard]] bool tcp_eof(connection_id id) const;
+    [[nodiscard]] std::size_t tcp_readable(connection_id id) const;
+    [[nodiscard]] std::size_t tcp_writable(connection_id id) const;
+
+    /// Send a UDP datagram to the device. Returns false if it does not fit in one packet of the MTU.
+    bool udp_send(const endpoint& source, const endpoint& destination, std::span<const std::byte> payload);
+
+    [[nodiscard]] const stack_statistics& statistics() const noexcept;
+
+private:
+    struct implementation;
+    std::unique_ptr<implementation> impl_;
+};
+} // namespace tau::tun
