@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -529,7 +530,15 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         CHECK(system_resolve("probe.tau.test") == "10.78.0.99");
         // Full tunnel: every name goes to the tunnel's server.
         REQUIRE(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {}}));
-        CHECK(system_resolve("full-tunnel-check.example") == "10.78.0.99");
+        const auto full = system_resolve("full-tunnel-check.example");
+        CHECK(full == "10.78.0.99");
+#if defined(__APPLE__)
+        if (full.empty())
+        {
+            std::system("scutil --dns | head -60; scutil <<< 'show State:/Network/Global/IPv4'; "
+                        "scutil <<< 'show State:/Network/Global/DNS'");
+        }
+#endif
         dev->clear_dns();
         CHECK(service.dns_queries >= 2);
     }

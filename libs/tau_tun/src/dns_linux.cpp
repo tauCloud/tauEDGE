@@ -3,6 +3,7 @@
 
 #include "device_impl.hpp"
 
+#include <array>
 #include <cerrno>
 #include <cstdio>
 #include <fcntl.h>
@@ -83,7 +84,8 @@ std::error_code apply_resolved(device::implementation& impl, const dns_settings&
     }
     const std::vector<std::string> route{"resolvectl", "default-route", link,
                                          settings.match_domains.empty() ? "yes" : "no"};
-    for (const auto* command : {&dns, &domains, &route})
+    const std::array<const std::vector<std::string>*, 3> commands{&dns, &domains, &route};
+    for (const auto* command : commands)
     {
         if (run(*command) != 0)
         {
