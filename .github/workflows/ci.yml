@@ -22,6 +22,7 @@ jobs:
   # 3. on macOS, the iOS toolchain probe.
   build:
     name: build (${{ matrix.os }})
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -58,7 +59,8 @@ jobs:
         run: |
           binary=$(find build-tun -type f -name tau_tun_tests | head -1)
           test -n "$binary"
-          sudo TAU_TUN_PRIVILEGED=1 "$binary"
+          # Bounded: a hung device test must not hold the runner.
+          sudo TAU_TUN_PRIVILEGED=1 perl -e 'alarm 300; exec @ARGV' "$binary"
       - name: Fetch Wintun
         if: runner.os == 'Windows'
         shell: pwsh

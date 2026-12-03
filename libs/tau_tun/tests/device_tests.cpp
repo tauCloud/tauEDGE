@@ -511,9 +511,14 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         {
             b = static_cast<std::byte>(random());
         }
+        const auto progress = [](const char* step) {
+            std::fprintf(stderr, "[device test] %s\n", step);
+            std::fflush(stderr);
+        };
         for (const char* host : {"10.78.0.5", "fd78::5"})
         {
             CAPTURE(host);
+            progress(host);
             const auto echoed = kernel_tcp_echo(host, 7000, data);
             CHECK(echoed.size() == data.size());
             CHECK((echoed == data));
@@ -527,19 +532,22 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         CHECK(service.udp_datagrams >= 4);
 
         // Split DNS: the system resolver sends tau.test queries into the tunnel.
+        progress("split DNS");
         CHECK(system_resolve("probe.tau.test") == "10.78.0.99");
         // Full tunnel: every name goes to the tunnel's server.
+        progress("full-tunnel DNS");
         REQUIRE(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {}}));
         const auto full = system_resolve("full-tunnel-check.example");
         CHECK(full == "10.78.0.99");
 #if defined(__APPLE__)
         if (full.empty())
         {
-            std::system("scutil --dns | head -60; scutil <<< 'show State:/Network/Global/IPv4'; "
-                        "scutil <<< 'show State:/Network/Global/DNS'");
+            std::fflush(stderr);
+            std::system("scutil --dns </dev/null | head -80");
         }
 #endif
         dev->clear_dns();
+        progress("DNS reverted");
         CHECK(service.dns_queries >= 2);
     }
     dev->close();
