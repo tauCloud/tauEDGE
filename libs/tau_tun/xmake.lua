@@ -33,6 +33,8 @@ if has_config("tests") then
         add_files("tests/*.cpp")
         add_deps("tau_tun")
         add_packages("doctest")
+        -- MSVC needs the real <ostream> for doctest to print std::string_view values.
+        add_defines("DOCTEST_CONFIG_USE_STD_HEADERS")
         if is_plat("windows", "mingw") then
             add_syslinks("ws2_32")
         end

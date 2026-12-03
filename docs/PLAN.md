@@ -17,7 +17,7 @@ v3 的变化：
 
 | 项 | 决定 |
 |---|---|
-| 平台 | macOS / Windows / Linux / Android / FreeBSD 同时支持客户端和服务端；iOS 只做客户端 |
+| 平台 | macOS / Windows / Linux / Android 同时支持客户端和服务端；iOS 只做客户端；**FreeBSD 放到最后**（M9），在此之前不进 CI、不保证可用 |
 | 虚拟组网 | 同一账号的设备接入同一 EDGE 节点后组成该账号的虚拟网络；不兼容 Tailscale |
 | 标准 VPN | IKEv2/IPsec，自研 |
 | frp | 兼容控制协议与传输层：服务端可接官方 frpc，客户端可连官方 frps；代理类型 tcp/udp/http/https；stcp/xtcp 和打洞暂不做 |
@@ -166,7 +166,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 |---|---|---|
 | Linux | `/dev/net/tun`，`TUNSETIFF`，`IFF_MULTI_QUEUE`；之后可加 `IFF_VNET_HDR` 做 TSO/GRO | 自写 rtnetlink（地址、路由、策略路由、fwmark）；DNS 走 systemd-resolved 或 resolv.conf |
 | macOS | `PF_SYSTEM` 控制 socket 打开 `utun` | `PF_ROUTE` 路由 socket；DNS 走 SystemConfiguration |
-| FreeBSD | `/dev/tun*`，`TUNSIFHEAD` | `PF_ROUTE` 路由 socket；用 `ioctl` 设置地址 |
+| FreeBSD（M9） | `/dev/tun*`，`TUNSIFHEAD` | `PF_ROUTE` 路由 socket；用 `ioctl` 设置地址。代码已写好，但没编译、没测试过，放到最后再验证 |
 | Windows | 运行时加载 `wintun.dll`（单独分发），读事件用 `wait_handle` 等待 | IP Helper API；DNS 用接口设置或 NRPT |
 | Android | Java 层 `VpnService.Builder` 建好设备，把 fd 交给 native | Java 侧配置；出站 socket 通过 PACE 的 connect 前钩子调用 `protect` |
 | iOS | `NEPacketTunnelProvider` 配好网络后，取得 utun fd | `NEPacketTunnelNetworkSettings` |
@@ -201,7 +201,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 **设备层（v3.3）**：
 - **六个平台都已实现**，具体做法见 §6.1。Windows 用 mingw 做过编译检查，iOS 做过语法检查，macOS 本机构建和单测通过。
-- **CI 里跑真实设备的特权测试**，覆盖 Linux、macOS、Windows（Wintun）和 FreeBSD：创建 TUN、配置地址和路由，然后用内核的 TCP（2 MiB 回显）和 UDP，走 IPv4/IPv6 经过本协议栈。这同时也是与内核协议栈的对测。
+- **CI 里跑真实设备的特权测试**，覆盖 Linux、macOS 和 Windows（Wintun），FreeBSD 留到 M9：创建 TUN、配置地址和路由，然后用内核的 TCP（2 MiB 回显）和 UDP，走 IPv4/IPv6 经过本协议栈。这同时也是与内核协议栈的对测。
 - **DNS 设置尚未实现**。
 
 测试：
@@ -464,7 +464,7 @@ add_requires("glaze")
 | M6 | `tau_vpn` 的 WireGuard + `edge/vnet` + `edge/tau` | headscale 类能力 |
 | M7 | `edge/gateway` + `tau_proxy` 的 frp | frp 能力和端口复用 |
 | M8 | `tau_vpn` 的 IKEv2/ESP/MOBIKE，之后做发起方 | 系统自带 VPN 客户端可接入 |
-| M9 | P2 协议与传输、system 栈、导入导出、多 EDGE 互联；三个共享库迁到 `tauCloud/` | 协议补齐，共享库独立 |
+| M9 | P2 协议与传输、system 栈、导入导出、多 EDGE 互联；FreeBSD 支持（TUN 设备验证、CI、PACE 包）；三个共享库迁到 `tauCloud/` | 协议补齐，FreeBSD 可用，共享库独立 |
 
 可以并行推进的部分：M2 中的各个协议；M4 的 `tau_tun` 与 M2/M3。M5 只等上游 #38/#39。
 

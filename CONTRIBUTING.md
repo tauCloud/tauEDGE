@@ -32,7 +32,7 @@ xmake test
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
 `tests/toolchain/` is a standalone probe for platforms where the full build is not available yet
-(Android, iOS, FreeBSD): `cd tests/toolchain && xmake f -P . -p <plat> -y && xmake -P .`.
+(Android, iOS): `cd tests/toolchain && xmake f -P . -p <plat> -y && xmake -P .`.
 
 ## Style
 

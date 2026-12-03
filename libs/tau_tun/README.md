@@ -37,7 +37,7 @@ checksum helpers.
 |---|---|---|---|
 | Linux | `/dev/net/tun`, `IFF_TUN | IFF_NO_PI | IFF_MULTI_QUEUE`; `open_queue()` adds queues | rtnetlink | none |
 | macOS | `utun` kernel control socket | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
-| FreeBSD | cloned `/dev/tun`, `TUNSIFHEAD`; destroyed on close | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
+| FreeBSD (unverified, later) | cloned `/dev/tun`, `TUNSIFHEAD`; destroyed on close | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
 | Windows | Wintun (`wintun.dll` loaded at run time, shipped separately) | IP Helper API | none |
 | Android | `adopt()` the `VpnService` descriptor | `VpnService.Builder` | none |
 | iOS | `adopt(find_utun_descriptor())` in a packet tunnel provider | `NEPacketTunnelNetworkSettings` | 4-byte AF |
@@ -52,5 +52,5 @@ combination, and `TAU_TUN_TRACE=1` prints every packet.
 
 With root/administrator rights, `TAU_TUN_PRIVILEGED=1` enables a test that creates a real device, routes two
 prefixes into it and runs kernel TCP (2 MiB echo) and UDP over IPv4 and IPv6 through the stack. CI runs it on
-Linux, macOS, Windows (with Wintun) and FreeBSD. The library also builds on its own:
+Linux, macOS and Windows (with Wintun); FreeBSD comes later. The library also builds on its own:
 `xmake f -P libs/tau_tun -y && xmake build -P libs/tau_tun tau_tun_tests`.

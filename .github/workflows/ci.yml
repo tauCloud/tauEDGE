@@ -72,12 +72,13 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y g++-14
       - name: Build
         run: |
-          xmake f -P libs/tau_tun -m release -y ${{ matrix.toolchain }}
+          xmake f -P libs/tau_tun -o build-tun -m release -y ${{ matrix.toolchain }}
           xmake build -P libs/tau_tun -y tau_tun_tests
       - name: Test (POSIX)
         if: runner.os != 'Windows'
         run: |
-          binary=$(find libs/tau_tun/build -type f -name tau_tun_tests | head -1)
+          binary=$(find build-tun -type f -name tau_tun_tests | head -1)
+          test -n "$binary"
           ${{ matrix.run }} "$binary"
       - name: Fetch Wintun
         if: runner.os == 'Windows'
@@ -92,27 +93,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $binary = Get-ChildItem -Recurse -Path libs/tau_tun/build -Filter tau_tun_tests.exe | Select-Object -First 1
+          $binary = Get-ChildItem -Recurse -Path build-tun -Filter tau_tun_tests.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tau_tun_tests.exe not found' }
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           $env:TAU_TUN_PRIVILEGED = '1'
           & $binary.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  tun-devices-freebsd:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          usesh: true
-          prepare: pkg install -y xmake-io git
-          run: |
-            xmake f -P libs/tau_tun -m release -y --root
-            xmake build -P libs/tau_tun -y --root tau_tun_tests
-            TAU_TUN_PRIVILEGED=1 "$(find libs/tau_tun/build -type f -name tau_tun_tests | head -1)"
 
-  # Platforms where the PACE package cannot be installed yet (TabNahida/PACE#42) or that lack a hosted
-  # runner: check the C++23 + glaze toolchain only.
+  # Platforms where the PACE package cannot be installed yet (TabNahida/PACE#42): check the C++23 + glaze
+  # toolchain only. FreeBSD is deliberately left for last (docs/PLAN.md).
   toolchain-android:
     runs-on: ubuntu-24.04
     steps:
@@ -140,17 +130,3 @@ jobs:
         run: |
           xmake f -P . -p iphoneos -a arm64 -y
           xmake -P . -y
-
-  toolchain-freebsd:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: vmactions/freebsd-vm@v1
-        with:
-          usesh: true
-          prepare: pkg install -y xmake-io git
-          run: |
-            cd tests/toolchain
-            xmake f -P . -y --root
-            xmake -P . -y --root
-            xmake run -P . --root toolchain_probe
