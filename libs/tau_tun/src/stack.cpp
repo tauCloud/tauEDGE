@@ -364,7 +364,11 @@ struct stack::implementation
     {
         const std::uint32_t offset = seq - c.send_base;
         const std::uint32_t buffered = static_cast<std::uint32_t>(c.send_buffer.size());
-        const std::uint32_t available = offset < buffered ? buffered - offset : 0;
+        if (offset > buffered)
+        {
+            return 0; // only the FIN lies beyond the buffer, and it was already sent
+        }
+        const std::uint32_t available = buffered - offset;
         const std::uint32_t length = std::min({available, limit, static_cast<std::uint32_t>(c.smss)});
         const bool fin = c.fin_requested && offset + length == buffered && seq_le(seq + length, c.fin_seq());
         if (length == 0 && !fin)
@@ -372,7 +376,10 @@ struct stack::implementation
             return 0;
         }
         std::vector<std::byte> payload(length);
-        std::copy_n(c.send_buffer.begin() + offset, length, payload.begin());
+        if (length > 0) // offset may sit past the buffer (after a sent FIN); never form that iterator
+        {
+            std::copy_n(c.send_buffer.begin() + offset, length, payload.begin());
+        }
         std::uint8_t flags = tcp_flag::ack;
         if (length > 0 && offset + length == buffered)
         {

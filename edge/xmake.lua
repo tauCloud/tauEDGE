@@ -18,7 +18,8 @@ if has_config("tests") then
         add_packages("doctest")
         -- MSVC needs the real <ostream> for doctest to print std::string_view values.
         add_defines("DOCTEST_CONFIG_USE_STD_HEADERS")
-        add_defines("TAUEDGE_TEST_DATA=\"$(projectdir)/edge/tests/data\"")
+        -- Forward slashes: a Windows path would turn "\a" and friends into escape sequences.
+        add_defines("TAUEDGE_TEST_DATA=\"" .. (path.join(os.projectdir(), "edge", "tests", "data"):gsub("\\", "/")) .. "\"")
         add_tests("default")
     target_end()
 end

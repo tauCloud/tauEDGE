@@ -42,7 +42,7 @@ jobs:
       - name: Build
         run: xmake build -a -y
       - name: Test
-        run: xmake test
+        run: xmake test -v
 
   # tau_tun on its own (it has no dependencies), including the privileged test that creates a real TUN
   # device and runs kernel TCP/UDP through the userspace stack.
