@@ -111,8 +111,9 @@ public:
     /// - Linux: systemd-resolved per-link servers and routing domains ("~." for a full tunnel). Without
     ///   systemd-resolved, a full tunnel replaces /etc/resolv.conf (backed up, restored on close and on the next
     ///   start after a crash); split DNS then reports `operation_not_supported`.
-    /// - macOS: SystemConfiguration. Split DNS adds a supplemental resolver that disappears with the process; a
-    ///   full tunnel overrides the primary service's resolvers until close (or the next network change).
+    /// - macOS: split DNS only, as a SystemConfiguration supplemental resolver that disappears with the process.
+    ///   A full tunnel reports `operation_not_supported`: route the resolvers into the device and answer port 53
+    ///   in the stack (DNS hijacking) instead of changing system state that would outlive a crash.
     /// - Windows: the adapter's DNS servers plus Name Resolution Policy Table rules (one per match domain, or "."
     ///   for a full tunnel) so other interfaces cannot answer first.
     /// - Android, iOS, FreeBSD: `operation_not_supported` (Android and iOS configure DNS through VpnService and

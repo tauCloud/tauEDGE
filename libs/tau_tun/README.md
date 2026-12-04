@@ -55,7 +55,7 @@ either for every name (full tunnel) or only for match domains (split DNS); `clea
 | Platform | Mechanism | Crash cleanup |
 |---|---|---|
 | Linux | systemd-resolved link DNS and routing domains (`~.` for a full tunnel) via `resolvectl`; without it, a full tunnel replaces `/etc/resolv.conf` (split DNS unsupported) | resolved forgets the link with the interface; a saved resolv.conf is restored on the next `set_dns` |
-| macOS | SystemConfiguration: a supplemental resolver for split DNS; the primary service's resolvers for a full tunnel | supplemental keys vanish with the process; the primary override lasts until the next network change |
+| macOS | SystemConfiguration supplemental resolver, split DNS only; for a full tunnel route the resolvers into the device and answer port 53 in the stack | supplemental keys vanish with the process |
 | Windows | `SetInterfaceDnsSettings` plus volatile NRPT rules (`.domain`, or `.` for a full tunnel) | stale rules for the device name are removed on the next `set_dns`; volatile keys vanish at reboot |
 | Android / iOS / FreeBSD | not handled here (VpnService / NEPacketTunnelNetworkSettings; FreeBSD later) | |
 

@@ -5,8 +5,8 @@
 #include <tau/tun/stack.hpp>
 
 #include <atomic>
-#include <cstdlib>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <map>
@@ -455,7 +455,8 @@ std::string kernel_udp_echo(const char* host, std::uint16_t port, std::string_vi
 // Resolves `name` to IPv4 through the system resolver, retrying while new settings propagate.
 std::string system_resolve(const char* name)
 {
-    for (int attempt = 0; attempt < 30; ++attempt)
+    const auto give_up = std::chrono::steady_clock::now() + 20s;
+    while (std::chrono::steady_clock::now() < give_up)
     {
         addrinfo hints{};
         hints.ai_family = AF_INET;
@@ -536,19 +537,21 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         CHECK(system_resolve("probe.tau.test") == "10.78.0.99");
         // Full tunnel: every name goes to the tunnel's server.
         progress("full-tunnel DNS");
-        REQUIRE(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {}}));
-        const auto full = system_resolve("full-tunnel-check.example");
-        CHECK(full == "10.78.0.99");
 #if defined(__APPLE__)
-        if (full.empty())
-        {
-            std::fflush(stderr);
-            std::system("scutil --dns </dev/null | head -80");
-        }
+        // Not configured through the system resolver on macOS (see device::set_dns).
+        CHECK(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {}}).error() ==
+              std::make_error_code(std::errc::operation_not_supported));
+#else
+        REQUIRE(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {}}));
+        CHECK(system_resolve("full-tunnel-check.example") == "10.78.0.99");
 #endif
         dev->clear_dns();
         progress("DNS reverted");
+#if defined(__APPLE__)
+        CHECK(service.dns_queries >= 1);
+#else
         CHECK(service.dns_queries >= 2);
+#endif
     }
     dev->close();
 #ifdef _WIN32

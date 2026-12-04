@@ -201,7 +201,8 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
   - TSO/GRO 等更深的优化；计时器从 O(连接数) 扫描改成定时器轮。
   - PAWS（时间戳防回绕）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
-  - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；macOS 用 SystemConfiguration；Windows 用接口 DNS 加 NRPT 规则。
+  - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
+  - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。
   - 特权测试验证系统解析器确实把查询送进了 TUN。
   - Android/iOS 由系统 VPN 框架负责；FreeBSD 留到 M9。
 

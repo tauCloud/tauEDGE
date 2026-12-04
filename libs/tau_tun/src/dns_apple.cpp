@@ -119,43 +119,11 @@ std::error_code apply_dns(device::implementation& impl, const dns_settings& sett
         return {};
     }
 
-    // Full tunnel: take over the primary service's resolvers and put the original back on revert.
-    cf<CFPropertyListRef> global(SCDynamicStoreCopyValue(store, CFSTR("State:/Network/Global/IPv4")));
-    CFStringRef primary = global && CFGetTypeID(global.value) == CFDictionaryGetTypeID()
-                              ? static_cast<CFStringRef>(CFDictionaryGetValue(
-                                    static_cast<CFDictionaryRef>(global.value), kSCDynamicStorePropNetPrimaryService))
-                              : nullptr;
-    if (!primary)
-    {
-        CFRelease(store);
-        return std::make_error_code(std::errc::network_unreachable); // no primary service to override
-    }
-    const std::string key_text = "State:/Network/Service/" + to_string(primary) + "/DNS";
-    cf<CFStringRef> key(make_string(key_text));
-    CFPropertyListRef original = SCDynamicStoreCopyValue(store, key.value); // kept for the revert
-    if (!SCDynamicStoreSetValue(store, key.value, dns.value))
-    {
-        if (original)
-        {
-            CFRelease(original);
-        }
-        CFRelease(store);
-        return std::make_error_code(std::errc::io_error);
-    }
-    impl.dns_revert = [store, key_text, original] {
-        cf<CFStringRef> target(make_string(key_text));
-        if (original)
-        {
-            SCDynamicStoreSetValue(store, target.value, original);
-            CFRelease(original);
-        }
-        else
-        {
-            SCDynamicStoreRemoveValue(store, target.value);
-        }
-        CFRelease(store);
-    };
-    return {};
+    // A full tunnel is not configured through the system resolver on macOS: overriding the primary service is
+    // not undone if the process dies, leaving the machine without working DNS. Route the resolvers' addresses
+    // (or the default route) into the device and answer port 53 in the stack instead.
+    CFRelease(store);
+    return std::make_error_code(std::errc::operation_not_supported);
 }
 } // namespace tau::tun::detail
 
