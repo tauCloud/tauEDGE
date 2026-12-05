@@ -10,6 +10,7 @@
 #include <functional>
 #include <random>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 using namespace tau::tun;
@@ -915,4 +916,301 @@ TEST_CASE("SACK recovery retransmits far less than go-back-N on a lossy link")
     }
     MESSAGE("retransmissions without SACK ", retransmissions[0], ", with SACK ", retransmissions[1]);
     CHECK(retransmissions[1] < retransmissions[0]);
+}
+
+namespace
+{
+// A connection from `peer` to `server` on a single stack, driven by hand-built segments with timestamps.
+struct manual_peer
+{
+    stack net{seeded_config()};
+    endpoint peer = client;
+    connection_id id = 0;
+    std::uint32_t their_iss = 0;
+    std::uint32_t their_tsval = 0; // the stack's latest TSval, to echo
+    std::uint32_t next_seq = 1001;
+
+    manual_peer()
+    {
+        std::vector<std::byte> packet;
+        tcp_header syn = header_of(1000, 0, tcp_flag::syn, 65535);
+        syn.timestamps = std::pair{100u, 0u};
+        build_tcp(packet, peer, server, syn, {});
+        net.input(packet, {});
+        const auto incoming = net.pop_event();
+        REQUIRE(incoming);
+        id = incoming->connection;
+        net.tcp_accept(id, {});
+        const auto synack = last_segment();
+        REQUIRE(synack);
+        their_iss = synack->seq;
+        send(100, tcp_flag::ack, {}); // completes the handshake
+        (void)net.pop_event();        // tcp_established
+    }
+
+    // The stack's latest output, parsed; remembers its TSval.
+    std::optional<tcp_segment> last_segment()
+    {
+        static std::vector<std::byte> keep;
+        std::optional<tcp_segment> result;
+        while (auto out = net.pop_output())
+        {
+            keep = std::move(*out);
+            auto ip = parse_ip(keep);
+            if (ip && ip->protocol == ip_protocol::tcp)
+            {
+                result = parse_tcp(*ip).value();
+                if (result->options.timestamps)
+                {
+                    their_tsval = result->options.timestamps->first;
+                }
+            }
+        }
+        return result;
+    }
+
+    void send(std::uint32_t tsval, std::uint8_t flags, std::span<const std::byte> data,
+              std::optional<std::uint32_t> seq = std::nullopt)
+    {
+        tcp_header h = header_of(seq.value_or(next_seq), their_iss + 1, flags, 65535);
+        h.timestamps = std::pair{tsval, their_tsval};
+        std::vector<std::byte> packet;
+        build_tcp(packet, peer, server, h, data);
+        net.input(packet, {});
+        if (!seq)
+        {
+            next_seq += static_cast<std::uint32_t>(data.size()) + ((flags & tcp_flag::fin) ? 1 : 0);
+        }
+        last_segment();
+    }
+};
+
+// ICMP error from `router` about `invoking` (a packet the stack sent): RFC 792 / 4443 layout.
+std::vector<std::byte> icmp_error(const ip_address& router, const std::vector<std::byte>& invoking, std::uint8_t type,
+                                  std::uint8_t code, std::uint32_t mtu = 0)
+{
+    const auto ip = parse_ip(invoking);
+    REQUIRE(ip);
+    std::vector<std::byte> body;
+    if (ip->version == ip_version::v4)
+    {
+        body = {std::byte{0}, std::byte{0}, static_cast<std::byte>(mtu >> 8), static_cast<std::byte>(mtu)};
+    }
+    else
+    {
+        body = {static_cast<std::byte>(mtu >> 24), static_cast<std::byte>(mtu >> 16), static_cast<std::byte>(mtu >> 8),
+                static_cast<std::byte>(mtu)};
+    }
+    const std::size_t quote = std::min<std::size_t>(invoking.size(), ip->version == ip_version::v4 ? 548 : 1232);
+    body.insert(body.end(), invoking.begin(), invoking.begin() + static_cast<std::ptrdiff_t>(quote));
+    std::vector<std::byte> packet;
+    build_icmp(packet, router, ip->source, type, code, body);
+    return packet;
+}
+} // namespace
+
+TEST_CASE("PAWS drops segments with an old timestamp")
+{
+    manual_peer p;
+    p.send(200, tcp_flag::ack | tcp_flag::psh, bytes_of("abc"));
+    CHECK(p.net.tcp_readable(p.id) == 3);
+
+    // An old duplicate: right sequence number, but a timestamp from before TS.Recent.
+    p.send(150, tcp_flag::ack | tcp_flag::psh, bytes_of("old"), p.next_seq);
+    CHECK(p.net.tcp_readable(p.id) == 3);
+    CHECK(p.net.statistics().tcp_paws_rejected == 1);
+
+    // The same bytes with a current timestamp are accepted.
+    p.send(201, tcp_flag::ack | tcp_flag::psh, bytes_of("new"));
+    CHECK(p.net.tcp_readable(p.id) == 6);
+
+    // A reordered pure ACK that acknowledges nothing new is let through.
+    p.send(180, tcp_flag::ack, {});
+    CHECK(p.net.statistics().tcp_paws_rejected == 1);
+    // An RST is never subject to PAWS.
+    p.send(1, tcp_flag::rst, {}, p.next_seq);
+    const auto closed = p.net.pop_event();
+    REQUIRE(closed);
+    CHECK(closed->type == stack_event::kind::tcp_readable);
+    const auto reset = p.net.pop_event();
+    REQUIRE(reset);
+    CHECK(reset->type == stack_event::kind::tcp_closed);
+    CHECK(reset->reason == close_reason::reset);
+}
+
+TEST_CASE("a SYN with a newer timestamp reuses a TIME-WAIT 4-tuple (RFC 6191)")
+{
+    manual_peer p;
+    while (p.net.pop_event())
+    {
+    }
+    p.net.tcp_close(p.id, {}); // our FIN; the handle is released
+    const auto fin = p.last_segment();
+    REQUIRE(fin);
+    CHECK(fin->has(tcp_flag::fin));
+    // The peer acknowledges our FIN and sends its own: we enter TIME-WAIT.
+    tcp_header h = header_of(p.next_seq, fin->seq + 1, tcp_flag::ack | tcp_flag::fin, 65535);
+    h.timestamps = std::pair{300u, p.their_tsval};
+    std::vector<std::byte> packet;
+    build_tcp(packet, p.peer, server, h, {});
+    p.net.input(packet, {});
+    p.last_segment();
+    CHECK(p.net.statistics().tcp_connections == 1);
+
+    // A SYN below RCV.NXT with an older timestamp belongs to the old incarnation.
+    tcp_header syn = header_of(500, 0, tcp_flag::syn, 65535);
+    syn.timestamps = std::pair{250u, 0u};
+    build_tcp(packet, p.peer, server, syn, {});
+    p.net.input(packet, {});
+    CHECK_FALSE(p.net.pop_event());
+
+    // The same sequence number with a newer timestamp starts a new connection.
+    syn.timestamps = std::pair{400u, 0u};
+    build_tcp(packet, p.peer, server, syn, {});
+    p.net.input(packet, {});
+    const auto incoming = p.net.pop_event();
+    REQUIRE(incoming);
+    CHECK(incoming->type == stack_event::kind::tcp_incoming);
+    CHECK(incoming->connection != p.id);
+}
+
+TEST_CASE("keepalive probes an idle peer and resets a dead one")
+{
+    stack_config config;
+    config.tcp.keepalive_idle = 10s;
+    config.tcp.keepalive_interval = 1s;
+    config.tcp.keepalive_probes = 3;
+    network net({}, config);
+    net.b.on_event = [&](const stack_event& e) {
+        if (e.type == stack_event::kind::tcp_incoming)
+        {
+            net.b.net.tcp_accept(e.connection, net.now);
+        }
+    };
+    (void)*net.a.net.tcp_connect(client, server, net.now);
+    REQUIRE(net.run_until([&] { return has_event(net.b, stack_event::kind::tcp_established); }));
+
+    // A live peer answers every probe: a minute of silence closes nothing.
+    net.run_for(60s);
+    CHECK_FALSE(has_event(net.b, stack_event::kind::tcp_closed));
+    CHECK(net.b.net.statistics().tcp_keepalive_probes >= 5);
+
+    // Once the peer goes silent, B gives up after the idle time plus its probes, and resets the peer.
+    net.filter = [](bool to_b, const std::vector<std::byte>&) { return !to_b; };
+    const auto start = net.now;
+    REQUIRE(net.run_until([&] { return has_event(net.b, stack_event::kind::tcp_closed); }, 30s));
+    CHECK(net.now - start <= 15s);
+    CHECK(find_event(net.b, stack_event::kind::tcp_closed)->reason == close_reason::timeout);
+    REQUIRE(net.run_until([&] { return has_event(net.a, stack_event::kind::tcp_closed); }, 5s));
+    CHECK(find_event(net.a, stack_event::kind::tcp_closed)->reason == close_reason::reset);
+}
+
+TEST_CASE("ICMP packet-too-big shrinks the segment size and the transfer completes")
+{
+    for (const bool v6 : {false, true})
+    {
+        CAPTURE(v6);
+        network net({}, {});
+        const std::size_t path_mtu = v6 ? 1280 : 1200;
+        const auto router = *ip_address::parse(v6 ? "fd00::1" : "10.0.0.1");
+        std::size_t too_big = 0;
+        // A router on the B -> A path with a smaller MTU: it drops what does not fit and says so.
+        net.filter = [&](bool to_b, const std::vector<std::byte>& packet) {
+            if (to_b || packet.size() <= path_mtu)
+            {
+                return true;
+            }
+            ++too_big;
+            net.wire.push_back({net.now + net.latency, net.sequence++, true,
+                                icmp_error(router, packet, v6 ? 2 : 3, v6 ? 0 : 4, static_cast<std::uint32_t>(path_mtu))});
+            return false;
+        };
+        auto data = pattern(300'000, 5);
+        auto result = transfer(net, v6 ? server6 : server, v6 ? client6 : client, {}, data, 60s);
+        CHECK(result.a_closed);
+        CHECK(result.b_closed);
+        CHECK((result.at_a == data));
+        CHECK(too_big > 0);
+        CHECK(too_big <= 20); // only what was in flight before the first error arrived
+        CHECK(net.b.net.statistics().icmp_errors_applied > 0);
+    }
+}
+
+TEST_CASE("an ICMP unreachable ends a handshake; forged or stale errors are ignored")
+{
+    stack net(seeded_config());
+    const auto id = net.tcp_connect(client, server, {});
+    REQUIRE(id);
+    const auto syn = net.pop_output();
+    REQUIRE(syn);
+    const auto router = *ip_address::parse("10.0.0.1");
+
+    // A quoted sequence number that was never sent is not ours to act on.
+    auto forged = *syn;
+    forged[24] = static_cast<std::byte>(std::to_integer<int>(forged[24]) ^ 0x80); // seq high byte
+    net.input(icmp_error(router, forged, 3, 3), {});
+    CHECK(net.tcp_get_state(*id) == tcp_state::syn_sent);
+    CHECK(net.statistics().icmp_errors_applied == 0);
+
+    net.input(icmp_error(router, *syn, 3, 3), {}); // port unreachable
+    const auto closed = net.pop_event();
+    REQUIRE(closed);
+    CHECK(closed->type == stack_event::kind::tcp_closed);
+    CHECK(closed->reason == close_reason::unreachable);
+    CHECK(net.statistics().tcp_connections == 0);
+}
+
+TEST_CASE("hundreds of concurrent connections over a lossy link")
+{
+    stack_config accepting;
+    accepting.tcp.auto_accept = true;
+    network net({}, accepting);
+    net.loss = 0.02;
+    net.latency = 5ms;
+    constexpr int count = 300;
+    const auto message = pattern(3000, 9);
+    std::unordered_map<connection_id, std::vector<std::byte>> at_b;
+    std::unordered_map<connection_id, std::size_t> sent;
+    int a_closed = 0;
+    net.b.on_event = [&](const stack_event& e) {
+        if (e.type == stack_event::kind::tcp_readable)
+        {
+            drain(net.b.net, e.connection, at_b[e.connection], net.now);
+            if (net.b.net.tcp_eof(e.connection))
+            {
+                net.b.net.tcp_close(e.connection, net.now);
+            }
+        }
+    };
+    net.a.on_event = [&](const stack_event& e) {
+        if (e.type == stack_event::kind::tcp_established)
+        {
+            sent[e.connection] = net.a.net.tcp_send(e.connection, message, net.now);
+            net.a.net.tcp_shutdown(e.connection, net.now);
+        }
+        else if (e.type == stack_event::kind::tcp_readable)
+        {
+            std::vector<std::byte> ignored;
+            drain(net.a.net, e.connection, ignored, net.now);
+        }
+        else if (e.type == stack_event::kind::tcp_closed)
+        {
+            CHECK(e.reason == close_reason::normal);
+            ++a_closed;
+        }
+    };
+    for (int i = 0; i < count; ++i)
+    {
+        const endpoint from{client.address, static_cast<std::uint16_t>(20000 + i)};
+        REQUIRE(net.a.net.tcp_connect(from, server, net.now));
+    }
+    REQUIRE(net.run_until([&] { return a_closed == count; }, 300s));
+    CHECK(at_b.size() == static_cast<std::size_t>(count));
+    for (const auto& [id, bytes] : at_b)
+    {
+        CHECK((bytes == message));
+    }
+    CHECK(std::ranges::all_of(sent, [&](const auto& entry) { return entry.second == message.size(); }));
+    net.run_for(5s);
+    CHECK(net.b.net.statistics().tcp_connections == 0); // B closed passively: no TIME-WAIT
 }

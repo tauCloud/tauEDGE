@@ -195,11 +195,17 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 - **已补齐（v3.4）**：
   - IPv4/IPv6 分片重组：有内存和数量上限，带超时，重叠分片整包丢弃。`udp_send` 超过 MTU 时自动分片。
   - SACK（RFC 2018）和基于 SACK 的丢包恢复（RFC 6675）：同样 3% 丢包下传 2 MB，重传从 545 次降到 51 次。
-  - 时间戳（RFC 7323），每个 ACK 都能测 RTT。PAWS 未实现。
+  - 时间戳（RFC 7323），每个 ACK 都能测 RTT。
   - 性能：校验和改为按 32 位字累加，收发缓冲改成基于 memcpy 的环形缓冲。双栈同线程吞吐从约 7.6 提升到 35 Gbit/s（MTU 1500）。
+- **已补齐（v3.6）**：
+  - 定时器改为小顶堆，延迟失效：`advance()`/`next_deadline()` 每个到期定时器 O(log n)。旁边挂 5 万个空闲连接时，吞吐从 1.6 回到约 32 Gbit/s。
+  - PAWS（RFC 7323）；TIME-WAIT 也接受时间戳更新的 SYN 复用四元组（RFC 6191）。
+  - keepalive（可选，空闲时间、探测间隔、次数可配）。
+  - ICMP 差错：按序列号校验（RFC 5927）。Packet Too Big/需要分片会缩小 MSS 并立即重发（RFC 1191/8201）；握手期间收到不可达或超时就结束连接（`close_reason::unreachable`），之后的交给重传定时器。
+  - 修复：被动关闭时，如果应用已经 `tcp_close()`，LAST-ACK 收到 ACK 后连接不会被删除（泄漏）。
 - **未做**：
-  - TSO/GRO 等更深的优化；计时器从 O(连接数) 扫描改成定时器轮。
-  - PAWS（时间戳防回绕）。
+  - TSO/GRO 等更深的优化；CUBIC。
+  - 全隧道路由与防回环（默认路由拆分、排除服务器地址、Linux 策略路由/fwmark、物理出口网卡探测）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。
@@ -209,7 +215,6 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 **设备层（v3.3）**：
 - **六个平台都已实现**，具体做法见 §6.1。Windows 用 mingw 做过编译检查，iOS 做过语法检查，macOS 本机构建和单测通过。
 - **CI 里跑真实设备的特权测试**，覆盖 Linux、macOS 和 Windows（Wintun），FreeBSD 留到 M9：创建 TUN、配置地址和路由，然后用内核的 TCP（2 MiB 回显）和 UDP，走 IPv4/IPv6 经过本协议栈。这同时也是与内核协议栈的对测。
-- **DNS 设置尚未实现**。
 
 测试：
 - 在 Linux netns 里与内核协议栈对测。

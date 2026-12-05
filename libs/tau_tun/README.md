@@ -16,9 +16,16 @@ the stack runs on any event loop and tests run in simulated time.
   - Out-of-order reassembly; delayed ACKs; receiver silly-window avoidance.
   - RFC 6298 RTO with Karn's rule; NewReno fast retransmit and recovery (RFC 6582) with the RFC 6928
     initial window.
-  - Zero-window persist probing; RFC 5961 RST/SYN challenge ACKs; TIME-WAIT reuse by a newer SYN.
-  - SACK (RFC 2018) with SACK-based loss recovery (RFC 6675) and timestamps for per-ACK RTT measurement
-    (RFC 7323); both negotiated and individually switchable. PAWS is not implemented.
+  - Zero-window persist probing; RFC 5961 RST/SYN challenge ACKs; TIME-WAIT reuse by a SYN with a newer
+    sequence number or timestamp (RFC 6191).
+  - SACK (RFC 2018) with SACK-based loss recovery (RFC 6675) and timestamps for per-ACK RTT measurement and
+    PAWS (RFC 7323); both negotiated and individually switchable.
+  - Optional keepalive (`keepalive_idle`, `keepalive_interval`, `keepalive_probes`).
+  - ICMP errors about segments in flight (validated against the sequence space, RFC 5927): packet-too-big
+    shrinks the segment size and resends at once (RFC 1191 / 8201); unreachable or time exceeded ends a
+    handshake (`close_reason::unreachable`) and is otherwise left to the retransmission timer.
+- **Timers** live in a heap with lazy cancellation, so `advance()` and `next_deadline()` cost O(log n) per
+  expired timer rather than O(connections).
 - **UDP** datagrams become `udp_datagram` events; `udp_send()` writes replies and fragments them when they
   exceed the MTU.
 - **Fragments** (IPv4 and IPv6) are reassembled with bounded memory and a timeout; overlapping fragments
@@ -62,9 +69,11 @@ either for every name (full tunnel) or only for match domains (split DNS); `clea
 
 ## Performance
 
-`xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu]` pushes a bulk transfer between two stacks
-in one thread (both ends' CPU cost). On an Apple M-series laptop: about 35 Gbit/s at MTU 1500 and 60 Gbit/s at
-MTU 9000. Checksums sum 32-bit words; TCP buffers are memcpy ring buffers.
+`xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu] [idle connections]` pushes a bulk transfer
+between two stacks in one thread (both ends' CPU cost). On an Apple M-series machine: about 32–35 Gbit/s at
+MTU 1500 and 60 Gbit/s at MTU 9000. Checksums sum 32-bit words; TCP buffers are memcpy ring buffers. With
+50,000 idle connections beside the transfer the rate stays at about 32 Gbit/s (it fell to 1.6 Gbit/s when
+timers were found by scanning every connection).
 
 ## Tests
 

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cstring>
 #include <deque>
 #include <limits>
 #include <random>
@@ -88,6 +89,7 @@ struct connection
     bool sack_ok = false;
     bool timestamps_ok = false;
     std::uint32_t ts_recent = 0;     // peer's latest TSval to echo
+    time_point ts_recent_time{};     // when ts_recent was taken (PAWS: older than 24 days is invalid)
     std::uint32_t last_ack_sent = 0; // RCV.NXT in our latest ACK
 
     // Receive side.
@@ -108,6 +110,10 @@ struct connection
     std::optional<time_point> persist_deadline;
     std::optional<time_point> delayed_ack_deadline;
     std::optional<time_point> state_deadline; // accept timeout or TIME-WAIT expiry
+    std::optional<time_point> keepalive_deadline;
+    unsigned keepalive_probes = 0; // unanswered probes
+    // The deadline this connection has in the timer heap; every deadline above is at or after it.
+    std::optional<time_point> scheduled;
     microseconds srtt{0};
     microseconds rttvar{0};
     microseconds rto{0};
@@ -128,6 +134,19 @@ struct connection
     bool readable_pending = false;
     bool writable_wanted = false;
 
+    [[nodiscard]] std::optional<time_point> earliest_deadline() const noexcept
+    {
+        std::optional<time_point> earliest;
+        for (const auto& deadline : {rto_deadline, persist_deadline, delayed_ack_deadline, state_deadline,
+                                     keepalive_deadline})
+        {
+            if (deadline && (!earliest || *deadline < *earliest))
+            {
+                earliest = deadline;
+            }
+        }
+        return earliest;
+    }
     [[nodiscard]] bool synchronized() const noexcept
     {
         return state != tcp_state::syn_pending && state != tcp_state::syn_sent &&
@@ -154,6 +173,24 @@ struct connection
                state == tcp_state::fin_wait_2;
     }
 };
+
+struct timer_entry
+{
+    time_point at;
+    connection_id id;
+};
+
+// Min-heap order for std::push_heap/pop_heap.
+bool later(const timer_entry& a, const timer_entry& b) noexcept
+{
+    return a.at > b.at;
+}
+
+// The peer's timestamp is newer than (or equal to) what we hold, modulo 2^32 (RFC 7323 5.3).
+bool timestamp_not_older(std::uint32_t value, std::uint32_t recent) noexcept
+{
+    return static_cast<std::int32_t>(value - recent) >= 0;
+}
 } // namespace
 
 struct stack::implementation
@@ -171,6 +208,10 @@ struct stack::implementation
     std::uint32_t next_fragment_id = 0;
     time_point clock{}; // the latest time any entry point was given; TSval source
     std::vector<std::byte> scratch; // segment payload staging
+    // Lazy timer heap: at most one live entry per connection (the one matching connection::scheduled). A
+    // deadline that moves later keeps its old entry, which fires early, finds nothing due and re-arms; one
+    // that moves earlier pushes a new entry and leaves the old one stale.
+    mutable std::vector<timer_entry> timers;
 
     std::uint32_t timestamp_value() const
     {
@@ -223,7 +264,7 @@ struct stack::implementation
         case ip_protocol::icmpv6:
             if ((ip.protocol == ip_protocol::icmp) == (ip.version == ip_version::v4))
             {
-                on_icmp(ip);
+                on_icmp(ip, now);
             }
             else
             {
@@ -303,6 +344,77 @@ struct stack::implementation
             push_event(stack_event::kind::tcp_closed, c, reason);
         }
         erase(c);
+    }
+
+    // ---- timers ---------------------------------------------------------------------------------------------
+
+    // Make sure the heap fires at or before the connection's earliest deadline. Every entry point calls this
+    // for the connection it touched.
+    void schedule(connection& c)
+    {
+        const auto next = c.earliest_deadline();
+        if (!next || (c.scheduled && *c.scheduled <= *next))
+        {
+            return; // nothing to run, or an entry that fires first re-arms when it does
+        }
+        c.scheduled = next;
+        timers.push_back({*next, c.id});
+        std::ranges::push_heap(timers, later);
+    }
+
+    void reschedule(connection_id id)
+    {
+        if (auto* c = find(id))
+        {
+            schedule(*c);
+        }
+    }
+
+    // An entry is live when its connection still exists and expects it.
+    bool live(const timer_entry& entry) const
+    {
+        const auto* c = find(entry.id);
+        return c && c->scheduled && *c->scheduled == entry.at;
+    }
+
+    void drop_stale_timers() const
+    {
+        while (!timers.empty() && !live(timers.front()))
+        {
+            std::ranges::pop_heap(timers, later);
+            timers.pop_back();
+        }
+    }
+
+    void run_timers(time_point now)
+    {
+        while (!timers.empty() && timers.front().at <= now)
+        {
+            std::ranges::pop_heap(timers, later);
+            const timer_entry entry = timers.back();
+            timers.pop_back();
+            if (!live(entry))
+            {
+                continue;
+            }
+            auto& c = connections.at(entry.id);
+            c.scheduled.reset();
+            on_timers(c, now);
+            reschedule(entry.id);
+        }
+        check_timers();
+    }
+
+    // Debug builds verify the invariant every entry point must keep: no deadline earlier than the heap entry.
+    void check_timers() const
+    {
+#ifndef NDEBUG
+        for (const auto& [id, c] : connections)
+        {
+            const auto next = c.earliest_deadline();
+            assert(!next || (c.scheduled && *c.scheduled <= *next));
+        }
+#endif
     }
 
     std::uint16_t local_mss(ip_version version) const
@@ -726,16 +838,27 @@ struct stack::implementation
 
     // ---- state changes ------------------------------------------------------------------------------------
 
-    void become_established(connection& c)
+    void become_established(connection& c, time_point now)
     {
         c.state = tcp_state::established;
         c.retransmits = 0;
         c.rto_deadline.reset();
         c.state_deadline.reset();
         initial_congestion_window(c);
+        heard_from_peer(c, now);
         if (c.owned)
         {
             push_event(stack_event::kind::tcp_established, c);
+        }
+    }
+
+    // Any acceptable segment proves the peer alive: restart the keepalive idle period.
+    void heard_from_peer(connection& c, time_point now)
+    {
+        if (config.tcp.keepalive_idle)
+        {
+            c.keepalive_deadline = now + *config.tcp.keepalive_idle;
+            c.keepalive_probes = 0;
         }
     }
 
@@ -743,6 +866,11 @@ struct stack::implementation
     // handle is released at that point. Returns false if the connection was erased.
     bool complete_if_drained(connection& c)
     {
+        if (!c.owned && c.state == tcp_state::closed)
+        {
+            erase(c); // a released handle whose passive close finished: nothing is left to report
+            return false;
+        }
         if (!c.owned || !c.receive_buffer.empty())
         {
             return true;
@@ -768,6 +896,7 @@ struct stack::implementation
         c.rto_deadline.reset();
         c.persist_deadline.reset();
         c.delayed_ack_deadline.reset();
+        c.keepalive_deadline.reset();
         c.state_deadline = now + config.tcp.time_wait;
         // Nothing is sent or reassembled any more; keep the entry small.
         c.send_buffer.release();
@@ -802,27 +931,39 @@ struct stack::implementation
         {
             auto& c = connections.at(it->second);
             const bool fresh_syn = seg.has(tcp_flag::syn) && !seg.has(tcp_flag::ack) && !seg.has(tcp_flag::rst);
-            if (!(c.state == tcp_state::time_wait && fresh_syn && seq_gt(seg.seq, c.rcv_nxt)))
+            // A new SYN may reuse a 4-tuple in TIME-WAIT when its sequence number or (RFC 6191) its timestamp
+            // shows it is newer than the old incarnation.
+            const bool newer =
+                seq_gt(seg.seq, c.rcv_nxt) ||
+                (c.timestamps_ok && seg.options.timestamps &&
+                 static_cast<std::int32_t>(seg.options.timestamps->first - c.ts_recent) > 0);
+            if (!(c.state == tcp_state::time_wait && fresh_syn && newer))
             {
+                const auto id = c.id;
                 on_segment(c, seg, now);
+                reschedule(id);
                 return;
             }
-            erase(c); // the old incarnation is done: a newer SYN may reuse the 4-tuple
+            erase(c); // the old incarnation is done
         }
-        on_new_flow(ip, seg, key, now);
+        if (const auto id = on_new_flow(ip, seg, key, now))
+        {
+            reschedule(*id);
+        }
     }
 
-    void on_new_flow(const ip_packet& ip, const tcp_segment& seg, const flow_key& key, time_point now)
+    std::optional<connection_id> on_new_flow(const ip_packet& ip, const tcp_segment& seg, const flow_key& key,
+                                             time_point now)
     {
         if (!seg.has(tcp_flag::syn) || seg.has(tcp_flag::ack) || seg.has(tcp_flag::rst))
         {
             send_reset_for(ip, seg);
-            return;
+            return std::nullopt;
         }
         if (connections.size() >= config.tcp.max_connections)
         {
             send_reset_for(ip, seg);
-            return;
+            return std::nullopt;
         }
         connection c;
         c.id = next_id++;
@@ -849,6 +990,7 @@ struct stack::implementation
         if (c.timestamps_ok)
         {
             c.ts_recent = seg.options.timestamps->first;
+            c.ts_recent_time = now;
         }
         c.state_deadline = now + config.tcp.accept_timeout;
         reset_rto(c);
@@ -861,6 +1003,7 @@ struct stack::implementation
         {
             accept(stored, now);
         }
+        return id;
     }
 
     void accept(connection& c, time_point now)
@@ -939,6 +1082,7 @@ struct stack::implementation
         if (c.timestamps_ok)
         {
             c.ts_recent = seg.options.timestamps->first;
+            c.ts_recent_time = now;
         }
         c.snd_wnd = seg.window;
         c.snd_wl1 = seg.seq;
@@ -948,13 +1092,31 @@ struct stack::implementation
             rtt_sample(c, duration_cast<microseconds>(now - c.rtt_probe->second));
             c.rtt_probe.reset();
         }
-        become_established(c);
+        become_established(c, now);
         c.ack_now = true;
         flush(c, now);
     }
 
     void on_synchronized(connection& c, const tcp_segment& seg, time_point now)
     {
+        // 0. PAWS (RFC 7323 5.3 R1): a segment whose timestamp is older than TS.Recent is an old duplicate,
+        // possibly from a previous wrap of the sequence space. TS.Recent untouched for 24 days is invalid
+        // (5.5). Like Linux, a pure ACK that acknowledges nothing new is let through: reordered ACKs are common
+        // and harmless, and dropping them would lose SACK and duplicate-ACK information.
+        if (c.timestamps_ok && seg.options.timestamps && !seg.has(tcp_flag::rst) &&
+            !timestamp_not_older(seg.options.timestamps->first, c.ts_recent) &&
+            now - c.ts_recent_time < std::chrono::days(24))
+        {
+            const bool harmless_ack = seg.sequence_length() == 0 && seg.has(tcp_flag::ack) &&
+                                      seg.ack == c.snd_una && seg.seq == c.rcv_nxt;
+            if (!harmless_ack)
+            {
+                ++stats.tcp_paws_rejected;
+                send_ack(c);
+                return;
+            }
+        }
+
         // 1. Sequence acceptability (RFC 9293 3.10.7.4).
         const std::uint32_t window = receive_window(c);
         const std::uint32_t length = seg.sequence_length();
@@ -980,6 +1142,7 @@ struct stack::implementation
             }
             return;
         }
+        heard_from_peer(c, now);
 
         // 2. RST (RFC 5961: only an exact match resets; otherwise challenge).
         if (seg.has(tcp_flag::rst))
@@ -1011,9 +1174,10 @@ struct stack::implementation
 
         // RFC 7323 4.3: remember the TSval to echo from segments that advance the left window edge.
         if (c.timestamps_ok && seg.options.timestamps && seq_le(seg.seq, c.last_ack_sent) &&
-            static_cast<std::int32_t>(seg.options.timestamps->first - c.ts_recent) >= 0)
+            timestamp_not_older(seg.options.timestamps->first, c.ts_recent))
         {
             c.ts_recent = seg.options.timestamps->first;
+            c.ts_recent_time = now;
         }
 
         // 4. ACK.
@@ -1043,7 +1207,7 @@ struct stack::implementation
                 // The SYN-ACK was sent once: its RTT is a valid sample.
                 rtt_sample(c, duration_cast<microseconds>(now - (*c.rto_deadline - c.rto)));
             }
-            become_established(c);
+            become_established(c, now);
             if (c.fin_requested)
             {
                 c.state = tcp_state::fin_wait_1;
@@ -1245,6 +1409,7 @@ struct stack::implementation
                     c.rto_deadline.reset();
                     c.persist_deadline.reset();
                     c.delayed_ack_deadline.reset();
+                    c.keepalive_deadline.reset();
                     if (!complete_if_drained(c))
                     {
                         return false;
@@ -1464,7 +1629,7 @@ struct stack::implementation
         events.push_back(std::move(event));
     }
 
-    void on_icmp(const ip_packet& ip)
+    void on_icmp(const ip_packet& ip, time_point now)
     {
         auto message = parse_icmp(ip);
         if (!message)
@@ -1482,10 +1647,141 @@ struct stack::implementation
             emit_packet(std::move(packet));
             return;
         }
+        // Errors about a TCP segment we sent: ICMPv4 3 (unreachable; code 4 = fragmentation needed) and 11
+        // (time exceeded); ICMPv6 1 (unreachable), 2 (packet too big) and 3 (time exceeded).
+        const bool too_big = v4 ? (message->type == 3 && message->code == 4) : message->type == 2;
+        const bool unreachable = v4 ? (message->type == 3 && message->code != 4) || message->type == 11
+                                    : message->type == 1 || message->type == 3;
+        if ((too_big || unreachable) && on_icmp_error(ip.version, *message, too_big, now))
+        {
+            return;
+        }
         ++stats.dropped_unsupported;
     }
 
-    // ---- timers -------------------------------------------------------------------------------------------
+    // The 4-tuple and sequence number of the TCP segment an ICMP error quotes (RFC 792 / RFC 4443: the
+    // invoking packet's IP header and at least 8 bytes of its payload follow the 4-byte rest-of-header).
+    struct quoted_segment
+    {
+        endpoint source;
+        endpoint destination;
+        std::uint32_t seq = 0;
+    };
+
+    static std::optional<quoted_segment> parse_quoted(ip_version version, std::span<const std::byte> quoted)
+    {
+        const auto u8 = [&](std::size_t at) { return std::to_integer<std::uint8_t>(quoted[at]); };
+        const auto u16 = [&](std::size_t at) { return static_cast<std::uint16_t>(u8(at) << 8 | u8(at + 1)); };
+        std::size_t header = 0;
+        std::size_t address_at = 0;
+        std::size_t address_size = 0;
+        if (version == ip_version::v4)
+        {
+            if (quoted.size() < 20 || (u8(0) >> 4) != 4 || u8(9) != ip_protocol::tcp)
+            {
+                return std::nullopt;
+            }
+            header = static_cast<std::size_t>(u8(0) & 0x0f) * 4;
+            address_at = 12;
+            address_size = 4;
+        }
+        else
+        {
+            if (quoted.size() < 40 || (u8(0) >> 4) != 6 || u8(6) != ip_protocol::tcp)
+            {
+                return std::nullopt; // we never send extension headers on TCP
+            }
+            header = 40;
+            address_at = 8;
+            address_size = 16;
+        }
+        if (header < 20 || quoted.size() < header + 8)
+        {
+            return std::nullopt;
+        }
+        quoted_segment out;
+        out.source.address.version = out.destination.address.version = version;
+        std::memcpy(out.source.address.bytes.data(), quoted.data() + address_at, address_size);
+        std::memcpy(out.destination.address.bytes.data(), quoted.data() + address_at + address_size, address_size);
+        out.source.port = u16(header);
+        out.destination.port = u16(header + 2);
+        out.seq = static_cast<std::uint32_t>(u16(header + 4)) << 16 | u16(header + 6);
+        return out;
+    }
+
+    // Returns true if the error matched a connection and was applied.
+    bool on_icmp_error(ip_version version, const icmp_message& message, bool too_big, time_point now)
+    {
+        if (message.body.size() < 4)
+        {
+            return false;
+        }
+        const auto quoted = parse_quoted(version, message.body.subspan(4));
+        if (!quoted)
+        {
+            return false;
+        }
+        const auto it = flows.find(flow_key{quoted->source, quoted->destination});
+        if (it == flows.end())
+        {
+            return false;
+        }
+        auto& c = connections.at(it->second);
+        // RFC 5927 4.1: only errors about data in flight; anything else may be forged.
+        if (c.state == tcp_state::syn_pending || !seq_ge(quoted->seq, c.snd_una) || !seq_lt(quoted->seq, c.snd_max))
+        {
+            return false;
+        }
+        ++stats.icmp_errors_applied;
+        const auto id = c.id;
+        if (too_big)
+        {
+            const auto body = message.body;
+            const auto u8 = [&](std::size_t at) { return std::to_integer<std::uint32_t>(body[at]); };
+            // ICMPv4 carries the next-hop MTU in the low 16 bits (RFC 1191), ICMPv6 in all 32 (RFC 8201).
+            std::uint32_t mtu = version == ip_version::v4 ? (u8(2) << 8 | u8(3))
+                                                          : (u8(0) << 24 | u8(1) << 16 | u8(2) << 8 | u8(3));
+            if (mtu == 0)
+            {
+                return true; // a pre-RFC 1191 router: no usable MTU
+            }
+            path_mtu(c, mtu, now);
+        }
+        else if (c.state == tcp_state::syn_sent || c.state == tcp_state::syn_received)
+        {
+            // An error during the handshake ends it, as on Linux. Later ones are soft (RFC 1122 4.2.3.9): the
+            // retransmission timer decides.
+            finish(c, close_reason::unreachable);
+            return true;
+        }
+        reschedule(id);
+        return true;
+    }
+
+    // Packetization-layer response to a smaller path MTU (RFC 1191 / RFC 8201): shrink the segment size and
+    // resend what is in flight at the new size, without treating it as congestion.
+    void path_mtu(connection& c, std::uint32_t mtu, time_point now)
+    {
+        const bool v4 = c.local.address.version == ip_version::v4;
+        const std::uint32_t floor = v4 ? 576 : 1280; // the minimums every path must carry
+        mtu = std::clamp<std::uint32_t>(mtu, floor, config.mtu);
+        const auto mss = static_cast<std::uint16_t>(mtu - ip_header_size(c.local.address.version) - 20);
+        if (mss >= c.smss)
+        {
+            return;
+        }
+        c.smss = mss;
+        if (!c.synchronized() || c.snd_una == c.snd_max)
+        {
+            return;
+        }
+        c.rtt_probe.reset(); // Karn: the resent segments give no RTT sample
+        c.snd_nxt = c.snd_una;
+        c.high_rxt = c.snd_una;
+        transmit(c, now);
+    }
+
+    // ---- timer handlers -----------------------------------------------------------------------------------
 
     void on_timers(connection& c, time_point now)
     {
@@ -1531,6 +1827,39 @@ struct stack::implementation
         {
             send_ack(c);
         }
+        if (c.keepalive_deadline && *c.keepalive_deadline <= now)
+        {
+            on_keepalive(c, now);
+        }
+    }
+
+    // RFC 9293 3.8.4 / RFC 1122 4.2.3.6: a probe is an ACK one below SND.UNA, which a live peer must answer.
+    void on_keepalive(connection& c, time_point now)
+    {
+        c.keepalive_deadline.reset();
+        const bool idle_state = c.state == tcp_state::established || c.state == tcp_state::close_wait ||
+                                c.state == tcp_state::fin_wait_2;
+        if (!idle_state)
+        {
+            return; // handshakes and closes have their own timers
+        }
+        const bool sending = c.snd_una != c.snd_max || c.snd_nxt - c.send_base < c.send_buffer.size();
+        if (sending)
+        {
+            // Retransmission or persist timers already watch a connection with data to deliver.
+            c.keepalive_deadline = now + *config.tcp.keepalive_idle;
+            return;
+        }
+        if (c.keepalive_probes >= config.tcp.keepalive_probes)
+        {
+            send_reset(c);
+            finish(c, close_reason::timeout);
+            return;
+        }
+        ++c.keepalive_probes;
+        ++stats.tcp_keepalive_probes;
+        send_segment(c, c.snd_una - 1, tcp_flag::ack, {});
+        c.keepalive_deadline = now + config.tcp.keepalive_interval;
     }
 
     // Returns false if the connection gave up and was erased.
@@ -1606,39 +1935,18 @@ void stack::advance(time_point now)
     s.clock = now;
     s.reassembly.expire(now);
     s.stats.dropped_fragments = s.reassembly.dropped;
-    std::vector<connection_id> due;
-    for (const auto& [id, c] : s.connections)
-    {
-        for (const auto& deadline : {c.rto_deadline, c.persist_deadline, c.delayed_ack_deadline, c.state_deadline})
-        {
-            if (deadline && *deadline <= now)
-            {
-                due.push_back(id);
-                break;
-            }
-        }
-    }
-    for (auto id : due)
-    {
-        if (auto* c = s.find(id))
-        {
-            s.on_timers(*c, now);
-        }
-    }
+    s.run_timers(now);
 }
 
 std::optional<time_point> stack::next_deadline() const
 {
-    std::optional<time_point> earliest = impl_->reassembly.next_deadline();
-    for (const auto& [id, c] : impl_->connections)
+    const auto& s = *impl_;
+    s.check_timers();
+    s.drop_stale_timers();
+    std::optional<time_point> earliest = s.reassembly.next_deadline();
+    if (!s.timers.empty() && (!earliest || s.timers.front().at < *earliest))
     {
-        for (const auto& deadline : {c.rto_deadline, c.persist_deadline, c.delayed_ack_deadline, c.state_deadline})
-        {
-            if (deadline && (!earliest || *deadline < *earliest))
-            {
-                earliest = deadline;
-            }
-        }
+        earliest = s.timers.front().at;
     }
     return earliest;
 }
@@ -1683,6 +1991,7 @@ void stack::tcp_accept(connection_id id, time_point now)
     if (c && c->state == tcp_state::syn_pending)
     {
         impl_->accept(*c, now);
+        impl_->schedule(*c);
     }
 }
 
@@ -1747,6 +2056,7 @@ std::expected<connection_id, std::errc> stack::tcp_connect(const endpoint& local
     s.send_syn(stored);
     stored.rtt_probe = std::pair{stored.iss + 1, now};
     stored.rto_deadline = now + stored.rto;
+    s.schedule(stored);
     return id;
 }
 
@@ -1774,6 +2084,7 @@ std::size_t stack::tcp_send(connection_id id, std::span<const std::byte> data, t
         c->writable_wanted = true;
     }
     s.transmit(*c, now);
+    s.schedule(*c);
     return accepted;
 }
 
@@ -1808,6 +2119,7 @@ std::size_t stack::tcp_receive(connection_id id, std::span<std::byte> buffer, ti
             s.send_ack(*c);
         }
     }
+    s.schedule(*c);
     return count;
 }
 
@@ -1843,6 +2155,7 @@ void stack::tcp_shutdown(connection_id id, time_point now)
         return;
     }
     s.transmit(*c, now);
+    s.schedule(*c);
 }
 
 void stack::tcp_close(connection_id id, time_point now)
@@ -1884,6 +2197,7 @@ void stack::tcp_close(connection_id id, time_point now)
         {
             c->state_deadline = now + s.config.tcp.fin_wait_2_timeout;
         }
+        s.schedule(*c);
     }
 }
 

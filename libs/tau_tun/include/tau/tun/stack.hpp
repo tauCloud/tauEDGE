@@ -40,7 +40,8 @@ enum class close_reason
     normal,  ///< Both directions finished.
     reset,   ///< The peer sent RST.
     timeout, ///< Retransmissions or the handshake gave up.
-    refused, ///< Active open answered with RST.
+    refused,     ///< Active open answered with RST.
+    unreachable, ///< The handshake was answered with an ICMP destination-unreachable or time-exceeded error.
 };
 
 struct tcp_config
@@ -67,6 +68,11 @@ struct tcp_config
     bool timestamps = true;
     /// Complete handshakes without waiting for tcp_accept(); tcp_incoming is still reported.
     bool auto_accept = false;
+    /// Keepalive: after this long without hearing from the peer, probe it every `keepalive_interval` and reset
+    /// the connection (close_reason::timeout) once `keepalive_probes` go unanswered. Unset disables it.
+    std::optional<std::chrono::milliseconds> keepalive_idle;
+    std::chrono::milliseconds keepalive_interval{75'000};
+    unsigned keepalive_probes = 9;
 };
 
 struct stack_config
@@ -117,6 +123,9 @@ struct stack_statistics
     std::uint64_t dropped_unsupported = 0;
     std::uint64_t tcp_resets_sent = 0;
     std::uint64_t tcp_retransmissions = 0;
+    std::uint64_t tcp_paws_rejected = 0;  ///< Segments with an old timestamp (RFC 7323 PAWS).
+    std::uint64_t tcp_keepalive_probes = 0;
+    std::uint64_t icmp_errors_applied = 0; ///< ICMP errors that matched a connection (PMTU, unreachable).
     std::uint64_t tcp_connections = 0; ///< Currently tracked, including TIME-WAIT.
 };
 
@@ -141,9 +150,10 @@ public:
 
     /// Process one IP packet read from the device. Invalid packets are counted and dropped.
     void input(std::span<const std::byte> packet, time_point now);
-    /// Run timers that expired at or before `now`.
+    /// Run timers that expired at or before `now`. Costs O(log n) per expired timer, not O(connections).
     void advance(time_point now);
-    /// The earliest pending timer, if any.
+    /// The earliest pending timer, if any. It may be early (a timer that was pushed back); advance() then
+    /// finds nothing due.
     [[nodiscard]] std::optional<time_point> next_deadline() const;
 
     /// Next packet to write to the device, in order.

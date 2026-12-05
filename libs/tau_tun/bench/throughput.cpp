@@ -1,5 +1,9 @@
 // Stack-to-stack bulk throughput, in process: no device, no simulated delay. Measures the CPU cost of the TCP
 // path (segmentation, checksums, buffering, ACK processing) per byte.
+//
+//   tau_tun_bench [MiB=512] [MTU=1500] [idle connections=0]
+//
+// Idle connections sit next to the transfer, as on a busy node, to show what timers cost per connection.
 #include <tau/tun/stack.hpp>
 
 #include <chrono>
@@ -25,6 +29,30 @@ int main(int argc, char** argv)
     const endpoint server{*ip_address::parse("10.0.0.1"), 443};
 
     time_point now{};
+    const std::size_t idle = argc > 3 ? std::strtoull(argv[3], nullptr, 10) : 0;
+    for (std::size_t i = 0; i < idle; ++i)
+    {
+        const endpoint from{ip_address::v4(10, 1, static_cast<std::uint8_t>(i >> 8), static_cast<std::uint8_t>(i)),
+                            static_cast<std::uint16_t>(30000 + i % 1000)};
+        (void)a.tcp_connect(from, server, now);
+    }
+    for (bool moved = true; moved;) // complete the idle handshakes
+    {
+        moved = false;
+        while (auto p = a.pop_output())
+        {
+            b.input(*p, now);
+            moved = true;
+        }
+        while (auto p = b.pop_output())
+        {
+            a.input(*p, now);
+            moved = true;
+        }
+    }
+    while (a.pop_event() || b.pop_event())
+    {
+    }
     const auto id = *a.tcp_connect(client, server, now);
     connection_id peer = 0;
     std::vector<std::byte> chunk(64 * 1024, std::byte{0x42});
@@ -74,10 +102,14 @@ int main(int argc, char** argv)
         while (a.pop_event())
         {
         }
+        // What an event loop does every turn: find the next wake-up, run what is due.
+        (void)a.next_deadline();
+        (void)b.next_deadline();
         a.advance(now);
         b.advance(now);
     }
     const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-    std::printf("%zu MiB in %.2f s: %.0f MiB/s, %.0f Mbit/s, %zu data packets (%.0f kpps)\n", megabytes, seconds,
-                megabytes / seconds, megabytes * 8.388608 / seconds, packets, packets / seconds / 1000);
+    std::printf("%zu MiB in %.2f s: %.0f MiB/s, %.0f Mbit/s, %zu data packets (%.0f kpps), %zu idle connections\n",
+                megabytes, seconds, megabytes / seconds, megabytes * 8.388608 / seconds, packets,
+                packets / seconds / 1000, idle);
 }
