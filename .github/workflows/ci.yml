@@ -100,10 +100,13 @@ jobs:
         with:
           xmake-version: latest
       - name: Install clang
-        run: sudo apt-get update && sudo apt-get install -y clang-18 libclang-rt-18-dev
+        run: sudo apt-get update && sudo apt-get install -y clang-18 libclang-rt-18-dev libc++-18-dev libc++abi-18-dev
+      # libc++: the system libstdc++ only offers <expected> to compilers reporting C++20 concepts in full,
+      # which clang 18 does not.
       - name: Build the fuzzer
         run: |
-          xmake f -P libs/tau_tun -o build-fuzz -m debug --toolchain=clang-18 --fuzz=y --tests=n -y
+          xmake f -P libs/tau_tun -o build-fuzz -m debug --toolchain=clang-18 --fuzz=y --tests=n -y \
+            --cxflags=-stdlib=libc++ --ldflags=-stdlib=libc++
           xmake build -P libs/tau_tun -y tau_tun_fuzz
       - name: Fuzz for two minutes
         run: |
