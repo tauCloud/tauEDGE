@@ -158,7 +158,7 @@ jobs:
           run: |
             set -e
             cd libs/tau_tun
-            flags="-std=c++23 -O2 -g -Wall -Wextra -Iinclude -Isrc -Ifuzz -I/usr/local/include"
+            flags="-std=c++23 -O2 -g -pthread -Wall -Wextra -Iinclude -Isrc -Ifuzz -I/usr/local/include"
             c++ $flags src/*.cpp tests/*.cpp -o tau_tun_tests
             c++ $flags src/*.cpp bench/device_throughput.cpp -o tau_tun_device_bench
             ./tau_tun_tests

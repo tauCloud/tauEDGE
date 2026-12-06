@@ -324,17 +324,23 @@ std::expected<std::size_t, std::error_code> offload_read(device::implementation&
         if (state.next < state.segments.size())
         {
             const auto& segment = state.segments[state.next++];
+            const std::size_t size = segment.size();
+            const bool fits = size <= buffer.size();
+            if (fits)
+            {
+                std::memcpy(buffer.data(), segment.data(), size);
+            }
+            // Only after the copy: clearing destroys `segment`.
             if (state.next == state.segments.size())
             {
                 state.next = 0;
                 state.segments.clear();
             }
-            if (segment.size() > buffer.size())
+            if (!fits)
             {
                 return std::unexpected(std::make_error_code(std::errc::message_size));
             }
-            std::memcpy(buffer.data(), segment.data(), segment.size());
-            return segment.size();
+            return size;
         }
         const ssize_t received = ::read(impl.handle, state.buffer.data(), state.buffer.size());
         if (received < 0)
