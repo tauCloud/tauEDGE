@@ -215,33 +215,15 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     {
         return fail(os_error());
     }
-    // utun hands packets to the reader through this control socket, and by default it stops its output queue
-    // as soon as one packet is waiting there (UTUN_OPT_MAX_PENDING_PACKETS starts at 1): every packet then
-    // waits for the reader to take the previous one and for the kernel to restart the interface, which holds
-    // the kernel's TCP to about 50k packets a second (0.6 Gbit/s at MTU 1500). Let packets queue up instead,
-    // as many as the socket's receive buffer holds, after raising the buffers to 4 MB (or what
-    // kern.ipc.maxsockbuf allows).
-    for (int option : {SO_RCVBUF, SO_SNDBUF})
-    {
-        for (int size = 4 << 20; size >= 256 << 10; size /= 2)
-        {
-            if (::setsockopt(fd, SOL_SOCKET, option, &size, sizeof(size)) == 0)
-            {
-                break;
-            }
-        }
-    }
-    int receive_buffer = 0;
-    socklen_t receive_buffer_length = sizeof(receive_buffer);
-    if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, &receive_buffer_length) == 0 && receive_buffer > 0)
-    {
-        // Half the buffer, leaving room for the mbuf overhead the socket also counts.
-        const auto per_packet = static_cast<std::uint32_t>(config.mtu) + sizeof(std::uint32_t);
-        const std::uint32_t pending =
-            std::clamp<std::uint32_t>(static_cast<std::uint32_t>(receive_buffer) / 2 / per_packet, 1, 1024);
-        // Best effort: an older kernel without the option keeps the default.
-        (void)::setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS, &pending, sizeof(pending));
-    }
+    // utun hands packets to the reader through this control socket and stops its output queue while
+    // UTUN_OPT_MAX_PENDING_PACKETS packets wait there. The option starts at 1, so every packet the kernel sends
+    // into the device waits for the reader to take the previous one and for the interface to restart: about
+    // 50k packets a second, 0.6 Gbit/s at MTU 1500. Too high a limit is as slow, because the kernel counts the
+    // waiting packets one by one for every packet queued and every packet read. Measured with the device
+    // benchmark (MTU 1500): 1 gives 0.66 Gbit/s, 8 gives 4.6, 32 gives 4.5, 128 gives 3.4, 1024 gives 0.6.
+    // Best effort: a kernel without the option keeps its default.
+    const std::uint32_t pending = 16;
+    (void)::setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS, &pending, sizeof(pending));
     if (auto error = set_mtu(impl->name, config.mtu))
     {
         return fail(error);
