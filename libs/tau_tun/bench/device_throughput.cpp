@@ -1,7 +1,9 @@
 // Kernel TCP through a real TUN device and the userspace stack, in both directions: what a tunnel built on
 // tau_tun can carry on this machine (the kernel's TCP, the device, and the stack in one thread).
 //
-//   tau_tun_device_bench [MiB=1024] [offload=1]
+//   tau_tun_device_bench [MiB=1024] [offload=1] [utun-pending]
+//
+// utun-pending (macOS) overrides how many packets utun lets wait in its control socket.
 //
 // Needs root/administrator (and wintun.dll beside the binary on Windows). Creates a device with 10.80.0.1/24
 // and routes 10.81.0.0/24 into it. Upload: a kernel socket sends to 10.81.0.1:9000, where the stack discards
@@ -93,14 +95,17 @@ struct activity
     std::atomic<std::uint64_t> wakeups{0};      // loop iterations that read at least one packet
     std::atomic<std::uint64_t> packets_read{0};
     std::atomic<std::uint64_t> packets_written{0};
+    std::atomic<std::uint64_t> read_ns{0};  // wall time inside device reads
+    std::atomic<std::uint64_t> input_ns{0}; // wall time inside stack input
 
     struct snapshot
     {
-        std::uint64_t cpu_ns, wakeups, packets_read, packets_written;
+        std::uint64_t cpu_ns, wakeups, packets_read, packets_written, read_ns, input_ns;
     };
     snapshot take() const
     {
-        return {cpu_ns.load(), wakeups.load(), packets_read.load(), packets_written.load()};
+        return {cpu_ns.load(), wakeups.load(), packets_read.load(), packets_written.load(), read_ns.load(),
+                input_ns.load()};
     }
 };
 
@@ -209,11 +214,14 @@ void report(const char* direction, std::chrono::steady_clock::duration elapsed, 
     const double seconds = std::chrono::duration<double>(elapsed).count();
     const auto wakeups = after.wakeups - before.wakeups;
     const auto read = after.packets_read - before.packets_read;
-    std::printf("  %s: stack thread CPU %.0f%%, %llu packets read in %llu wakeups (%.1f each), %llu written\n",
+    const auto per_packet = [&](std::uint64_t ns) { return read ? static_cast<double>(ns) / static_cast<double>(read) : 0.0; };
+    std::printf("  %s: stack thread CPU %.0f%%, %llu packets read in %llu wakeups (%.1f each), %llu written; "
+                "per packet read %.2f us, stack input %.2f us\n",
                 direction, static_cast<double>(after.cpu_ns - before.cpu_ns) / 1e9 / seconds * 100,
                 static_cast<unsigned long long>(read), static_cast<unsigned long long>(wakeups),
                 wakeups ? static_cast<double>(read) / static_cast<double>(wakeups) : 0.0,
-                static_cast<unsigned long long>(after.packets_written - before.packets_written));
+                static_cast<unsigned long long>(after.packets_written - before.packets_written),
+                per_packet(after.read_ns - before.read_ns) / 1000, per_packet(after.input_ns - before.input_ns) / 1000);
     if (tcp.valid)
     {
         std::printf("  %s: kernel TCP %llu packets, %llu retransmitted, srtt %llu us (var %llu), cwnd %llu "
@@ -313,15 +321,22 @@ private:
             wait(timeout);
             now = clock::now();
             std::uint64_t read_count = 0;
+            std::uint64_t read_ns = 0, input_ns = 0;
             for (; read_count < 4096; ++read_count) // bounded, so output gets its turn under load
             {
+                const auto t0 = std::chrono::steady_clock::now();
                 auto read = device_.read(buffer);
+                const auto t1 = std::chrono::steady_clock::now();
+                read_ns += static_cast<std::uint64_t>(std::chrono::nanoseconds(t1 - t0).count());
                 if (!read)
                 {
                     break;
                 }
                 stack_.input(std::span(buffer).first(*read), now);
+                input_ns += static_cast<std::uint64_t>(std::chrono::nanoseconds(std::chrono::steady_clock::now() - t1).count());
             }
+            stats_.read_ns.fetch_add(read_ns, std::memory_order_relaxed);
+            stats_.input_ns.fetch_add(input_ns, std::memory_order_relaxed);
             if (read_count)
             {
                 stats_.wakeups.fetch_add(1, std::memory_order_relaxed);
@@ -446,6 +461,18 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "device: %s\n", dev.error().message().c_str());
         return 1;
     }
+#if defined(__APPLE__)
+    if (argc > 3)
+    {
+        const std::uint32_t pending = static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10));
+        if (::setsockopt(dev->wait_handle(), 2 /* SYSPROTO_CONTROL */, 16 /* UTUN_OPT_MAX_PENDING_PACKETS */, &pending,
+                         sizeof(pending)) != 0)
+        {
+            std::perror("UTUN_OPT_MAX_PENDING_PACKETS");
+        }
+        std::printf("utun pending packets %u\n", pending);
+    }
+#endif
     int status = 0;
     {
         activity thread_stats;
