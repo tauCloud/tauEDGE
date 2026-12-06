@@ -55,6 +55,15 @@ enum class congestion_control
     new_reno,
 };
 
+/// Why a destination cannot be reached, for ICMP errors sent to the device.
+enum class unreachable_reason
+{
+    network,    ///< ICMP net unreachable / ICMPv6 no route to destination.
+    host,       ///< ICMP host unreachable / ICMPv6 address unreachable.
+    port,       ///< Port unreachable: nothing listens there.
+    prohibited, ///< Administratively prohibited (blocked by policy).
+};
+
 struct tcp_config
 {
     std::uint32_t receive_buffer = 256 * 1024; ///< Bytes; also bounds the advertised window.
@@ -93,10 +102,34 @@ struct tcp_config
     unsigned keepalive_probes = 9;
 };
 
+/// Which replies a UDP session lets through to the device (RFC 4787 section 5 filtering).
+enum class udp_filtering
+{
+    endpoint_independent,       ///< Any remote endpoint may reply (full cone).
+    address_dependent,          ///< Only addresses the device sent to (restricted cone).
+    address_and_port_dependent, ///< Only address and port pairs the device sent to (port restricted).
+};
+
+/// UDP sessions: one per device-side endpoint (endpoint-independent mapping, RFC 4787 REQ-1), so an
+/// application can relay a session through one outbound socket.
+struct udp_config
+{
+    /// A session ends after this long without traffic in either direction (RFC 4787 REQ-5: at least 2 minutes).
+    std::chrono::milliseconds idle_timeout{120'000};
+    /// Shorter for sessions whose first datagram went to port 53: each DNS query usually has its own port.
+    std::chrono::milliseconds dns_idle_timeout{10'000};
+    udp_filtering filtering = udp_filtering::endpoint_independent;
+    /// Beyond this the least recently active session is closed (and reported).
+    std::size_t max_sessions = 65'536;
+    /// Remote endpoints remembered per session for filtering; the oldest is forgotten first.
+    std::size_t max_remotes = 64;
+};
+
 struct stack_config
 {
     std::uint16_t mtu = 1500;
     tcp_config tcp;
+    udp_config udp;
     /// Answer ICMP/ICMPv6 echo requests for any destination (what users expect from a full tunnel).
     bool reply_to_echo = true;
     /// Fragment reassembly limits: incomplete datagrams expire after the timeout; beyond the byte or datagram
@@ -119,13 +152,16 @@ struct stack_event
         tcp_writable,    ///< Send buffer space returned after a short tcp_send().
         tcp_closed,      ///< The connection ended; the handle is released. A normal close is reported only after
                          ///< every received byte was read; resets and timeouts discard unread data.
-        udp_datagram,    ///< A UDP datagram from the device.
+        udp_datagram,    ///< A UDP datagram from the device; `connection` names its session.
+        udp_closed,      ///< A UDP session ended (idle timeout or the session limit); not after udp_close().
     };
     kind type = kind::udp_datagram;
+    /// TCP: the connection. UDP: the session (same id space as connections, never reused).
     connection_id connection = 0;
-    /// TCP: the device-side peer. UDP: the sender.
+    /// TCP: the device-side peer. UDP: the sender (the device-side endpoint).
     endpoint source;
-    /// TCP: the endpoint this stack impersonates (the original destination). UDP: the original destination.
+    /// TCP: the endpoint this stack impersonates (the original destination). UDP: the original destination;
+    /// for udp_closed, the first destination of the session.
     endpoint destination;
     close_reason reason = close_reason::normal;
     std::vector<std::byte> payload; ///< UDP payload.
@@ -148,7 +184,25 @@ struct stack_statistics
     std::uint64_t tcp_keepalive_probes = 0;
     std::uint64_t icmp_errors_applied = 0; ///< ICMP errors that matched a connection (PMTU, unreachable).
     std::uint64_t tcp_connections = 0; ///< Currently tracked, including TIME-WAIT.
+    std::uint64_t udp_sessions = 0;    ///< Currently open.
+    std::uint64_t udp_filtered = 0;    ///< udp_send() calls refused by a session's filtering.
+    std::uint64_t icmp_errors_sent = 0; ///< icmp_unreachable() and tcp_reject() with a reason.
 };
+
+/// Which of `count` stacks should handle a packet read from the device, for one stack per thread (count > 0).
+/// Every packet of a flow lands in the same stack:
+/// - TCP by its device-side and remote endpoints;
+/// - UDP, ICMP and fragments by the address pair: fragments carry no ports, and a UDP session and its
+///   reassembly need all of them in one stack;
+/// - ICMP errors by the flow they quote.
+/// TCP fragments go by address pair as well, so in the rare case that the device fragments a TCP segment (it
+/// sends with DF and segments to the MSS) the pieces may reach a different stack than the connection.
+/// Malformed packets go to stack 0.
+[[nodiscard]] std::size_t flow_shard(std::span<const std::byte> packet, std::size_t count) noexcept;
+/// The same choice for a flow given by its endpoints: the stack for tcp_connect(local, remote) is
+/// `flow_shard(ip_protocol::tcp, remote, local, count)`, since the device sends from `remote` to `local`.
+[[nodiscard]] std::size_t flow_shard(std::uint8_t protocol, const endpoint& device_side, const endpoint& remote,
+                                     std::size_t count) noexcept;
 
 /// A sans-I/O userspace TCP/IP stack for a TUN device.
 ///
@@ -184,8 +238,10 @@ public:
     [[nodiscard]] std::optional<stack_event> pop_event();
 
     void tcp_accept(connection_id id, time_point now);
-    /// Answer a pending SYN with RST. The handle is released without an event.
-    void tcp_reject(connection_id id);
+    /// Answer a pending SYN with RST, or with an ICMP destination-unreachable error naming `reason` so the
+    /// device's connect() fails with that error (ENETUNREACH, EHOSTUNREACH, ...) rather than "refused". The
+    /// handle is released without an event.
+    void tcp_reject(connection_id id, std::optional<unreachable_reason> reason = std::nullopt);
     /// Open a connection from `local` (impersonated) to `remote` (behind the device).
     [[nodiscard]] std::expected<connection_id, std::errc> tcp_connect(const endpoint& local, const endpoint& remote,
                                                                      time_point now);
@@ -206,9 +262,21 @@ public:
     [[nodiscard]] std::size_t tcp_readable(connection_id id) const;
     [[nodiscard]] std::size_t tcp_writable(connection_id id) const;
 
-    /// Send a UDP datagram to the device, fragmenting it when it exceeds the MTU. Returns false if it exceeds
-    /// the 65,507-byte UDP limit or the addresses differ in version.
-    bool udp_send(const endpoint& source, const endpoint& destination, std::span<const std::byte> payload);
+    /// Send a UDP datagram to the device, fragmenting it when it exceeds the MTU. When `destination` has a
+    /// session, the session's filtering decides whether `source` may reply, and a reply keeps the session alive.
+    /// Without a session the datagram is sent as is: the stack is not a firewall. Returns false if it was
+    /// filtered, exceeds the 65,507-byte UDP limit, or the addresses differ in version.
+    bool udp_send(const endpoint& source, const endpoint& destination, std::span<const std::byte> payload,
+                  time_point now);
+    /// End a UDP session early (the application's outbound socket failed, say). No event is reported.
+    void udp_close(connection_id id);
+
+    /// Report to the device that `remote` cannot be reached from `device_side` over `protocol` (UDP or TCP):
+    /// an ICMP or ICMPv6 destination-unreachable error quoting the headers of that flow, so the sending socket
+    /// gets the error (ECONNREFUSED for `port` on a connected UDP socket, for example). Returns false for
+    /// mismatched address versions.
+    bool icmp_unreachable(std::uint8_t protocol, const endpoint& device_side, const endpoint& remote,
+                          unreachable_reason reason);
 
     [[nodiscard]] const stack_statistics& statistics() const noexcept;
 

@@ -306,12 +306,12 @@ private:
                 ++dns_queries;
                 if (auto answer = answer_dns(event.payload))
                 {
-                    stack_.udp_send(event.destination, event.source, *answer);
+                    stack_.udp_send(event.destination, event.source, *answer, now);
                 }
                 break;
             }
             ++udp_datagrams;
-            stack_.udp_send(event.destination, event.source, event.payload);
+            stack_.udp_send(event.destination, event.source, event.payload, now);
             break;
         default:
             break;

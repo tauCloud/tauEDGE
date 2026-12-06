@@ -655,7 +655,7 @@ TEST_CASE("UDP datagrams in and out, ICMP echo")
     CHECK(event->destination == server);
     CHECK(event->payload.size() == 5);
 
-    CHECK(net.udp_send(server, client, bytes_of("answer")));
+    CHECK(net.udp_send(server, client, bytes_of("answer"), {}));
     auto reply = net.pop_output();
     REQUIRE(reply);
     auto ip = parse_ip(*reply);
@@ -665,7 +665,7 @@ TEST_CASE("UDP datagrams in and out, ICMP echo")
     CHECK(udp->destination_port == client.port);
     CHECK(udp->payload.size() == 6);
     std::vector<std::byte> big(1500);
-    CHECK(net.udp_send(server, client, big)); // fragmented into two packets
+    CHECK(net.udp_send(server, client, big, {})); // fragmented into two packets
     CHECK(net.pop_output());
     CHECK(net.pop_output());
     CHECK_FALSE(net.pop_output());
@@ -849,6 +849,187 @@ TEST_CASE("overlapping fragments discard the datagram, incomplete ones expire")
     CHECK_FALSE(timed.pop_event()); // the first piece is gone
 }
 
+namespace
+{
+std::vector<std::byte> udp_packet(const endpoint& from, const endpoint& to, std::string_view text = "x")
+{
+    std::vector<std::byte> packet;
+    build_udp(packet, from, to, bytes_of(text));
+    return packet;
+}
+
+std::vector<stack_event> events_of(stack& net)
+{
+    std::vector<stack_event> out;
+    while (auto event = net.pop_event())
+    {
+        out.push_back(std::move(*event));
+    }
+    return out;
+}
+} // namespace
+
+TEST_CASE("UDP sessions: one per device endpoint, idle timeouts, limits")
+{
+    stack_config config = seeded_config();
+    config.udp.idle_timeout = 120s;
+    config.udp.dns_idle_timeout = 10s;
+    config.udp.max_sessions = 3;
+    stack net(config);
+    const endpoint dns{*ip_address::parse("1.1.1.1"), 53};
+    const endpoint other{*ip_address::parse("8.8.8.8"), 443};
+    const time_point t0{};
+
+    net.input(udp_packet(client, server), t0);
+    net.input(udp_packet(client, other), t0 + 1s); // same device endpoint: same session
+    const endpoint client2{client.address, 40001};
+    net.input(udp_packet(client2, dns), t0 + 2s);
+    auto events = events_of(net);
+    REQUIRE(events.size() == 3);
+    CHECK(events[0].connection != 0);
+    CHECK(events[1].connection == events[0].connection);
+    CHECK(events[2].connection != events[0].connection);
+    CHECK(net.statistics().udp_sessions == 2);
+
+    // The DNS session expires first, after 10 s; it reports its first destination.
+    REQUIRE(net.next_deadline());
+    CHECK(*net.next_deadline() == t0 + 12s);
+    net.advance(t0 + 12s);
+    events = events_of(net);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].type == stack_event::kind::udp_closed);
+    CHECK(events[0].source == client2);
+    CHECK(events[0].destination == dns);
+
+    // Replies keep a session alive.
+    CHECK(net.udp_send(other, client, bytes_of("r"), t0 + 100s));
+    (void)net.pop_output();
+    net.advance(t0 + 150s);
+    CHECK(events_of(net).empty());
+    net.advance(t0 + 220s);
+    events = events_of(net);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].type == stack_event::kind::udp_closed);
+    CHECK(events[0].source == client);
+    CHECK(events[0].destination == server);
+    CHECK(net.statistics().udp_sessions == 0);
+
+    // Past the limit the least recently active session is closed and reported.
+    for (std::uint16_t port = 50000; port < 50004; ++port)
+    {
+        net.input(udp_packet({client.address, port}, server), t0 + 300s + std::chrono::seconds(port - 50000));
+    }
+    events = events_of(net);
+    REQUIRE(events.size() == 5);
+    CHECK(events[3].type == stack_event::kind::udp_closed);
+    CHECK(events[3].source == endpoint{client.address, 50000});
+    CHECK(net.statistics().udp_sessions == 3);
+
+    // udp_close() ends a session silently; the next datagram opens a new one.
+    const auto id = events[4].connection;
+    net.udp_close(id);
+    CHECK(net.statistics().udp_sessions == 2);
+    net.input(udp_packet({client.address, 50003}, server), t0 + 310s);
+    events = events_of(net);
+    REQUIRE(events.size() == 1);
+    CHECK(events[0].connection != id);
+}
+
+TEST_CASE("UDP filtering: full cone, address restricted, port restricted")
+{
+    const endpoint peer1{*ip_address::parse("203.0.113.1"), 3478};
+    const endpoint peer1_other_port{peer1.address, 3479};
+    const endpoint peer2{*ip_address::parse("203.0.113.2"), 3478};
+    struct expectation
+    {
+        udp_filtering filtering;
+        bool other_port;
+        bool other_address;
+    };
+    for (const auto& [filtering, other_port, other_address] :
+         {expectation{udp_filtering::endpoint_independent, true, true},
+          expectation{udp_filtering::address_dependent, true, false},
+          expectation{udp_filtering::address_and_port_dependent, false, false}})
+    {
+        stack_config config = seeded_config();
+        config.udp.filtering = filtering;
+        stack net(config);
+        net.input(udp_packet(client, peer1), {});
+        (void)events_of(net);
+        CHECK(net.udp_send(peer1, client, bytes_of("a"), {}));
+        CHECK(net.udp_send(peer1_other_port, client, bytes_of("b"), {}) == other_port);
+        CHECK(net.udp_send(peer2, client, bytes_of("c"), {}) == other_address);
+        // Sending to a peer opens the filter for it.
+        net.input(udp_packet(client, peer2), {});
+        CHECK(net.udp_send(peer2, client, bytes_of("d"), {}));
+        // No session: not filtered.
+        CHECK(net.udp_send(peer2, {client.address, 1}, bytes_of("e"), {}));
+        CHECK(net.statistics().udp_filtered == (other_port ? 0u : 1u) + (other_address ? 0u : 1u));
+    }
+}
+
+TEST_CASE("ICMP unreachable errors quote the flow they refer to")
+{
+    stack net(seeded_config());
+    REQUIRE(net.icmp_unreachable(ip_protocol::udp, client, server, unreachable_reason::port));
+    auto packet = net.pop_output();
+    REQUIRE(packet);
+    auto ip = parse_ip(*packet);
+    REQUIRE(ip);
+    CHECK(ip->source == server.address);
+    CHECK(ip->destination == client.address);
+    auto icmp = parse_icmp(*ip);
+    REQUIRE(icmp);
+    CHECK(icmp->type == 3);
+    CHECK(icmp->code == 3);
+    // Rest-of-header, then the quoted IP header and UDP ports.
+    REQUIRE(icmp->body.size() == 4 + 20 + 8);
+    auto quoted = parse_ip(icmp->body.subspan(4));
+    REQUIRE(quoted);
+    CHECK(quoted->source == client.address);
+    CHECK(quoted->destination == server.address);
+    CHECK(quoted->protocol == ip_protocol::udp);
+    CHECK(std::to_integer<int>(icmp->body[24]) * 256 + std::to_integer<int>(icmp->body[25]) == client.port);
+    CHECK(std::to_integer<int>(icmp->body[26]) * 256 + std::to_integer<int>(icmp->body[27]) == server.port);
+
+    REQUIRE(net.icmp_unreachable(ip_protocol::udp, client6, server6, unreachable_reason::prohibited));
+    packet = net.pop_output();
+    REQUIRE(packet);
+    ip = parse_ip(*packet);
+    REQUIRE(ip);
+    icmp = parse_icmp(*ip);
+    REQUIRE(icmp);
+    CHECK(icmp->type == 1);
+    CHECK(icmp->code == 1);
+    CHECK_FALSE(net.icmp_unreachable(ip_protocol::udp, client, server6, unreachable_reason::host));
+    CHECK(net.statistics().icmp_errors_sent == 2);
+}
+
+TEST_CASE("tcp_reject with a reason answers the SYN with an ICMP error the other stack applies")
+{
+    network net({}, {});
+    bool closed = false;
+    close_reason reason = close_reason::normal;
+    net.b.on_event = [&](const stack_event& e) {
+        if (e.type == stack_event::kind::tcp_incoming)
+        {
+            net.b.net.tcp_reject(e.connection, unreachable_reason::host);
+        }
+    };
+    net.a.on_event = [&](const stack_event& e) {
+        if (e.type == stack_event::kind::tcp_closed)
+        {
+            closed = true;
+            reason = e.reason;
+        }
+    };
+    REQUIRE(net.a.net.tcp_connect(server, client, net.now));
+    CHECK(net.run_until([&] { return closed; }, 5s));
+    CHECK(reason == close_reason::unreachable);
+    CHECK(net.b.net.statistics().icmp_errors_sent == 1);
+    CHECK(net.b.net.statistics().tcp_resets_sent == 0);
+}
+
 TEST_CASE("udp_send fragments large datagrams and the peer reassembles them")
 {
     for (const auto& [from, to] : {std::pair{server, client}, std::pair{server6, client6}})
@@ -856,7 +1037,7 @@ TEST_CASE("udp_send fragments large datagrams and the peer reassembles them")
         stack sender(seeded_config());
         stack receiver(seeded_config());
         const auto payload = pattern(9000, 9);
-        REQUIRE(sender.udp_send(from, to, payload));
+        REQUIRE(sender.udp_send(from, to, payload, {}));
         std::size_t packets = 0;
         while (auto packet = sender.pop_output())
         {
@@ -871,7 +1052,7 @@ TEST_CASE("udp_send fragments large datagrams and the peer reassembles them")
         CHECK(event->destination == to);
     }
     stack net(seeded_config());
-    CHECK_FALSE(net.udp_send(server, client, std::vector<std::byte>(70'000)));
+    CHECK_FALSE(net.udp_send(server, client, std::vector<std::byte>(70'000), {}));
 }
 
 TEST_CASE("an out-of-order arrival is answered with a SACK block naming it first")
@@ -1339,4 +1520,45 @@ TEST_CASE("hundreds of concurrent connections over a lossy link")
     CHECK(std::ranges::all_of(sent, [&](const auto& entry) { return entry.second == message.size(); }));
     net.run_for(5s);
     CHECK(net.b.net.statistics().tcp_connections == 0); // B closed passively: no TIME-WAIT
+}
+
+TEST_CASE("flow_shard keeps every packet of a flow on one stack")
+{
+    constexpr std::size_t shards = 7;
+    std::vector<std::byte> packet;
+    std::size_t spread[shards] = {};
+    for (std::uint16_t port = 1000; port < 1700; ++port)
+    {
+        const endpoint device{client.address, port};
+        // TCP from the device and the stack's choice for tcp_connect() agree.
+        tcp_header header = header_of(1, 0, tcp_flag::syn);
+        build_tcp(packet, device, server, header, {});
+        const auto shard = flow_shard(packet, shards);
+        CHECK(shard == flow_shard(ip_protocol::tcp, device, server, shards));
+        ++spread[shard];
+
+        // An ICMP error about a segment the stack sent to the device goes where the connection is.
+        std::vector<std::byte> sent;
+        build_tcp(sent, server, device, header_of(5, 2, tcp_flag::ack), {});
+        CHECK(flow_shard(icmp_error(client.address, sent, 3, 3), shards) == shard);
+
+        // UDP, its fragments and ICMP go by address pair.
+        build_udp(packet, device, server, std::vector<std::byte>(3000));
+        const auto udp = flow_shard(packet, shards);
+        CHECK(udp == flow_shard(ip_protocol::udp, device, server, shards));
+        std::vector<std::vector<std::byte>> fragments;
+        build_fragments(fragments, device.address, server.address, ip_protocol::udp,
+                        std::span<const std::byte>(packet).subspan(20), port, 1500);
+        for (const auto& fragment : fragments)
+        {
+            CHECK(flow_shard(fragment, shards) == udp);
+        }
+    }
+    // 700 connections over 7 stacks: none is starved.
+    for (auto count : spread)
+    {
+        CHECK(count > 50);
+    }
+    CHECK(flow_shard(std::vector<std::byte>(3), shards) == 0);
+    CHECK(flow_shard(packet, 1) == 0);
 }

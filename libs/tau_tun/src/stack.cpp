@@ -2,6 +2,7 @@
 #include "cubic.hpp"
 #include "hystart.hpp"
 #include "reassembly.hpp"
+#include "udp_sessions.hpp"
 
 #include <tau/tun/packet.hpp>
 #include <tau/tun/stack.hpp>
@@ -220,6 +221,8 @@ struct stack::implementation
     std::vector<std::vector<std::byte>> spare_buffers;
     std::deque<stack_event> events;
     detail::reassembler reassembly;
+    detail::udp_sessions udp;
+    std::vector<detail::udp_sessions::closed> udp_closed; // scratch for expiry and eviction
     std::uint32_t next_fragment_id = 0;
     time_point clock{}; // the latest time any entry point was given; TSval source
     std::vector<std::byte> scratch; // segment payload staging
@@ -237,6 +240,7 @@ struct stack::implementation
     explicit implementation(stack_config value)
         : config(std::move(value))
         , reassembly(config.max_reassembly_bytes, config.max_reassembly_datagrams, config.fragment_timeout)
+        , udp(config.udp)
     {
         if (config.seed)
         {
@@ -273,7 +277,7 @@ struct stack::implementation
             on_tcp(ip, now);
             break;
         case ip_protocol::udp:
-            on_udp(ip);
+            on_udp(ip, now);
             break;
         case ip_protocol::icmp:
         case ip_protocol::icmpv6:
@@ -1704,7 +1708,7 @@ struct stack::implementation
         }
     }
 
-    void on_udp(const ip_packet& ip)
+    void on_udp(const ip_packet& ip, time_point now)
     {
         auto datagram = parse_udp(ip);
         if (!datagram)
@@ -1716,8 +1720,79 @@ struct stack::implementation
         event.type = stack_event::kind::udp_datagram;
         event.source = {ip.source, datagram->source_port};
         event.destination = {ip.destination, datagram->destination_port};
+        udp_closed.clear();
+        event.connection = udp.on_outbound(event.source, event.destination, now, next_id, udp_closed);
+        if (event.connection == next_id)
+        {
+            ++next_id;
+        }
+        report_udp_closed();
         event.payload.assign(datagram->payload.begin(), datagram->payload.end());
         events.push_back(std::move(event));
+    }
+
+    void report_udp_closed()
+    {
+        for (const auto& closed : udp_closed)
+        {
+            stack_event event;
+            event.type = stack_event::kind::udp_closed;
+            event.connection = closed.id;
+            event.source = closed.device;
+            event.destination = closed.first_remote;
+            events.push_back(std::move(event));
+        }
+        udp_closed.clear();
+        stats.udp_sessions = udp.size();
+    }
+
+    // ICMP or ICMPv6 destination unreachable to `device_side`, quoting a packet of the flow it sent to `remote`:
+    // its IP header and the first 8 bytes of the transport header (ports, then the UDP length or TCP sequence).
+    void send_unreachable(std::uint8_t protocol, const endpoint& device_side, const endpoint& remote,
+                          unreachable_reason reason, std::uint32_t tcp_seq)
+    {
+        const bool v4 = device_side.address.version == ip_version::v4;
+        std::array<std::byte, 8> transport{};
+        const auto put16 = [&](std::size_t at, std::uint16_t value) {
+            transport[at] = static_cast<std::byte>(value >> 8);
+            transport[at + 1] = static_cast<std::byte>(value);
+        };
+        put16(0, device_side.port);
+        put16(2, remote.port);
+        if (protocol == ip_protocol::tcp)
+        {
+            put16(4, static_cast<std::uint16_t>(tcp_seq >> 16));
+            put16(6, static_cast<std::uint16_t>(tcp_seq));
+        }
+        else
+        {
+            put16(4, 8); // UDP length of a header alone; the original length is not kept
+        }
+        std::vector<std::byte> body(4); // unused (ICMPv4) or unused/MTU (ICMPv6) word
+        std::vector<std::byte> quote;
+        build_ip(quote, device_side.address, remote.address, protocol, transport, config.hop_limit);
+        body.insert(body.end(), quote.begin(), quote.end());
+        std::uint8_t type = v4 ? 3 : 1;
+        std::uint8_t code = 0;
+        switch (reason)
+        {
+        case unreachable_reason::network:
+            code = 0;
+            break;
+        case unreachable_reason::host:
+            code = v4 ? 1 : 3;
+            break;
+        case unreachable_reason::port:
+            code = v4 ? 3 : 4;
+            break;
+        case unreachable_reason::prohibited:
+            code = v4 ? 13 : 1;
+            break;
+        }
+        auto packet = take_buffer();
+        build_icmp(packet, remote.address, device_side.address, type, code, body, config.hop_limit);
+        emit_packet(std::move(packet));
+        ++stats.icmp_errors_sent;
     }
 
     void on_icmp(const ip_packet& ip, time_point now)
@@ -2032,6 +2107,9 @@ void stack::advance(time_point now)
     s.reassembly.expire(now);
     s.stats.dropped_fragments = s.reassembly.dropped;
     s.run_timers(now);
+    s.udp_closed.clear();
+    s.udp.expire(now, s.udp_closed);
+    s.report_udp_closed();
 }
 
 std::optional<time_point> stack::next_deadline() const
@@ -2040,6 +2118,10 @@ std::optional<time_point> stack::next_deadline() const
     s.check_timers();
     s.drop_stale_timers();
     std::optional<time_point> earliest = s.reassembly.next_deadline();
+    if (const auto udp = s.udp.next_deadline(); udp && (!earliest || *udp < *earliest))
+    {
+        earliest = udp;
+    }
     if (!s.timers.empty() && (!earliest || s.timers.front().at < *earliest))
     {
         earliest = s.timers.front().at;
@@ -2091,12 +2173,19 @@ void stack::tcp_accept(connection_id id, time_point now)
     }
 }
 
-void stack::tcp_reject(connection_id id)
+void stack::tcp_reject(connection_id id, std::optional<unreachable_reason> reason)
 {
     auto& s = *impl_;
     auto* c = s.owned(id);
     if (!c || c->state != tcp_state::syn_pending)
     {
+        return;
+    }
+    if (reason)
+    {
+        // The quoted sequence number is the SYN's, which the device's TCP checks against SND.UNA.
+        s.send_unreachable(ip_protocol::tcp, c->remote, c->local, *reason, c->irs);
+        s.erase(*c);
         return;
     }
     tcp_header header;
@@ -2346,7 +2435,8 @@ std::size_t stack::tcp_writable(connection_id id) const
     return c->send_buffer.size() >= limit ? 0 : limit - c->send_buffer.size();
 }
 
-bool stack::udp_send(const endpoint& source, const endpoint& destination, std::span<const std::byte> payload)
+bool stack::udp_send(const endpoint& source, const endpoint& destination, std::span<const std::byte> payload,
+                     time_point now)
 {
     auto& s = *impl_;
     if (source.address.version != destination.address.version)
@@ -2355,6 +2445,12 @@ bool stack::udp_send(const endpoint& source, const endpoint& destination, std::s
     }
     if (payload.size() > 65'507)
     {
+        return false;
+    }
+    s.clock = now;
+    if (s.udp.on_inbound(source, destination, now) == detail::udp_sessions::verdict::filtered)
+    {
+        ++s.stats.udp_filtered;
         return false;
     }
     auto packet = s.take_buffer();
@@ -2373,6 +2469,27 @@ bool stack::udp_send(const endpoint& source, const endpoint& destination, std::s
     {
         s.emit_packet(std::move(fragment));
     }
+    return true;
+}
+
+void stack::udp_close(connection_id id)
+{
+    auto& s = *impl_;
+    if (s.udp.close(id))
+    {
+        s.stats.udp_sessions = s.udp.size();
+    }
+}
+
+bool stack::icmp_unreachable(std::uint8_t protocol, const endpoint& device_side, const endpoint& remote,
+                             unreachable_reason reason)
+{
+    auto& s = *impl_;
+    if (device_side.address.version != remote.address.version)
+    {
+        return false;
+    }
+    s.send_unreachable(protocol, device_side, remote, reason, 0);
     return true;
 }
 
