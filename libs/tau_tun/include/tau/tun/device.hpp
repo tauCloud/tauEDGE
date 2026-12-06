@@ -56,6 +56,23 @@ struct dns_settings
     std::vector<std::string> match_domains;
 };
 
+/// Linux policy routing for a full tunnel (device_config::policy_routing), as wg-quick does: the routes go into
+/// their own table, and every packet without the mark is sent there. Unlike /1 halves this leaves the main table
+/// untouched, so software that reads or rewrites the default route keeps working, and marked sockets
+/// (set_socket_mark()) need no rebinding when the physical interface changes. Rules left behind by a process
+/// that crashed are replaced when the next device with the same table and priority is created.
+///
+/// Rules, per address family with routes: `priority` looks up the main table ignoring its default route
+/// (suppress_prefixlength 0, so more specific local routes still win); `priority + 1` sends unmarked packets
+/// to `table`. With strict reverse-path filtering (rp_filter=1), exclude the server's addresses or replies to
+/// marked sockets are dropped.
+struct linux_policy_routing
+{
+    std::uint32_t table = 0x7461;
+    std::uint32_t fwmark = 0x7461;
+    std::uint32_t priority = 7461;
+};
+
 struct device_config
 {
     /// Interface name. Linux/FreeBSD/Windows use it as given (Linux accepts a "%d" pattern; empty means "tau%d").
@@ -65,7 +82,16 @@ struct device_config
     /// Interface addresses with their on-link prefix.
     std::vector<ip_prefix> addresses;
     /// Destinations routed into the device. Routes disappear with the interface.
+    ///
+    /// A full tunnel routes 0.0.0.0/0 and ::/0. Without policy routing each /0 is installed as its two /1 halves:
+    /// they win over the system's default route by being longer, and the default route stays in place for the
+    /// tunnel's own sockets (see default_interface() and bind_to_interface()).
     std::vector<ip_prefix> routes;
+    /// Subtracted from `routes` (subtract_prefixes()): the tunnel server's addresses, so its traffic keeps the
+    /// system's route even from sockets that are not bound, and local networks that should stay local.
+    std::vector<ip_prefix> excluded_routes;
+    /// Linux only (elsewhere `operation_not_supported`): policy routing instead of /1 halves.
+    std::optional<linux_policy_routing> policy_routing;
     /// Windows: the adapter's tunnel type shown by the system.
     std::string tunnel_type = "tauEDGE";
     /// Applied after the interface is up; reverted when the device closes.

@@ -67,6 +67,29 @@ either for every name (full tunnel) or only for match domains (split DNS); `clea
 | Android / iOS / FreeBSD | not handled here (VpnService / NEPacketTunnelNetworkSettings; FreeBSD later) | |
 
 
+### Full tunnel
+
+`device_config::routes = {0.0.0.0/0, ::/0}` captures everything. Each /0 is installed as its two /1 halves, which
+beat the system's default route by length while leaving it in place. `excluded_routes` is subtracted first
+(`subtract_prefixes()`), so the tunnel server's addresses and local networks keep the system's route.
+
+The tunnel's own sockets must not loop back into the device:
+
+- `default_interface(version, device.index())` finds the interface of the system's default route (the /1
+  halves do not hide it), and `bind_to_interface()` pins a socket to it: `SO_BINDTODEVICE` on Linux,
+  `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS, `IP_UNICAST_IF`/`IPV6_UNICAST_IF` on Windows.
+- `route_monitor` (rtnetlink groups, a `PF_ROUTE` socket, or `NotifyRouteChange2`) wakes the caller when routes,
+  links or addresses change, so it can look the interface up again and rebind.
+- Linux can use policy routing instead (`device_config::policy_routing`, as wg-quick does): the routes go into
+  their own table, a rule sends every packet without the fwmark there, and a `suppress_prefixlength 0` rule
+  keeps more specific main-table routes. Sockets marked with `set_socket_mark()` need no rebinding when the
+  network changes. Rules left by a crashed process are replaced by the next device; `close()` removes them.
+- Android and iOS: `VpnService.protect()` and the Network Extension do this; the functions report
+  `operation_not_supported`.
+
+Routes disappear with the interface on every platform, so a crash leaves nothing behind except Linux policy
+rules (cleaned up as above).
+
 ## Performance
 
 `xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu] [idle connections]` pushes a bulk transfer
@@ -84,6 +107,8 @@ combination, and `TAU_TUN_TRACE=1` prints every packet.
 With root/administrator rights, `TAU_TUN_PRIVILEGED=1` enables a test that creates a real device, routes two
 prefixes into it and runs kernel TCP (2 MiB echo) and UDP (including 4000-byte fragmented datagrams) over IPv4
 and IPv6 through the stack, then checks that the system resolver sends split-DNS and full-tunnel queries to a DNS
-responder running on the stack. CI runs it on
+responder running on the stack. A second test routes 0.0.0.0/0 and ::/0 into a device for a moment and checks,
+without sending anything, which source address the kernel picks: the tunnel's for ordinary sockets, the physical
+interface's for excluded addresses, bound sockets and (Linux policy routing) marked sockets. CI runs it on
 Linux, macOS and Windows (with Wintun); FreeBSD comes later. The library also builds on its own:
 `xmake f -P libs/tau_tun -y && xmake build -P libs/tau_tun tau_tun_tests`.

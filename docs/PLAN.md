@@ -203,9 +203,16 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
   - keepalive（可选，空闲时间、探测间隔、次数可配）。
   - ICMP 差错：按序列号校验（RFC 5927）。Packet Too Big/需要分片会缩小 MSS 并立即重发（RFC 1191/8201）；握手期间收到不可达或超时就结束连接（`close_reason::unreachable`），之后的交给重传定时器。
   - 修复：被动关闭时，如果应用已经 `tcp_close()`，LAST-ACK 收到 ACK 后连接不会被删除（泄漏）。
+- **全隧道路由与防回环（v3.7）**：
+  - `routes` 里的 /0 拆成两条 /1 安装，系统原有默认路由保留；`excluded_routes` 先做前缀相减（服务器地址、局域网）。
+  - `default_interface()` 找系统默认路由所在的物理网卡（跳过 TUN 自己；/1 不影响结果）；`bind_to_interface()` 把出站 socket 绑上去（Linux `SO_BINDTODEVICE`，macOS `IP_BOUND_IF`，Windows `IP_UNICAST_IF`）。
+  - `route_monitor`：路由、链路、地址变化时唤醒调用方，重新探测并重新绑定。
+  - Linux 可选策略路由（与 wg-quick 相同）：路由放进独立的表，不带 fwmark 的包查这张表，另加 `suppress_prefixlength 0` 规则让主表里更具体的路由优先；`set_socket_mark()` 打标的 socket 切换网络时不用重绑。崩溃留下的规则在下次创建设备时清掉，`close()` 时删除。
+  - 特权测试：短暂把 0/0 和 ::/0 导进设备，只用 UDP connect 看内核选的源地址（不发包），验证普通 socket 走 TUN，排除地址、绑定的 socket、打标的 socket 走物理网卡。
+  - Android/iOS 由 `VpnService.protect()` 和 Network Extension 负责。
 - **未做**：
   - TSO/GRO 等更深的优化；CUBIC。
-  - 全隧道路由与防回环（默认路由拆分、排除服务器地址、Linux 策略路由/fwmark、物理出口网卡探测）。
+  - 运行中修改路由和排除列表（目前要重建设备）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。

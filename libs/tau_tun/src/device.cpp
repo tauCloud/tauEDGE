@@ -1,4 +1,5 @@
 #include "device_impl.hpp"
+#include "route_impl.hpp"
 
 #include <charconv>
 #include <format>
@@ -131,14 +132,26 @@ device::~device()
 
 std::expected<device, std::error_code> device::create(const device_config& config)
 {
-    for (const auto& prefix : config.addresses)
+    for (const auto* list : {&config.addresses, &config.routes, &config.excluded_routes})
     {
-        if (prefix.length > (prefix.address.version == ip_version::v4 ? 32 : 128))
+        for (const auto& prefix : *list)
         {
-            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            if (prefix.length > (prefix.address.version == ip_version::v4 ? 32 : 128))
+            {
+                return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+            }
         }
     }
-    auto impl = detail::create_device(config);
+#if !defined(__linux__) || defined(__ANDROID__)
+    if (config.policy_routing)
+    {
+        return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
+    }
+#endif
+    device_config effective = config;
+    effective.routes = detail::device_routes(config);
+    effective.excluded_routes.clear();
+    auto impl = detail::create_device(effective);
     if (!impl)
     {
         return std::unexpected(impl.error());
