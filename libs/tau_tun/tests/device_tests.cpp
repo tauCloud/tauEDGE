@@ -477,7 +477,7 @@ int kernel_udp_gso_echo(const char* host, std::uint16_t port, int count, int siz
     set_timeout(s, 2);
     REQUIRE(::connect(s, reinterpret_cast<const sockaddr*>(&address), length) == 0);
     const int segment = size;
-    REQUIRE(::setsockopt(s, SOL_UDP, 103 /* UDP_SEGMENT */, &segment, sizeof(segment)) == 0);
+    REQUIRE(::setsockopt(s, IPPROTO_UDP, 103 /* UDP_SEGMENT (SOL_UDP) */, &segment, sizeof(segment)) == 0);
     std::vector<char> data(static_cast<std::size_t>(count * size));
     for (std::size_t i = 0; i < data.size(); ++i)
     {
