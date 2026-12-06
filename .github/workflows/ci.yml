@@ -162,8 +162,22 @@ jobs:
             c++ $flags src/*.cpp tests/*.cpp -o tau_tun_tests
             c++ $flags src/*.cpp bench/device_throughput.cpp -o tau_tun_device_bench
             ./tau_tun_tests
-            TAU_TUN_PRIVILEGED=1 ./tau_tun_tests
-            ./tau_tun_device_bench 512
+            # One privileged test at a time, bounded and unbuffered, with the interfaces and routes after a
+            # failure. The full tunnel goes last: while it runs, the VM's own ssh session routes into the device.
+            export TAU_TUN_PRIVILEGED=1
+            status=0
+            for test in "default_interface" "route_monitor*" "kernel TCP*" "set_routes*"; do
+              echo "== $test"
+              if ! timeout 240 stdbuf -o0 ./tau_tun_tests -tc="$test"; then
+                status=1
+                ifconfig -a
+                netstat -rn
+              fi
+            done
+            timeout 120 stdbuf -o0 ./tau_tun_device_bench 512 || status=1
+            echo "== full tunnel"
+            timeout 120 stdbuf -o0 ./tau_tun_tests -tc="full tunnel*" || status=1
+            exit $status
 
   # Same reason as the iOS probe (TabNahida/PACE#42).
   toolchain-android:
