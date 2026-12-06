@@ -246,8 +246,14 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     | Linux，offload 开 | 4.1 Gbit/s | 11.6 Gbit/s |
     | Linux，offload 关 | 3.1 Gbit/s | 3.0 Gbit/s |
     | Windows（Wintun） | 8.5 Gbit/s | 3.5 Gbit/s |
-    | macOS（utun） | 0.6–0.8 Gbit/s | 5–8.6 Gbit/s |
+    | macOS（utun） | 5.1 Gbit/s | 7.6 Gbit/s |
     | FreeBSD 14.3 虚拟机（512 MiB） | 5.7 Gbit/s | 4.1 Gbit/s |
+  - macOS 上传原来只有 0.6 Gbit/s。
+    - 原因：utun 在控制 socket 里有 `UTUN_OPT_MAX_PENDING_PACKETS` 个包待读时会暂停输出，这个值默认是 1，于是每个包都要等读端取走上一个、接口重新启动后才能发出。基准的诊断输出显示读端每次唤醒只拿到 1.3 个包，内核 TCP 没有丢包，但排队时延有 29 ms。
+    - 上限也不能太高：XNU 每入队、每读一个包都要逐个数一遍待读的包。
+    - 扫描结果：4 → 2.8，8 和 16 → 5.9，32 → 4.7，128 → 3.4，1024 → 0.6 Gbit/s。设备现在设为 16。
+    - 现在读端受限于每包一次 `recv`（约 1.2 µs）。
+    - 基准现在按方向输出栈线程 CPU、每次唤醒读到的包数、每包读耗时、内核 socket 的 cwnd 和重传数，以及接口丢包计数。
   - FreeBSD（tau_tun 部分，提前于 M9 完成）：
     - CI 在 FreeBSD 14.3 虚拟机里用系统自带 clang 编译，单测、真实设备特权测试、`set_routes`、全隧道路由和吞吐基准全部通过。
     - 修复：关闭时先关描述符再销毁接口。tun 接口在被打开期间，销毁调用会一直阻塞，原来的顺序会死锁。
@@ -256,7 +262,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     - M9 剩下的是 FreeBSD 上的 PACE 包和 edge 整体。
 - **未做**：
   - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
-  - macOS utun 上传偏慢（0.6–0.8 Gbit/s，下载可达 5–8.6 Gbit/s）。调大 utun socket 缓冲区后没有变化，原因待查。
+  - Windows 下载（栈→内核）只有 2.3–3.8 Gbit/s：栈线程 CPU 约 30%，每次唤醒只读到约 1 个 ACK，时间花在等待上。原因待查。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。

@@ -118,18 +118,25 @@ Routes into the device disappear with the interface on every platform. A crash l
 
 ## Performance
 
-`tau_tun_device_bench [MiB] [offload]` (root/administrator) runs kernel TCP through a real device into the stack
-and back. CI runners, 1 GiB each way at MTU 1500:
+`tau_tun_device_bench [MiB] [offload] [utun-pending]` (root/administrator) runs kernel TCP through a real device
+into the stack and back, and reports per direction the stack thread's CPU use, packets per wakeup, the time per
+device read, the kernel socket's congestion window and retransmissions, and the interface's drop counters. CI
+runners, 1 GiB each way at MTU 1500 (runs on shared runners vary by up to half):
 
 | Runner | Upload (kernel → stack) | Download (stack → kernel) |
 |---|---|---|
 | Linux, offload on | 4.1 Gbit/s | 11.6 Gbit/s |
 | Linux, offload off | 3.1 Gbit/s | 3.0 Gbit/s |
 | Windows (Wintun) | 8.5 Gbit/s | 3.5 Gbit/s |
-| macOS (utun) | 0.6–0.8 Gbit/s | 5–8.6 Gbit/s |
+| macOS (utun) | 5.1 Gbit/s | 7.6 Gbit/s |
 | FreeBSD 14.3 VM (tun, 512 MiB) | 5.7 Gbit/s | 4.1 Gbit/s |
 
-The macOS upload is the outlier and not yet explained: larger utun socket buffers did not change it.
+macOS upload used to run at 0.6 Gbit/s. utun stops its output queue while `UTUN_OPT_MAX_PENDING_PACKETS` packets
+wait in the control socket, and that limit starts at 1: each packet waited for the reader to take the previous
+one and for the interface to restart (1.3 packets per reader wakeup, no losses, 29 ms of queueing in the
+kernel). A high limit is as slow, because XNU counts the waiting packets one by one for every packet queued and
+read. The device sets 16; a sweep gave 2.8 Gbit/s at 4, 5.9 at 8 and 16, 4.7 at 32, 3.4 at 128 and 0.6 at 1024.
+The reader is now CPU-bound on one `recv` per packet (about 1.2 µs).
 
 
 `xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu] [idle connections]` pushes a bulk transfer

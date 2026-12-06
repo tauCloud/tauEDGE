@@ -71,7 +71,6 @@ jobs:
           test -n "$binary"
           if [ "$RUNNER_OS" = macOS ]; then sysctl net.utun kern.ipc.maxsockbuf net.inet.tcp.sendspace hw.ncpu; fi
           sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 1
-          if [ "$RUNNER_OS" = macOS ]; then for p in 4 8 16 24 32; do sudo perl -e 'alarm 300; exec @ARGV' "$binary" 512 1 $p; done; fi
           if [ "$RUNNER_OS" = Linux ]; then sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 0; fi
       - name: Fetch Wintun
         if: runner.os == 'Windows'
