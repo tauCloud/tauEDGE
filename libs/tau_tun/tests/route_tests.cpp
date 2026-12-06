@@ -300,9 +300,17 @@ void check_full_tunnel(const device_config& config, const egress_interface& phys
     CHECK_MESSAGE(!pinned, pinned.message());
     const auto v4_inside = source_for("1.1.1.1");
     const auto v4_excluded = source_for("9.9.9.9");
+#if defined(__FreeBSD__)
+    // No per-socket interface binding on FreeBSD: the tunnel's own traffic relies on excluded routes.
+    const auto v4_bound = source_for("9.9.9.9", [&](socket_type s, ip_version family) {
+        CHECK(bind_to_interface(static_cast<native_socket>(s), family, physical.index) ==
+              std::make_error_code(std::errc::operation_not_supported));
+    });
+#else
     const auto v4_bound = source_for("1.1.1.1", [&](socket_type s, ip_version family) {
         CHECK_FALSE(bind_to_interface(static_cast<native_socket>(s), family, physical.index));
     });
+#endif
 #if defined(__linux__)
     std::string v4_marked;
     if (config.policy_routing)

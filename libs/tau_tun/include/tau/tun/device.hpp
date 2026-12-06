@@ -155,8 +155,10 @@ public:
     ///   in the stack (DNS hijacking) instead of changing system state that would outlive a crash.
     /// - Windows: the adapter's DNS servers plus Name Resolution Policy Table rules (one per match domain, or "."
     ///   for a full tunnel) so other interfaces cannot answer first.
-    /// - Android, iOS, FreeBSD: `operation_not_supported` (Android and iOS configure DNS through VpnService and
-    ///   NEPacketTunnelNetworkSettings).
+    /// - FreeBSD: a full tunnel through resolvconf(8) in exclusive mode (only the device's servers are listed until
+    ///   close; a crash leaves the entry until the next device of that name replaces it). Split DNS reports
+    ///   `operation_not_supported`: openresolv only hands per-domain servers to a local resolver.
+    /// - Android, iOS: `operation_not_supported` (configured through VpnService and NEPacketTunnelNetworkSettings).
     [[nodiscard]] std::expected<void, std::error_code> set_dns(const dns_settings& settings);
     void clear_dns() noexcept;
 

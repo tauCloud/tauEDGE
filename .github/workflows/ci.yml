@@ -142,7 +142,30 @@ jobs:
           name: fuzz-findings
           path: findings/
 
-  # Same reason as the iOS probe (TabNahida/PACE#42). FreeBSD is deliberately left for last (docs/PLAN.md).
+  # FreeBSD, tau_tun only (no PACE package for FreeBSD yet): the base system's clang in a VM, without xmake
+  # since tau_tun needs nothing but doctest. The VM runs as root, so the device tests and benchmark run too.
+  freebsd:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test in a FreeBSD VM
+        uses: vmactions/freebsd-vm@v1
+        with:
+          release: "14.3"
+          usesh: true
+          prepare: pkg install -y doctest
+          run: |
+            set -e
+            cd libs/tau_tun
+            flags="-std=c++23 -O2 -g -Wall -Wextra -Iinclude -Isrc -Ifuzz -I/usr/local/include"
+            c++ $flags src/*.cpp tests/*.cpp -o tau_tun_tests
+            c++ $flags src/*.cpp bench/device_throughput.cpp -o tau_tun_device_bench
+            ./tau_tun_tests
+            TAU_TUN_PRIVILEGED=1 ./tau_tun_tests
+            ./tau_tun_device_bench 512
+
+  # Same reason as the iOS probe (TabNahida/PACE#42).
   toolchain-android:
     runs-on: ubuntu-24.04
     steps:

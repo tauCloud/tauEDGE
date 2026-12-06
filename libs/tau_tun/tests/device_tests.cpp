@@ -536,8 +536,11 @@ device_config test_device_config()
     config.mtu = 1400;
     config.addresses = {*ip_prefix::parse("10.77.0.1/24"), *ip_prefix::parse("fd77::1/64")};
     config.routes = {*ip_prefix::parse("10.78.0.0/24"), *ip_prefix::parse("fd78::/64")};
-    // Split DNS for tau.test, answered by the stack itself (10.78.0.53 is routed into the device).
+    // Split DNS for tau.test, answered by the stack itself (10.78.0.53 is routed into the device). FreeBSD's
+    // resolvconf only does a full tunnel.
+#if !defined(__FreeBSD__)
     config.dns = dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {"tau.test"}};
+#endif
     return config;
 }
 } // namespace
@@ -595,8 +598,13 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         CHECK(service.udp_datagrams >= 4);
 
         // Split DNS: the system resolver sends tau.test queries into the tunnel.
+#if defined(__FreeBSD__)
+        CHECK(dev->set_dns(dns_settings{{*ip_address::parse("10.78.0.53")}, {}, {"tau.test"}}).error() ==
+              std::make_error_code(std::errc::operation_not_supported));
+#else
         progress("split DNS");
         CHECK(system_resolve("probe.tau.test") == "10.78.0.99");
+#endif
         // Full tunnel: every name goes to the tunnel's server.
         progress("full-tunnel DNS");
 #if defined(__APPLE__)
@@ -609,7 +617,7 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
 #endif
         dev->clear_dns();
         progress("DNS reverted");
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(__FreeBSD__)
         CHECK(service.dns_queries >= 1);
 #else
         CHECK(service.dns_queries >= 2);
