@@ -44,7 +44,7 @@ std::expected<egress_interface, std::error_code> default_interface(ip_version ve
     const int family = version == ip_version::v4 ? AF_INET : AF_INET6;
     rtmsg query{};
     query.rtm_family = static_cast<unsigned char>(family);
-    detail::netlink::message request(RTM_GETROUTE, NLM_F_DUMP, &query, sizeof(query));
+    detail::netlink::message request(RTM_GETROUTE, 0, &query, sizeof(query));
 
     std::optional<egress_interface> best;
     std::uint32_t best_metric = std::numeric_limits<std::uint32_t>::max();

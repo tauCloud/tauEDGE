@@ -32,6 +32,7 @@ using socket_type = SOCKET;
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+#include <cerrno>
 #include <unistd.h>
 using socket_type = int;
 #endif
@@ -233,8 +234,16 @@ std::string source_for(const char* host, const std::function<void(socket_type, i
     {
         prepare(s, version);
     }
-    std::string result = "(no route)";
-    if (::connect(s, reinterpret_cast<const sockaddr*>(&storage), length) == 0)
+    std::string result;
+    if (::connect(s, reinterpret_cast<const sockaddr*>(&storage), length) != 0)
+    {
+#ifdef _WIN32
+        result = "(connect error " + std::to_string(::WSAGetLastError()) + ")";
+#else
+        result = std::string("(connect: ") + std::strerror(errno) + ")";
+#endif
+    }
+    else
     {
         sockaddr_storage local{};
         socklen_t local_length = sizeof(local);
@@ -250,6 +259,11 @@ std::string source_for(const char* host, const std::function<void(socket_type, i
     }
     close_socket(s);
     return result;
+}
+
+bool routed(const std::string& source)
+{
+    return !source.empty() && !source.starts_with('(');
 }
 
 #if defined(__linux__)
@@ -306,19 +320,25 @@ void check_full_tunnel(const device_config& config, const egress_interface& phys
             std::this_thread::sleep_for(50ms);
         }
     }
+#if defined(__APPLE__)
+    if (!routed(v4_bound))
+    {
+        std::system("netstat -rn -f inet | head -40"); // what the scoped lookup saw
+    }
+#endif
     dev->close();
 
     CHECK(v4_inside == "10.79.0.1");
     CHECK(v6_inside == "fd79::1");
     CHECK(v4_excluded != "10.79.0.1");
-    CHECK(v4_excluded != "(no route)");
+    CHECK(routed(v4_excluded));
     CHECK(v4_bound != "10.79.0.1");
-    CHECK(v4_bound != "(no route)");
+    CHECK(routed(v4_bound));
 #if defined(__linux__)
     if (config.policy_routing)
     {
         CHECK(v4_marked != "10.79.0.1");
-        CHECK(v4_marked != "(no route)");
+        CHECK(routed(v4_marked));
     }
 #endif
     // The tunnel's routes do not hide the system's default route.

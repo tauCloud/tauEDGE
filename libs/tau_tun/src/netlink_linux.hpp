@@ -14,6 +14,7 @@
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <system_error>
 #include <unistd.h>
 #include <vector>
@@ -30,7 +31,10 @@ public:
         {
             sockaddr_nl local{};
             local.nl_family = AF_NETLINK;
-            if (::bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0)
+            // The kernel answers at once; the timeout only turns a request that is never answered into an error.
+            timeval timeout{5, 0};
+            if (::bind(fd_, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0 ||
+                ::setsockopt(fd_, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) < 0)
             {
                 ::close(fd_);
                 fd_ = -1;
@@ -49,8 +53,7 @@ public:
 
     [[nodiscard]] bool valid() const noexcept { return fd_ >= 0; }
 
-    /// A request under construction: header, fixed body, attributes. Requests are acknowledged unless they
-    /// are dumps.
+    /// A request under construction: header, fixed body, attributes.
     struct message
     {
         std::vector<std::byte> bytes;
@@ -60,7 +63,7 @@ public:
             bytes.resize(NLMSG_SPACE(body_size));
             nlmsghdr header{};
             header.nlmsg_type = type;
-            header.nlmsg_flags = static_cast<std::uint16_t>(flags | NLM_F_REQUEST | ((flags & NLM_F_DUMP) ? 0 : NLM_F_ACK));
+            header.nlmsg_flags = static_cast<std::uint16_t>(flags | NLM_F_REQUEST | NLM_F_ACK);
             std::memcpy(bytes.data(), &header, sizeof(header));
             std::memcpy(bytes.data() + NLMSG_HDRLEN, body, body_size);
         }
@@ -88,6 +91,9 @@ public:
     /// Send a dump request; `each` sees every reply message before NLMSG_DONE.
     std::error_code dump(message& request, const std::function<void(const nlmsghdr&)>& each)
     {
+        // Not through the constructor's flags: NLM_F_DUMP shares bits with NLM_F_REPLACE and NLM_F_EXCL.
+        auto* header = reinterpret_cast<nlmsghdr*>(request.bytes.data());
+        header->nlmsg_flags = static_cast<std::uint16_t>((header->nlmsg_flags & ~NLM_F_ACK) | NLM_F_DUMP);
         return exchange(request, &each);
     }
 
