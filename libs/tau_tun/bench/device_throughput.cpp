@@ -6,6 +6,10 @@
 // Needs root/administrator (and wintun.dll beside the binary on Windows). Creates a device with 10.80.0.1/24
 // and routes 10.81.0.0/24 into it. Upload: a kernel socket sends to 10.81.0.1:9000, where the stack discards
 // everything. Download: a kernel socket connects to 10.81.0.1:9001 and the stack sends until it has sent MiB.
+//
+// Each direction also reports where the time went: the stack thread's CPU use and packets per wakeup, the
+// kernel socket's own view of the connection (congestion window, retransmissions, RTT; Linux and macOS), and
+// the device's error and drop counters (macOS and FreeBSD).
 #include <tau/tun/device.hpp>
 #include <tau/tun/stack.hpp>
 
@@ -18,6 +22,7 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -39,10 +44,17 @@ void close_socket(socket_type s)
 }
 #else
 #include <arpa/inet.h>
+#include <net/if.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__) || defined(__FreeBSD__)
+#include <ifaddrs.h>
+#include <net/if_dl.h>
+#endif
 using socket_type = int;
 constexpr socket_type bad_socket = -1;
 void close_socket(socket_type s)
@@ -59,12 +71,182 @@ namespace
 constexpr std::uint16_t upload_port = 9000;
 constexpr std::uint16_t download_port = 9001;
 
+// CPU time of the calling thread, in nanoseconds.
+std::uint64_t thread_cpu_ns()
+{
+#ifdef _WIN32
+    FILETIME creation, exit, kernel, user;
+    ::GetThreadTimes(::GetCurrentThread(), &creation, &exit, &kernel, &user);
+    const auto ticks = [](FILETIME t) { return (std::uint64_t{t.dwHighDateTime} << 32) | t.dwLowDateTime; };
+    return (ticks(kernel) + ticks(user)) * 100;
+#else
+    timespec t{};
+    ::clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return static_cast<std::uint64_t>(t.tv_sec) * 1'000'000'000u + static_cast<std::uint64_t>(t.tv_nsec);
+#endif
+}
+
+// What the stack thread has done so far, published for the main thread.
+struct activity
+{
+    std::atomic<std::uint64_t> cpu_ns{0};
+    std::atomic<std::uint64_t> wakeups{0};      // loop iterations that read at least one packet
+    std::atomic<std::uint64_t> packets_read{0};
+    std::atomic<std::uint64_t> packets_written{0};
+
+    struct snapshot
+    {
+        std::uint64_t cpu_ns, wakeups, packets_read, packets_written;
+    };
+    snapshot take() const
+    {
+        return {cpu_ns.load(), wakeups.load(), packets_read.load(), packets_written.load()};
+    }
+};
+
+// The kernel's view of a TCP connection, where the platform has one.
+struct tcp_view
+{
+    bool valid = false;
+    std::uint64_t cwnd = 0, ssthresh = 0, send_window = 0;
+    std::uint64_t srtt_us = 0, rttvar_us = 0;
+    std::uint64_t packets = 0, retransmitted = 0, out_of_order_bytes = 0;
+};
+
+tcp_view query_tcp(socket_type s)
+{
+    tcp_view view;
+#if defined(__APPLE__)
+    tcp_connection_info info{};
+    socklen_t length = sizeof(info);
+    if (::getsockopt(s, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &length) == 0)
+    {
+        view = {true, info.tcpi_snd_cwnd, info.tcpi_snd_ssthresh, info.tcpi_snd_wnd, info.tcpi_srtt * 1000ull,
+                info.tcpi_rttvar * 1000ull, info.tcpi_txpackets, info.tcpi_txretransmitpackets,
+                info.tcpi_rxoutoforderbytes};
+    }
+#elif defined(__linux__)
+    tcp_info info{};
+    socklen_t length = sizeof(info);
+    if (::getsockopt(s, IPPROTO_TCP, TCP_INFO, &info, &length) == 0)
+    {
+        view = {true,
+                std::uint64_t{info.tcpi_snd_cwnd} * info.tcpi_snd_mss,
+                info.tcpi_snd_ssthresh >= 0x7fffffffu ? 0 : std::uint64_t{info.tcpi_snd_ssthresh} * info.tcpi_snd_mss,
+                0,
+                info.tcpi_rtt,
+                info.tcpi_rttvar,
+                info.tcpi_segs_out,
+                info.tcpi_total_retrans,
+                0};
+    }
+#else
+    (void)s;
+#endif
+    return view;
+}
+
+// The congestion window over a transfer, sampled from the sending loop.
+struct cwnd_trace
+{
+    socket_type socket;
+    std::chrono::steady_clock::time_point next = std::chrono::steady_clock::now();
+    std::uint64_t min = ~std::uint64_t{0}, max = 0, sum = 0, samples = 0;
+
+    void sample()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next)
+        {
+            return;
+        }
+        next = now + 20ms;
+        const auto view = query_tcp(socket);
+        if (view.valid)
+        {
+            min = std::min(min, view.cwnd);
+            max = std::max(max, view.cwnd);
+            sum += view.cwnd;
+            ++samples;
+        }
+    }
+};
+
+// Interface error and drop counters (the utun/tun driver counts a packet it could not queue for the reader as
+// an output error).
+struct interface_counters
+{
+    bool valid = false;
+    std::uint64_t input_errors = 0, output_errors = 0, input_drops = 0;
+};
+
+interface_counters query_interface([[maybe_unused]] const std::string& name)
+{
+    interface_counters counters;
+#if defined(__APPLE__) || defined(__FreeBSD__)
+    ifaddrs* list = nullptr;
+    if (::getifaddrs(&list) != 0)
+    {
+        return counters;
+    }
+    for (auto* entry = list; entry; entry = entry->ifa_next)
+    {
+        if (entry->ifa_addr && entry->ifa_addr->sa_family == AF_LINK && entry->ifa_data && name == entry->ifa_name)
+        {
+            const auto* data = static_cast<const if_data*>(entry->ifa_data);
+            counters = {true, data->ifi_ierrors, data->ifi_oerrors, data->ifi_iqdrops};
+        }
+    }
+    ::freeifaddrs(list);
+#endif
+    return counters;
+}
+
+void report(const char* direction, std::chrono::steady_clock::duration elapsed, const activity::snapshot& before,
+            const activity::snapshot& after, const tcp_view& tcp, const cwnd_trace* trace,
+            const interface_counters& if_before, const interface_counters& if_after)
+{
+    const double seconds = std::chrono::duration<double>(elapsed).count();
+    const auto wakeups = after.wakeups - before.wakeups;
+    const auto read = after.packets_read - before.packets_read;
+    std::printf("  %s: stack thread CPU %.0f%%, %llu packets read in %llu wakeups (%.1f each), %llu written\n",
+                direction, static_cast<double>(after.cpu_ns - before.cpu_ns) / 1e9 / seconds * 100,
+                static_cast<unsigned long long>(read), static_cast<unsigned long long>(wakeups),
+                wakeups ? static_cast<double>(read) / static_cast<double>(wakeups) : 0.0,
+                static_cast<unsigned long long>(after.packets_written - before.packets_written));
+    if (tcp.valid)
+    {
+        std::printf("  %s: kernel TCP %llu packets, %llu retransmitted, srtt %llu us (var %llu), cwnd %llu "
+                    "ssthresh %llu snd_wnd %llu, out-of-order received %llu bytes\n",
+                    direction, static_cast<unsigned long long>(tcp.packets),
+                    static_cast<unsigned long long>(tcp.retransmitted), static_cast<unsigned long long>(tcp.srtt_us),
+                    static_cast<unsigned long long>(tcp.rttvar_us), static_cast<unsigned long long>(tcp.cwnd),
+                    static_cast<unsigned long long>(tcp.ssthresh), static_cast<unsigned long long>(tcp.send_window),
+                    static_cast<unsigned long long>(tcp.out_of_order_bytes));
+    }
+    if (trace && trace->samples)
+    {
+        std::printf("  %s: cwnd over the transfer min %llu avg %llu max %llu bytes (%llu samples)\n", direction,
+                    static_cast<unsigned long long>(trace->min),
+                    static_cast<unsigned long long>(trace->sum / trace->samples),
+                    static_cast<unsigned long long>(trace->max), static_cast<unsigned long long>(trace->samples));
+    }
+    if (if_before.valid && if_after.valid)
+    {
+        std::printf("  %s: interface input errors %llu, output errors %llu, input drops %llu\n", direction,
+                    static_cast<unsigned long long>(if_after.input_errors - if_before.input_errors),
+                    static_cast<unsigned long long>(if_after.output_errors - if_before.output_errors),
+                    static_cast<unsigned long long>(if_after.input_drops - if_before.input_drops));
+    }
+}
+
 // The stack side: discards what arrives on the upload port, sends `total` bytes on the download port.
 class service
 {
 public:
-    service(device& dev, std::size_t total)
+    service(device& dev, std::size_t total, activity& stats)
         : device_(dev)
+        , stats_(stats)
         , stack_(make_config(dev.mtu()))
         , total_(total)
         , thread_([this] { run(); })
@@ -130,7 +312,8 @@ private:
             }
             wait(timeout);
             now = clock::now();
-            for (int i = 0; i < 4096; ++i) // bounded, so output gets its turn under load
+            std::uint64_t read_count = 0;
+            for (; read_count < 4096; ++read_count) // bounded, so output gets its turn under load
             {
                 auto read = device_.read(buffer);
                 if (!read)
@@ -138,6 +321,11 @@ private:
                     break;
                 }
                 stack_.input(std::span(buffer).first(*read), now);
+            }
+            if (read_count)
+            {
+                stats_.wakeups.fetch_add(1, std::memory_order_relaxed);
+                stats_.packets_read.fetch_add(read_count, std::memory_order_relaxed);
             }
             stack_.advance(now);
             while (auto event = stack_.pop_event())
@@ -188,14 +376,17 @@ private:
                     std::this_thread::sleep_for(50us);
                 }
             }
+            stats_.packets_written.fetch_add(written, std::memory_order_relaxed);
             for (auto& packet : outgoing)
             {
                 stack_.recycle(std::move(packet));
             }
+            stats_.cpu_ns.store(thread_cpu_ns(), std::memory_order_relaxed);
         }
     }
 
     device& device_;
+    activity& stats_;
     stack stack_;
     std::size_t total_;
     std::size_t sent_ = 0;
@@ -257,7 +448,8 @@ int main(int argc, char** argv)
     }
     int status = 0;
     {
-        service stack_side(*dev, total);
+        activity thread_stats;
+        service stack_side(*dev, total, thread_stats);
 
         // Upload: kernel -> device -> stack.
         const socket_type up = connect_to(upload_port);
@@ -268,9 +460,13 @@ int main(int argc, char** argv)
         }
         std::vector<char> chunk(256 * 1024, 'u');
         std::size_t sent = 0;
+        cwnd_trace trace{up};
+        const auto if_up = query_interface(dev->name());
+        const auto stats_up = thread_stats.take();
         const auto start = std::chrono::steady_clock::now();
         while (sent < total)
         {
+            trace.sample();
             const auto n = ::send(up, chunk.data(), static_cast<int>(std::min(chunk.size(), total - sent)), 0);
             if (n <= 0)
             {
@@ -279,10 +475,13 @@ int main(int argc, char** argv)
             }
             sent += static_cast<std::size_t>(n);
         }
+        const auto tcp_up = query_tcp(up);
         ::shutdown(up, 1);
         char byte;
         (void)::recv(up, &byte, 1, 0); // the stack closes after reading everything
         const auto upload = std::chrono::steady_clock::now() - start;
+        const auto stats_up_end = thread_stats.take();
+        const auto if_up_end = query_interface(dev->name());
         close_socket(up);
 
         // Download: stack -> device -> kernel.
@@ -293,6 +492,8 @@ int main(int argc, char** argv)
             return 1;
         }
         std::size_t received = 0;
+        const auto if_down = query_interface(dev->name());
+        const auto stats_down = thread_stats.take();
         const auto start_down = std::chrono::steady_clock::now();
         for (;;)
         {
@@ -304,6 +505,9 @@ int main(int argc, char** argv)
             received += static_cast<std::size_t>(n);
         }
         const auto download = std::chrono::steady_clock::now() - start_down;
+        const auto tcp_down = query_tcp(down);
+        const auto stats_down_end = thread_stats.take();
+        const auto if_down_end = query_interface(dev->name());
         close_socket(down);
         if (received != total)
         {
@@ -317,6 +521,8 @@ int main(int argc, char** argv)
                     std::chrono::duration<double>(download).count(), gbits(received, download),
                     static_cast<unsigned long long>(stats.offload_reads),
                     static_cast<unsigned long long>(stats.offload_writes));
+        report("upload", upload, stats_up, stats_up_end, tcp_up, &trace, if_up, if_up_end);
+        report("download", download, stats_down, stats_down_end, tcp_down, nullptr, if_down, if_down_end);
     }
     dev->close();
 #ifdef _WIN32

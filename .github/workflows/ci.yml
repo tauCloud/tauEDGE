@@ -69,6 +69,7 @@ jobs:
         run: |
           binary=$(find build-tun -type f -name tau_tun_device_bench | head -1)
           test -n "$binary"
+          if [ "$RUNNER_OS" = macOS ]; then sysctl net.utun kern.ipc.maxsockbuf net.inet.tcp.sendspace hw.ncpu; fi
           sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 1
           if [ "$RUNNER_OS" = Linux ]; then sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 0; fi
       - name: Fetch Wintun
