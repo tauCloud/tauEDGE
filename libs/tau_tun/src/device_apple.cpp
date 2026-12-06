@@ -215,6 +215,19 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     {
         return fail(os_error());
     }
+    // The control socket's buffers are the utun queues. The defaults are a few tens of KB, so a burst from the
+    // kernel's TCP overflows them as soon as the reader falls a little behind, and every overflow is a loss.
+    // Ask for 4 MB, settling for less when kern.ipc.maxsockbuf is lower.
+    for (int option : {SO_RCVBUF, SO_SNDBUF})
+    {
+        for (int size = 4 << 20; size >= 256 << 10; size /= 2)
+        {
+            if (::setsockopt(fd, SOL_SOCKET, option, &size, sizeof(size)) == 0)
+            {
+                break;
+            }
+        }
+    }
     if (auto error = set_mtu(impl->name, config.mtu))
     {
         return fail(error);
