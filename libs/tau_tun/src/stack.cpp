@@ -1,4 +1,5 @@
 #include "byte_ring.hpp"
+#include "cubic.hpp"
 #include "reassembly.hpp"
 
 #include <tau/tun/packet.hpp>
@@ -121,7 +122,8 @@ struct connection
     std::optional<std::pair<std::uint32_t, time_point>> rtt_probe;
     unsigned retransmits = 0;
 
-    // Congestion control (NewReno).
+    // Congestion control: slow start and recovery as NewReno; congestion avoidance per tcp_config::congestion.
+    detail::cubic cubic;
     std::uint32_t cwnd = 0;
     std::uint32_t ssthresh = std::numeric_limits<std::uint32_t>::max();
     unsigned dup_acks = 0;
@@ -1299,10 +1301,48 @@ struct stack::implementation
         }
     }
 
+    // A loss was detected: the new ssthresh for `flight` bytes outstanding.
+    std::uint32_t congestion_event(connection& c, std::uint32_t flight)
+    {
+        if (config.tcp.congestion == congestion_control::cubic)
+        {
+            return c.cubic.on_congestion(c.cwnd, flight, c.smss);
+        }
+        return std::max(flight / 2, 2u * c.smss);
+    }
+
+    // Congestion avoidance and slow start for `acked` new bytes. `flight` was outstanding before this ACK.
+    void grow_window(connection& c, std::uint32_t acked, std::uint32_t flight, time_point now)
+    {
+        // Grow only while cwnd is what limits the sender (RFC 7661, RFC 9438 4.2): not the peer's window, the
+        // send buffer or the application. In slow start a half-used window counts, as on Linux, because the
+        // window doubles every round trip.
+        if (c.cwnd < c.ssthresh)
+        {
+            if (2 * static_cast<std::uint64_t>(flight) >= c.cwnd)
+            {
+                c.cwnd += std::min<std::uint32_t>(acked, c.smss);
+            }
+            return;
+        }
+        if (static_cast<std::uint64_t>(flight) + 2u * c.smss < c.cwnd)
+        {
+            c.cubic.on_idle();
+            return;
+        }
+        if (config.tcp.congestion == congestion_control::cubic)
+        {
+            c.cwnd = c.cubic.on_ack(c.cwnd, acked, c.smss, now, c.have_rtt ? c.srtt : microseconds{0});
+            return;
+        }
+        c.cwnd += std::max<std::uint32_t>(
+            1, static_cast<std::uint32_t>(static_cast<std::uint64_t>(c.smss) * c.smss / c.cwnd));
+    }
+
     void enter_sack_recovery(connection& c)
     {
         const std::uint32_t flight = unsacked_below(c, c.snd_max);
-        c.ssthresh = std::max(flight / 2, 2u * c.smss);
+        c.ssthresh = congestion_event(c, flight);
         c.cwnd = c.ssthresh;
         c.recover = c.snd_max;
         c.high_rxt = c.snd_una;
@@ -1320,6 +1360,7 @@ struct stack::implementation
         }
         const std::uint32_t window = static_cast<std::uint32_t>(seg.window) << c.snd_wscale;
         const std::uint32_t sacked_before = c.sacked_bytes();
+        const std::uint32_t flight_before = c.snd_max - c.snd_una - sacked_before;
         if (c.sack_ok)
         {
             record_sack(c, seg);
@@ -1374,14 +1415,9 @@ struct stack::implementation
                     c.cwnd = c.cwnd > acked ? c.cwnd - acked + c.smss : c.smss;
                 }
             }
-            else if (c.cwnd < c.ssthresh)
-            {
-                c.cwnd += std::min<std::uint32_t>(acked, c.smss);
-            }
             else
             {
-                c.cwnd += std::max<std::uint32_t>(1, static_cast<std::uint32_t>(
-                                                         static_cast<std::uint64_t>(c.smss) * c.smss / c.cwnd));
+                grow_window(c, acked, flight_before, now);
             }
             c.dup_acks = 0;
             c.rto_deadline = c.snd_una == c.snd_max ? std::nullopt : std::optional(now + c.rto);
@@ -1437,7 +1473,7 @@ struct stack::implementation
             else if (c.dup_acks == 3 && !c.in_recovery)
             {
                 // RFC 6582 fast retransmit / fast recovery.
-                c.ssthresh = std::max(c.flight() / 2, 2u * c.smss);
+                c.ssthresh = congestion_event(c, c.flight());
                 c.recover = c.snd_max;
                 c.in_recovery = true;
                 send_from(c, c.snd_una, c.smss, now);
@@ -1893,7 +1929,12 @@ struct stack::implementation
             c.sacked.clear();
         }
         c.high_rxt = c.snd_una;
-        c.ssthresh = std::max(unsacked_below(c, c.snd_max) / 2, 2u * c.smss);
+        if (c.retransmits == 1)
+        {
+            // Only the first timeout of a loss episode is a congestion event; later ones keep ssthresh
+            // (RFC 5681 3.1), which would otherwise be computed from the collapsed window.
+            c.ssthresh = congestion_event(c, unsacked_below(c, c.snd_max));
+        }
         c.cwnd = c.smss;
         c.in_recovery = false;
         c.dup_acks = 0;

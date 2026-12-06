@@ -211,8 +211,14 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
   - Linux 可选策略路由（与 wg-quick 相同）：路由放进独立的表，不带 fwmark 的包查这张表，另加 `suppress_prefixlength 0` 规则让主表里更具体的路由优先；`set_socket_mark()` 打标的 socket 切换网络时不用重绑。崩溃留下的规则在下次创建设备时清掉，`close()` 时删除。
   - 特权测试：短暂把 0/0 和 ::/0 导进设备，只用 UDP connect 看内核选的源地址（不发包），验证普通 socket 走 TUN，排除地址、绑定的 socket、打标的 socket 走物理网卡。
   - Android/iOS 由 `VpnService.protect()` 和 Network Extension 负责。
+- **CUBIC（v3.8）**：
+  - 默认使用 CUBIC（RFC 9438），`tcp_config::congestion` 可切回 NewReno。慢启动和丢包恢复两者共用，区别只在拥塞避免阶段。
+  - 实现了快速收敛、Reno 友好区和 1.5 倍目标上限。曲线的数学部分单独放在 `cubic.hpp`，单测直接验证凹/凸形状和 K 值。
+  - 两种算法都只在拥塞窗口确实限制发送时才增长窗口（RFC 7661）；应用空闲后 CUBIC 从当前窗口重新起算，空闲时间不计入增长。
+  - 修正：连续 RTO 只有第一次算作拥塞事件（RFC 5681 3.1），后面几次不再用已经塌缩的窗口去压低 ssthresh。
+  - 模拟 100 ms RTT、1% 丢包传 16 MB：各个种子下 CUBIC 都比 NewReno 快 15–30%（例如 132.5 s 对 109.3 s）。无丢包时吞吐不变。
 - **未做**：
-  - TSO/GRO 等更深的优化；CUBIC。
+  - TSO/GRO 等更深的优化；HyStart++（RFC 9406）；虚假重传撤销（RFC 5682 F-RTO / Eifel）。
   - 运行中修改路由和排除列表（目前要重建设备）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。

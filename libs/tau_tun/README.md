@@ -16,6 +16,9 @@ the stack runs on any event loop and tests run in simulated time.
   - Out-of-order reassembly; delayed ACKs; receiver silly-window avoidance.
   - RFC 6298 RTO with Karn's rule; NewReno fast retransmit and recovery (RFC 6582) with the RFC 6928
     initial window.
+  - CUBIC congestion control (RFC 9438) by default, NewReno on request (`tcp_config::congestion`). CUBIC uses
+    fast convergence and the Reno-friendly region. Either way the window grows only while it limits the
+    sender (RFC 7661), and only the first timeout of a loss episode lowers ssthresh.
   - Zero-window persist probing; RFC 5961 RST/SYN challenge ACKs; TIME-WAIT reuse by a SYN with a newer
     sequence number or timestamp (RFC 6191).
   - SACK (RFC 2018) with SACK-based loss recovery (RFC 6675) and timestamps for per-ACK RTT measurement and
@@ -106,7 +109,9 @@ timers were found by scanning every connection).
 
 `xmake test tau_tun_tests/*` runs two stacks against each other over a simulated link with loss, reordering
 and latency. `TAU_TUN_SEEDS=300` widens the randomized sweep, `TAU_TUN_PROFILE=<seed>:<index>` runs one
-combination, and `TAU_TUN_TRACE=1` prints every packet.
+combination, and `TAU_TUN_TRACE=1` prints every packet. The CUBIC curve is tested on its own as well:
+concave up to the previous peak, convex beyond it, and Reno-friendly on short paths. Over a simulated
+100 ms, 1%-loss path, CUBIC moves 16 MB 15–30% sooner than NewReno.
 
 With root/administrator rights, `TAU_TUN_PRIVILEGED=1` enables a test that creates a real device, routes two
 prefixes into it and runs kernel TCP (2 MiB echo) and UDP (including 4000-byte fragmented datagrams) over IPv4

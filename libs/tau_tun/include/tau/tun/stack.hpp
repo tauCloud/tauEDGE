@@ -44,6 +44,17 @@ enum class close_reason
     unreachable, ///< The handshake was answered with an ICMP destination-unreachable or time-exceeded error.
 };
 
+/// How a TCP sender grows and cuts its congestion window.
+enum class congestion_control
+{
+    /// RFC 9438, the default on Linux, Windows and macOS. Its growth depends on time rather than on RTT, so
+    /// long, fast paths refill their window faster than with Reno, and it cuts the window less on a loss
+    /// (to 0.7 times rather than half).
+    cubic,
+    /// RFC 5681 and RFC 6582: one segment per RTT; a loss halves the window.
+    new_reno,
+};
+
 struct tcp_config
 {
     std::uint32_t receive_buffer = 256 * 1024; ///< Bytes; also bounds the advertised window.
@@ -66,6 +77,10 @@ struct tcp_config
     bool sack = true;
     /// Timestamps (RFC 7323) for per-ACK RTT measurement.
     bool timestamps = true;
+    /// Slow start and loss recovery are the same for both algorithms; they differ in congestion avoidance.
+    /// Either way the window grows only while it limits the sender (RFC 7661), so an idle or
+    /// application-limited connection does not build up a window it never tested.
+    congestion_control congestion = congestion_control::cubic;
     /// Complete handshakes without waiting for tcp_accept(); tcp_incoming is still reported.
     bool auto_accept = false;
     /// Keepalive: after this long without hearing from the peer, probe it every `keepalive_interval` and reset
