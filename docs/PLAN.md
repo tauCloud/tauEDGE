@@ -217,9 +217,24 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
   - 两种算法都只在拥塞窗口确实限制发送时才增长窗口（RFC 7661）；应用空闲后 CUBIC 从当前窗口重新起算，空闲时间不计入增长。
   - 修正：连续 RTO 只有第一次算作拥塞事件（RFC 5681 3.1），后面几次不再用已经塌缩的窗口去压低 ssthresh。
   - 模拟 100 ms RTT、1% 丢包传 16 MB：各个种子下 CUBIC 都比 NewReno 快 15–30%（例如 132.5 s 对 109.3 s）。无丢包时吞吐不变。
+- **补齐 §6 的其余部分（v3.9）**：
+  - 拥塞控制：
+    - HyStart++（RFC 9406）：初始慢启动中，一轮的最小 RTT 一上升就转入保守慢启动。模拟 80 Mbit/s、40 ms、队列一个 BDP 的瓶颈，慢启动阶段的队列丢包从 757 降到 440。按轮比较最小 RTT，窗口翻倍时仍会晚一轮，所以是减少溢出，不是消除。
+    - 虚假重传撤销：重传数据的 ACK 回显的是原始段的时间戳时，恢复拥塞前的 cwnd、ssthresh 和 CUBIC 状态（Eifel，RFC 3522/4015）。虚假超时也不再回退重发。
+  - UDP 会话表：
+    - 每个设备侧端点一个会话（RFC 4787 端点无关映射），空闲 2 分钟超时（DNS 10 秒），超过上限时淘汰最久不活动的会话，都通过 `udp_closed` 事件报告。
+    - `udp_send` 带时间参数，用于保活和按会话过滤（全锥、地址受限、端口受限）。
+  - ICMP 不可达：`icmp_unreachable()`；`tcp_reject(id, reason)` 用 ICMP 代替 RST，设备上的 `connect()` 得到的是 ENETUNREACH/EHOSTUNREACH，而不是“被拒绝”。
+  - `flow_shard()`：每个线程一个栈时决定包交给哪个栈。TCP 按端点，UDP/ICMP/分片按地址对，ICMP 差错按其引用的流。设备极少会把 TCP 分片，这种分片按地址对分发，可能落到另一个栈。
+  - 设备层：
+    - `set_routes()` 运行中修改路由和排除列表，先加后删。Linux 按地址族增删策略规则，macOS 同步更新 scoped 默认路由。
+    - `write_batch()` 批量写。
+    - Linux offload（默认开启）：`IFF_VNET_HDR` + `TUNSETOFFLOAD`。内核交来的最大 64 KB 的 TSO 包由 `read()` 拆成 MTU 大小的段；`write_batch()` 把同一连接的连续段合并成 GSO 包写入。拆分与合并是平台无关的纯包处理，在所有平台单测。
+  - Fuzz：libFuzzer 目标（ASan/UBSan）覆盖解析器、`flow_shard`、GSO 拆分和跨输入保持状态的协议栈，其中一种模式先修好校验和，以便深入 TCP 状态机。CI 每次推送跑两分钟；单测里另有一组确定性的变异测试。本地跑过约 9000 万个输入，未发现崩溃。
 - **未做**：
-  - TSO/GRO 等更深的优化；HyStart++（RFC 9406）；虚假重传撤销（RFC 5682 F-RTO / Eifel）。
-  - 运行中修改路由和排除列表（目前要重建设备）。
+  - packetdrill 风格的脚本化 TCP 测试（目前用手工构造段的测试代替）；与 sing-box gVisor/system 栈的吞吐对比。
+  - UDP 的 GSO/GRO（USO）。
+  - FreeBSD（M9）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。

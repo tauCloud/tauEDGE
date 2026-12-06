@@ -19,6 +19,10 @@ the stack runs on any event loop and tests run in simulated time.
   - CUBIC congestion control (RFC 9438) by default, NewReno on request (`tcp_config::congestion`). CUBIC uses
     fast convergence and the Reno-friendly region. Either way the window grows only while it limits the
     sender (RFC 7661), and only the first timeout of a loss episode lowers ssthresh.
+  - HyStart++ (RFC 9406, `tcp_config::hystart`) leaves the initial slow start when the RTT starts to rise.
+  - Spurious recoveries are undone: when the ACK for retransmitted data echoes the original's timestamp, the
+    window, ssthresh and CUBIC state from before the loss come back (Eifel, RFC 3522 / RFC 4015;
+    `tcp_spurious_recoveries`).
   - Zero-window persist probing; RFC 5961 RST/SYN challenge ACKs; TIME-WAIT reuse by a SYN with a newer
     sequence number or timestamp (RFC 6191).
   - SACK (RFC 2018) with SACK-based loss recovery (RFC 6675) and timestamps for per-ACK RTT measurement and
@@ -27,10 +31,17 @@ the stack runs on any event loop and tests run in simulated time.
   - ICMP errors about segments in flight (validated against the sequence space, RFC 5927): packet-too-big
     shrinks the segment size and resends at once (RFC 1191 / 8201); unreachable or time exceeded ends a
     handshake (`close_reason::unreachable`) and is otherwise left to the retransmission timer.
+  - `tcp_reject(id, reason)` can answer a SYN with an ICMP unreachable error instead of RST, so the device's
+    `connect()` fails with `ENETUNREACH`/`EHOSTUNREACH` rather than "refused".
 - **Timers** live in a heap with lazy cancellation, so `advance()` and `next_deadline()` cost O(log n) per
   expired timer rather than O(connections).
-- **UDP** datagrams become `udp_datagram` events; `udp_send()` writes replies and fragments them when they
-  exceed the MTU.
+- **UDP** datagrams become `udp_datagram` events naming a session: one per device-side endpoint
+  (endpoint-independent mapping, RFC 4787), closed after an idle timeout (2 minutes; 10 s for DNS) or by the
+  session limit, both reported as `udp_closed`. `udp_send()` writes replies, keeps the session alive, applies
+  its filtering (`udp_filtering`: full cone, address or port restricted) and fragments datagrams larger than
+  the MTU. `icmp_unreachable()` reports an unreachable destination to the device's socket.
+- **Sharding**: `flow_shard()` picks one of several stacks (one per thread) so every packet of a flow meets in
+  one: TCP by endpoints; UDP, ICMP and fragments by address pair; ICMP errors by the flow they quote.
 - **Fragments** (IPv4 and IPv6) are reassembled with bounded memory and a timeout; overlapping fragments
   discard the datagram (RFC 5722).
 - **ICMP/ICMPv6** echo requests are answered for any destination.
@@ -56,6 +67,12 @@ checksum helpers.
 | iOS | `adopt(find_utun_descriptor())` in a packet tunnel provider | `NEPacketTunnelNetworkSettings` | 4-byte AF |
 
 Creating devices needs root/administrator (Linux: `CAP_NET_ADMIN`).
+
+`set_routes()` changes the routes and exclusions of a live device: new routes go in before old ones come out.
+`write_batch()` writes several packets at once. On Linux, `device_config::offload` (on by default) opens the
+device with `IFF_VNET_HDR` and enables TSO: the kernel hands over TCP data in pieces of up to 64 KB, which
+`read()` splits into MTU-sized segments, and `write_batch()` merges runs of segments of one connection into
+single GSO writes the kernel splits again. `statistics()` says whether offload is in use.
 
 ### DNS
 
@@ -121,3 +138,24 @@ without sending anything, which source address the kernel picks: the tunnel's fo
 interface's for excluded addresses, bound sockets and (Linux policy routing) marked sockets. CI runs it on
 Linux, macOS and Windows (with Wintun); FreeBSD comes later. The library also builds on its own:
 `xmake f -P libs/tau_tun -y && xmake build -P libs/tau_tun tau_tun_tests`.
+
+The privileged tests also change routes on a live device (on Linux in both routing modes) and, on Linux, run
+the kernel TCP echo with and without offload, checking that TSO reads and merged writes happened.
+
+HyStart++ is measured over a simulated bottleneck with a one-BDP queue (757 queue drops without it, 440 with
+it); a link that freezes and then delivers what it held shows a spurious timeout being undone.
+
+### Fuzzing
+
+`fuzz/packet_fuzzer.cpp` is a libFuzzer target (ASan and UBSan) for everything that reads device input: the
+parsers, `flow_shard()`, the GSO splitter and a stack that keeps state across inputs. One mode repairs the
+checksums first so random contents reach the TCP state machine. `fuzz/corpus` holds seeds.
+
+```
+xmake f -P libs/tau_tun -o build-fuzz --toolchain=clang --fuzz=y --tests=n -y
+xmake build -P libs/tau_tun tau_tun_fuzz
+build-fuzz/<plat>/<arch>/debug/tau_tun_fuzz -max_total_time=60 corpus libs/tau_tun/fuzz/corpus
+```
+
+CI fuzzes for two minutes on every push. A deterministic mutation sweep of the same code runs with the unit
+tests (`TAU_TUN_FUZZ_ITERATIONS` raises it from 30,000).
