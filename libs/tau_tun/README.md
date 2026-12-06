@@ -70,9 +70,10 @@ Creating devices needs root/administrator (Linux: `CAP_NET_ADMIN`).
 
 `set_routes()` changes the routes and exclusions of a live device: new routes go in before old ones come out.
 `write_batch()` writes several packets at once. On Linux, `device_config::offload` (on by default) opens the
-device with `IFF_VNET_HDR` and enables TSO: the kernel hands over TCP data in pieces of up to 64 KB, which
-`read()` splits into MTU-sized segments, and `write_batch()` merges runs of segments of one connection into
-single GSO writes the kernel splits again. `statistics()` says whether offload is in use.
+device with `IFF_VNET_HDR` and enables TSO and (Linux 6.2+) USO: the kernel hands over TCP data, and UDP sent
+with `UDP_SEGMENT`, in pieces of up to 64 KB, which `read()` splits into MTU-sized packets, and `write_batch()`
+merges runs of TCP segments of one connection, or of equal-sized datagrams of one UDP flow, into single GSO
+writes the kernel splits again. `statistics()` says whether offload is in use.
 
 ### DNS
 
@@ -116,6 +117,17 @@ Routes into the device disappear with the interface on every platform. A crash l
 
 ## Performance
 
+`tau_tun_device_bench [MiB] [offload]` (root/administrator) runs kernel TCP through a real device into the stack
+and back. CI runners, 1 GiB each way at MTU 1500:
+
+| Runner | Upload (kernel → stack) | Download (stack → kernel) |
+|---|---|---|
+| Linux, offload on | 4.1 Gbit/s | 11.6 Gbit/s |
+| Linux, offload off | 3.1 Gbit/s | 3.0 Gbit/s |
+| Windows (Wintun) | 8.5 Gbit/s | 3.5 Gbit/s |
+| macOS (utun) | 0.7 Gbit/s | 8.6 Gbit/s |
+
+
 `xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu] [idle connections]` pushes a bulk transfer
 between two stacks in one thread (both ends' CPU cost). On an Apple M-series machine: about 32–35 Gbit/s at
 MTU 1500 and 60 Gbit/s at MTU 9000. Checksums sum 32-bit words; TCP buffers are memcpy ring buffers. With
@@ -125,7 +137,10 @@ timers were found by scanning every connection).
 ## Tests
 
 `xmake test tau_tun_tests/*` runs two stacks against each other over a simulated link with loss, reordering
-and latency. `TAU_TUN_SEEDS=300` widens the randomized sweep, `TAU_TUN_PROFILE=<seed>:<index>` runs one
+and latency. `tests/script_tests.cpp` adds packetdrill-style scripts: the device-side peer segment by segment,
+every segment the stack sends checked at the time it sends it (handshake options, delayed and immediate ACKs,
+retransmission backoff and give-up, fast retransmit, SACK recovery, zero-window probes, RFC 5961 challenge
+ACKs, out-of-order SACKs, TIME-WAIT, keepalive, PAWS). `TAU_TUN_SEEDS=300` widens the randomized sweep, `TAU_TUN_PROFILE=<seed>:<index>` runs one
 combination, and `TAU_TUN_TRACE=1` prints every packet. The CUBIC curve is tested on its own as well:
 concave up to the previous peak, convex beyond it, and Reno-friendly on short paths. Over a simulated
 100 ms, 1%-loss path, CUBIC moves 16 MB 15–30% sooner than NewReno.
@@ -142,7 +157,7 @@ Linux, macOS and Windows (with Wintun); FreeBSD comes later. The library also bu
 The privileged tests also change routes on a live device (on Linux in both routing modes) and, on Linux, run
 the kernel TCP echo with and without offload, checking that TSO reads and merged writes happened.
 
-HyStart++ is measured over a simulated bottleneck with a one-BDP queue (757 queue drops without it, 440 with
+HyStart++ is measured over a simulated bottleneck with a one-BDP queue (764 queue drops without it, 440 with
 it); a link that freezes and then delivers what it held shows a spurious timeout being undone.
 
 ### Fuzzing

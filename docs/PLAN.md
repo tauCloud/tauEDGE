@@ -231,10 +231,25 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     - `write_batch()` 批量写。
     - Linux offload（默认开启）：`IFF_VNET_HDR` + `TUNSETOFFLOAD`。内核交来的最大 64 KB 的 TSO 包由 `read()` 拆成 MTU 大小的段；`write_batch()` 把同一连接的连续段合并成 GSO 包写入。拆分与合并是平台无关的纯包处理，在所有平台单测。
   - Fuzz：libFuzzer 目标（ASan/UBSan）覆盖解析器、`flow_shard`、GSO 拆分和跨输入保持状态的协议栈，其中一种模式先修好校验和，以便深入 TCP 状态机。CI 每次推送跑两分钟；单测里另有一组确定性的变异测试。本地跑过约 9000 万个输入，未发现崩溃。
+- **测试与性能（v3.10）**：
+  - packetdrill 风格的脚本化测试（`tests/script_tests.cpp`）：脚本扮演设备侧对端，逐段核对协议栈发出的每个段及其时间。13 个脚本覆盖握手选项、延迟与立即 ACK、SYN/数据重传退避与放弃、NewReno 快速重传、SACK 恢复、零窗口探测、RFC 5961 挑战 ACK、乱序 SACK、TIME-WAIT、keepalive、PAWS。
+  - 脚本查出并修复了三个问题：
+    - 进入 SACK 恢复时第一个丢失段会被 pipe 卡住、等到 RTO 才重传（RFC 6675 第 4.3 步要求立即重传）。
+    - IsLost 的阈值用错（应为超过 (DupThresh−1)×SMSS）。
+    - 填补空洞的段没有立即 ACK（RFC 5681 4.2）。
+  - Linux USO（6.2+）：UDP 的 GSO 包拆分，同一流等长数据报合并写入；旧内核自动只开 TCP offload。
+  - 修复：拆分 TSO/USO 包时最后一段在拷出前就被释放（use-after-free）。TCP 靠重传掩盖了这个问题，UDP 每 20 个丢 1 个。
+  - 真实设备吞吐基准（`tau_tun_device_bench`，CI 每次跑），1 GiB、MTU 1500：
+
+    | 平台 | 上传（内核→栈） | 下载（栈→内核） |
+    |---|---|---|
+    | Linux，offload 开 | 4.1 Gbit/s | 11.6 Gbit/s |
+    | Linux，offload 关 | 3.1 Gbit/s | 3.0 Gbit/s |
+    | Windows（Wintun） | 8.5 Gbit/s | 3.5 Gbit/s |
+    | macOS（utun） | 0.7 Gbit/s | 8.6 Gbit/s |
 - **未做**：
-  - packetdrill 风格的脚本化 TCP 测试（目前用手工构造段的测试代替）；与 sing-box gVisor/system 栈的吞吐对比。
-  - UDP 的 GSO/GRO（USO）。
-  - FreeBSD（M9）。
+  - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
+  - macOS utun 上传偏慢，原因待查。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。
