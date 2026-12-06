@@ -166,7 +166,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 |---|---|---|
 | Linux | `/dev/net/tun`，`TUNSETIFF`，`IFF_MULTI_QUEUE`；之后可加 `IFF_VNET_HDR` 做 TSO/GRO | 自写 rtnetlink（地址、路由、策略路由、fwmark）；DNS 走 systemd-resolved 或 resolv.conf |
 | macOS | `PF_SYSTEM` 控制 socket 打开 `utun` | `PF_ROUTE` 路由 socket；DNS 走 SystemConfiguration |
-| FreeBSD（M9） | `/dev/tun*`，`TUNSIFHEAD` | `PF_ROUTE` 路由 socket；用 `ioctl` 设置地址。代码已写好，但没编译、没测试过，放到最后再验证 |
+| FreeBSD | `/dev/tun*`，`TUNSIFHEAD` | `PF_ROUTE` 路由 socket；用 `ioctl` 设置地址；DNS 用 resolvconf（只支持全隧道）。CI 在 FreeBSD 14.3 虚拟机里编译并跑特权测试（v3.10） |
 | Windows | 运行时加载 `wintun.dll`（单独分发），读事件用 `wait_handle` 等待 | IP Helper API；DNS 用接口设置或 NRPT |
 | Android | Java 层 `VpnService.Builder` 建好设备，把 fd 交给 native | Java 侧配置；出站 socket 通过 PACE 的 connect 前钩子调用 `protect` |
 | iOS | `NEPacketTunnelProvider` 配好网络后，取得 utun fd | `NEPacketTunnelNetworkSettings` |
@@ -246,10 +246,17 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     | Linux，offload 开 | 4.1 Gbit/s | 11.6 Gbit/s |
     | Linux，offload 关 | 3.1 Gbit/s | 3.0 Gbit/s |
     | Windows（Wintun） | 8.5 Gbit/s | 3.5 Gbit/s |
-    | macOS（utun） | 0.7 Gbit/s | 8.6 Gbit/s |
+    | macOS（utun） | 0.6–0.8 Gbit/s | 5–8.6 Gbit/s |
+    | FreeBSD 14.3 虚拟机（512 MiB） | 5.7 Gbit/s | 4.1 Gbit/s |
+  - FreeBSD（tau_tun 部分，提前于 M9 完成）：
+    - CI 在 FreeBSD 14.3 虚拟机里用系统自带 clang 编译，单测、真实设备特权测试、`set_routes`、全隧道路由和吞吐基准全部通过。
+    - 修复：关闭时先关描述符再销毁接口。tun 接口在被打开期间，销毁调用会一直阻塞，原来的顺序会死锁。
+    - DNS：用 resolvconf 的独占模式做全隧道；分流 DNS 不支持。
+    - 不支持按 socket 绑定网卡，隧道自身的流量靠 `excluded_routes` 排除。
+    - M9 剩下的是 FreeBSD 上的 PACE 包和 edge 整体。
 - **未做**：
   - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
-  - macOS utun 上传偏慢，原因待查。
+  - macOS utun 上传偏慢（0.6–0.8 Gbit/s，下载可达 5–8.6 Gbit/s）。调大 utun socket 缓冲区后没有变化，原因待查。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。

@@ -61,7 +61,7 @@ checksum helpers.
 |---|---|---|---|
 | Linux | `/dev/net/tun`, `IFF_TUN | IFF_NO_PI | IFF_MULTI_QUEUE`; `open_queue()` adds queues | rtnetlink | none |
 | macOS | `utun` kernel control socket | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
-| FreeBSD (unverified, later) | cloned `/dev/tun`, `TUNSIFHEAD`; destroyed on close | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
+| FreeBSD | cloned `/dev/tun`, `TUNSIFHEAD`; descriptor closed, then the interface destroyed | `SIOCSIFMTU`, `SIOCAIFADDR(_IN6)`, `PF_ROUTE` | 4-byte AF |
 | Windows | Wintun (`wintun.dll` loaded at run time, shipped separately) | IP Helper API | none |
 | Android | `adopt()` the `VpnService` descriptor | `VpnService.Builder` | none |
 | iOS | `adopt(find_utun_descriptor())` in a packet tunnel provider | `NEPacketTunnelNetworkSettings` | 4-byte AF |
@@ -85,7 +85,8 @@ either for every name (full tunnel) or only for match domains (split DNS); `clea
 | Linux | systemd-resolved link DNS and routing domains (`~.` for a full tunnel) via `resolvectl`; without it, a full tunnel replaces `/etc/resolv.conf` (split DNS unsupported) | resolved forgets the link with the interface; a saved resolv.conf is restored on the next `set_dns` |
 | macOS | SystemConfiguration supplemental resolver, split DNS only; for a full tunnel route the resolvers into the device and answer port 53 in the stack | supplemental keys vanish with the process |
 | Windows | `SetInterfaceDnsSettings` plus volatile NRPT rules (`.domain`, or `.` for a full tunnel) | stale rules for the device name are removed on the next `set_dns`; volatile keys vanish at reboot |
-| Android / iOS / FreeBSD | not handled here (VpnService / NEPacketTunnelNetworkSettings; FreeBSD later) | |
+| FreeBSD | full tunnel only: `resolvconf -x` (exclusive), removed on close | split DNS: `operation_not_supported` |
+| Android / iOS | not handled here (VpnService / NEPacketTunnelNetworkSettings) | |
 
 
 ### Full tunnel
@@ -125,7 +126,10 @@ and back. CI runners, 1 GiB each way at MTU 1500:
 | Linux, offload on | 4.1 Gbit/s | 11.6 Gbit/s |
 | Linux, offload off | 3.1 Gbit/s | 3.0 Gbit/s |
 | Windows (Wintun) | 8.5 Gbit/s | 3.5 Gbit/s |
-| macOS (utun) | 0.7 Gbit/s | 8.6 Gbit/s |
+| macOS (utun) | 0.6–0.8 Gbit/s | 5–8.6 Gbit/s |
+| FreeBSD 14.3 VM (tun, 512 MiB) | 5.7 Gbit/s | 4.1 Gbit/s |
+
+The macOS upload is the outlier and not yet explained: larger utun socket buffers did not change it.
 
 
 `xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu] [idle connections]` pushes a bulk transfer
@@ -151,7 +155,9 @@ and IPv6 through the stack, then checks that the system resolver sends split-DNS
 responder running on the stack. A second test routes 0.0.0.0/0 and ::/0 into a device for a moment and checks,
 without sending anything, which source address the kernel picks: the tunnel's for ordinary sockets, the physical
 interface's for excluded addresses, bound sockets and (Linux policy routing) marked sockets. CI runs it on
-Linux, macOS and Windows (with Wintun); FreeBSD comes later. The library also builds on its own:
+Linux, macOS, Windows (with Wintun) and FreeBSD (a 14.3 VM, built with the base clang). FreeBSD has no
+per-socket interface binding (`bind_to_interface()` reports `operation_not_supported`): there the tunnel's own
+traffic relies on `excluded_routes`. The library also builds on its own:
 `xmake f -P libs/tau_tun -y && xmake build -P libs/tau_tun tau_tun_tests`.
 
 The privileged tests also change routes on a live device (on Linux in both routing modes) and, on Linux, run
