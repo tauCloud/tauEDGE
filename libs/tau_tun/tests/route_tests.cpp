@@ -323,7 +323,9 @@ void check_full_tunnel(const device_config& config, const egress_interface& phys
 #if defined(__APPLE__)
     if (!routed(v4_bound))
     {
-        std::system("netstat -rn -f inet | head -40"); // what the scoped lookup saw
+        // What the scoped lookup saw.
+        const auto command = "route -n get -ifscope " + physical.name + " 1.1.1.1; netstat -rn -f inet | grep -v utun";
+        std::system(command.c_str());
     }
 #endif
     dev->close();
@@ -331,14 +333,14 @@ void check_full_tunnel(const device_config& config, const egress_interface& phys
     CHECK(v4_inside == "10.79.0.1");
     CHECK(v6_inside == "fd79::1");
     CHECK(v4_excluded != "10.79.0.1");
-    CHECK(routed(v4_excluded));
+    CHECK_MESSAGE(routed(v4_excluded), v4_excluded);
     CHECK(v4_bound != "10.79.0.1");
-    CHECK(routed(v4_bound));
+    CHECK_MESSAGE(routed(v4_bound), v4_bound);
 #if defined(__linux__)
     if (config.policy_routing)
     {
         CHECK(v4_marked != "10.79.0.1");
-        CHECK(routed(v4_marked));
+        CHECK_MESSAGE(routed(v4_marked), v4_marked);
     }
 #endif
     // The tunnel's routes do not hide the system's default route.
