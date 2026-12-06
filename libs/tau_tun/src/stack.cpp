@@ -706,13 +706,15 @@ struct stack::implementation
 
     // RFC 6675: everything unSACKed below the point where at least three segments' worth of data above it was
     // SACKed is considered lost.
+    // RFC 6675 IsLost(): a byte is deemed lost once more than (DupThresh - 1) * SMSS bytes above it are SACKed.
+    // Returns the end of the region deemed lost: every unSACKed byte below it.
     std::uint32_t lost_boundary(const connection& c) const
     {
         std::uint32_t above = 0;
         for (auto it = c.sacked.rbegin(); it != c.sacked.rend(); ++it)
         {
             above += it->second - it->first;
-            if (above >= 3u * c.smss)
+            if (above > 2u * c.smss)
             {
                 return it->first;
             }
@@ -1521,11 +1523,24 @@ struct stack::implementation
             ++c.dup_acks;
             if (c.sack_ok)
             {
-                // RFC 6675: three duplicate ACKs, or three segments' worth SACKed above the first hole.
-                const bool lost = c.dup_acks >= 3 || c.sacked_bytes() >= 3u * c.smss;
+                // RFC 6675 5: three duplicate ACKs, or IsLost(HighACK + 1).
+                const bool lost = c.dup_acks >= 3 || c.sacked_bytes() > 2u * c.smss;
                 if (lost && !c.in_recovery)
                 {
                     enter_sack_recovery(c);
+                    // RFC 6675 5 (4.3): the first segment presumed lost goes out at once, whatever the pipe.
+                    std::uint32_t hole = c.snd_una;
+                    for (const auto& [left, right] : c.sacked)
+                    {
+                        if (seq_le(left, hole) && seq_lt(hole, right))
+                        {
+                            hole = right;
+                        }
+                    }
+                    if (const std::uint32_t used = send_from(c, hole, c.smss, now))
+                    {
+                        c.high_rxt = hole + used;
+                    }
                 }
                 (void)sacked_before;
             }
@@ -1615,11 +1630,14 @@ struct stack::implementation
         {
             if (seq == c.rcv_nxt)
             {
+                // A segment that fills all or part of a hole is acknowledged at once (RFC 5681 4.2), so the
+                // sender learns of the repair without waiting for the delayed-ACK timer.
+                const bool hole = !c.out_of_order.empty();
                 c.receive_buffer.append(payload);
                 c.rcv_nxt += static_cast<std::uint32_t>(payload.size());
                 merge_out_of_order(c);
                 ++c.unacked_segments;
-                if (c.unacked_segments >= 2 || !c.out_of_order.empty())
+                if (c.unacked_segments >= 2 || hole)
                 {
                     c.ack_now = true;
                 }
