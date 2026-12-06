@@ -6,11 +6,15 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string_view>
 
 namespace tau::tun
 {
+/// Linux offload buffers (device_linux.cpp).
+struct offload_state;
+
 struct device::implementation
 {
 #ifdef _WIN32
@@ -31,8 +35,21 @@ struct device::implementation
     std::function<void()> dns_revert;
     /// Re-pins the egress interface (macOS scoped default routes); see device::update_egress().
     std::function<std::error_code()> egress_update;
+    /// Adds `add`, then removes `remove`; `all` is the complete set afterwards (device::set_routes()). Unset
+    /// for adopted descriptors.
+    std::function<std::error_code(const std::vector<ip_prefix>& add, const std::vector<ip_prefix>& remove,
+                                  const std::vector<ip_prefix>& all)>
+        route_change;
+    /// The installed routes, after exclusions and /0 splitting.
+    std::vector<ip_prefix> routes;
+    bool policy_routing = false;
+    device_statistics statistics;
 #ifdef _WIN32
     std::uint64_t luid = 0;
+#endif
+#if defined(__linux__) && !defined(__ANDROID__)
+    /// Set when the descriptor was opened with IFF_VNET_HDR (device_config::offload).
+    std::shared_ptr<offload_state> offload;
 #endif
 };
 
@@ -44,7 +61,17 @@ using implementation_ptr = std::unique_ptr<device::implementation>;
 std::expected<implementation_ptr, std::error_code> create_device(const device_config& config);
 std::expected<std::size_t, std::error_code> read_packet(device::implementation& impl, std::span<std::byte> buffer);
 std::expected<void, std::error_code> write_packet(device::implementation& impl, std::span<const std::byte> packet);
+/// device::write_batch(): POSIX in device_posix.cpp, Windows in device_windows.cpp.
+std::expected<std::size_t, std::error_code> write_packets(device::implementation& impl,
+                                                          std::span<const std::span<const std::byte>> packets);
 void close_device(device::implementation& impl) noexcept;
+#if defined(__linux__) && !defined(__ANDROID__)
+/// I/O with a virtio_net_hdr on every packet (device_linux.cpp).
+std::expected<std::size_t, std::error_code> offload_read(device::implementation& impl, std::span<std::byte> buffer);
+std::expected<void, std::error_code> offload_write(device::implementation& impl, std::span<const std::byte> packet);
+std::expected<std::size_t, std::error_code> offload_write_batch(device::implementation& impl,
+                                                                std::span<const std::span<const std::byte>> packets);
+#endif
 
 /// Per platform (dns_linux.cpp, dns_apple.cpp, dns_windows.cpp, dns_unsupported.cpp). On success it sets
 /// impl.dns_revert; the caller has already reverted earlier settings.

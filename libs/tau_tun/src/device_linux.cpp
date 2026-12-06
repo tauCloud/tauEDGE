@@ -3,6 +3,7 @@
 #if defined(__linux__)
 
 #include "device_impl.hpp"
+#include "gso.hpp"
 #include "netlink_linux.hpp"
 
 // <net/if.h> before the kernel headers so glibc's libc-compat suppresses duplicate definitions.
@@ -18,6 +19,7 @@
 #include <linux/rtnetlink.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 namespace tau::tun
@@ -29,7 +31,7 @@ std::error_code os_error(int value = errno) noexcept
     return {value, std::generic_category()};
 }
 
-std::expected<int, std::error_code> open_tun_queue(std::string& name, bool multi_queue)
+std::expected<int, std::error_code> open_tun_queue(std::string& name, bool multi_queue, bool vnet_header = false)
 {
     const int fd = ::open("/dev/net/tun", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     if (fd < 0)
@@ -37,7 +39,8 @@ std::expected<int, std::error_code> open_tun_queue(std::string& name, bool multi
         return std::unexpected(os_error());
     }
     ifreq request{};
-    request.ifr_flags = static_cast<short>(IFF_TUN | IFF_NO_PI | (multi_queue ? IFF_MULTI_QUEUE : 0));
+    request.ifr_flags = static_cast<short>(IFF_TUN | IFF_NO_PI | (multi_queue ? IFF_MULTI_QUEUE : 0) |
+                                           (vnet_header ? IFF_VNET_HDR : 0));
     std::strncpy(request.ifr_name, name.empty() ? "tau%d" : name.c_str(), IFNAMSIZ - 1);
     if (::ioctl(fd, TUNSETIFF, &request) < 0)
     {
@@ -51,6 +54,30 @@ std::expected<int, std::error_code> open_tun_queue(std::string& name, bool multi
 
 #ifndef __ANDROID__
 using detail::netlink;
+
+// Whether this kernel's TUN driver takes IFF_VNET_HDR (Linux 2.6.27+, but containers may filter ioctls).
+bool vnet_header_supported()
+{
+    const int fd = ::open("/dev/net/tun", O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return false;
+    }
+    unsigned int features = 0;
+    const bool ok = ::ioctl(fd, TUNGETFEATURES, &features) == 0 && (features & IFF_VNET_HDR);
+    ::close(fd);
+    return ok;
+}
+
+std::error_code errno_code(int value = errno) noexcept
+{
+    if (value == EAGAIN || value == EWOULDBLOCK || value == ENOBUFS)
+    {
+        return std::make_error_code(std::errc::operation_would_block);
+    }
+    return {value, std::generic_category()};
+}
+
 
 int address_family(ip_version version) noexcept
 {
@@ -132,6 +159,26 @@ std::error_code add_policy_rules(const linux_policy_routing& policy, const std::
     return {};
 }
 
+// Add (RTM_NEWROUTE) or delete (RTM_DELROUTE) an on-link route through interface `index` in `table`.
+std::error_code change_route(netlink& nl, std::uint16_t type, const ip_prefix& prefix, std::uint32_t index,
+                             std::uint32_t table)
+{
+    rtmsg route{};
+    route.rtm_family = static_cast<unsigned char>(address_family(prefix.address.version));
+    route.rtm_dst_len = prefix.length;
+    route.rtm_table = static_cast<unsigned char>(table < 256 ? table : RT_TABLE_UNSPEC);
+    route.rtm_protocol = type == RTM_NEWROUTE ? RTPROT_STATIC : RTPROT_UNSPEC;
+    // A delete matches any scope with RT_SCOPE_NOWHERE, as `ip route del` sends.
+    route.rtm_scope = type == RTM_NEWROUTE ? RT_SCOPE_LINK : RT_SCOPE_NOWHERE;
+    route.rtm_type = RTN_UNICAST;
+    netlink::message request(type, type == RTM_NEWROUTE ? NLM_F_CREATE | NLM_F_REPLACE : 0, &route, sizeof(route));
+    const auto network = prefix.network();
+    request.attribute(RTA_DST, network.address.bytes.data(), network.address.size());
+    request.attribute_u32(RTA_OIF, index);
+    request.attribute_u32(RTA_TABLE, table);
+    return nl.request(request);
+}
+
 std::error_code configure(const device_config& config, std::uint32_t index)
 {
     netlink nl;
@@ -172,20 +219,78 @@ std::error_code configure(const device_config& config, std::uint32_t index)
     const std::uint32_t table = config.policy_routing ? config.policy_routing->table : RT_TABLE_MAIN;
     for (const auto& prefix : config.routes) // already normalized by device::create()
     {
-        rtmsg route{};
-        route.rtm_family = static_cast<unsigned char>(address_family(prefix.address.version));
-        route.rtm_dst_len = prefix.length;
-        route.rtm_table = static_cast<unsigned char>(table < 256 ? table : RT_TABLE_UNSPEC);
-        route.rtm_protocol = RTPROT_STATIC;
-        route.rtm_scope = RT_SCOPE_LINK;
-        route.rtm_type = RTN_UNICAST;
-        netlink::message request(RTM_NEWROUTE, NLM_F_CREATE | NLM_F_REPLACE, &route, sizeof(route));
-        request.attribute(RTA_DST, prefix.address.bytes.data(), prefix.address.size());
-        request.attribute_u32(RTA_OIF, index);
-        request.attribute_u32(RTA_TABLE, table);
-        if (auto error = nl.request(request))
+        if (auto error = change_route(nl, RTM_NEWROUTE, prefix, index, table))
         {
             return error;
+        }
+    }
+    return {};
+}
+
+bool uses(const std::vector<ip_prefix>& routes, ip_version version)
+{
+    return std::ranges::any_of(routes, [&](const ip_prefix& p) { return p.address.version == version; });
+}
+
+// device::set_routes(): routes first, then the policy rules of address families that gained or lost routes.
+std::error_code update_routes(std::uint32_t index, const std::optional<linux_policy_routing>& policy,
+                              const std::vector<ip_prefix>& add, const std::vector<ip_prefix>& remove,
+                              const std::vector<ip_prefix>& all)
+{
+    netlink nl;
+    if (!nl.valid())
+    {
+        return os_error();
+    }
+    const std::uint32_t table = policy ? policy->table : RT_TABLE_MAIN;
+    for (const auto& prefix : add)
+    {
+        if (auto error = change_route(nl, RTM_NEWROUTE, prefix, index, table))
+        {
+            return error;
+        }
+    }
+    if (policy)
+    {
+        // Rules for a family that has no rules yet: there were no routes of that family before.
+        std::vector<ip_prefix> before = all;
+        std::erase_if(before, [&](const ip_prefix& p) { return std::ranges::find(add, p) != add.end(); });
+        before.insert(before.end(), remove.begin(), remove.end());
+        for (auto version : {ip_version::v4, ip_version::v6})
+        {
+            if (uses(all, version) && !uses(before, version))
+            {
+                for (bool suppress : {true, false})
+                {
+                    auto message = policy_rule(RTM_NEWRULE, address_family(version), *policy, suppress);
+                    if (auto error = nl.request(message); error && error != std::errc::file_exists)
+                    {
+                        return error;
+                    }
+                }
+            }
+        }
+    }
+    for (const auto& prefix : remove)
+    {
+        auto error = change_route(nl, RTM_DELROUTE, prefix, index, table);
+        if (error && error != std::errc::no_such_process && error != std::errc::no_such_file_or_directory)
+        {
+            return error; // ESRCH/ENOENT: already gone (the interface went down, someone else removed it)
+        }
+    }
+    if (policy)
+    {
+        for (auto version : {ip_version::v4, ip_version::v6})
+        {
+            if (!uses(all, version))
+            {
+                for (bool suppress : {true, false})
+                {
+                    auto message = policy_rule(RTM_DELRULE, address_family(version), *policy, suppress);
+                    (void)nl.request(message); // absent when the family never had routes
+                }
+            }
         }
     }
     return {};
@@ -193,8 +298,140 @@ std::error_code configure(const device_config& config, std::uint32_t index)
 #endif
 } // namespace
 
+#ifndef __ANDROID__
+struct offload_state
+{
+    std::vector<std::byte> buffer = std::vector<std::byte>(detail::vnet_header::size + 65535);
+    std::vector<std::vector<std::byte>> segments; // split from the last TSO read, not yet returned
+    std::size_t next = 0;
+    std::vector<std::byte> merged;
+};
+#endif
+
 namespace detail
 {
+#ifndef __ANDROID__
+std::expected<std::size_t, std::error_code> offload_read(device::implementation& impl, std::span<std::byte> buffer)
+{
+    auto& state = *impl.offload;
+    for (;;)
+    {
+        if (state.next < state.segments.size())
+        {
+            const auto& segment = state.segments[state.next++];
+            if (state.next == state.segments.size())
+            {
+                state.next = 0;
+                state.segments.clear();
+            }
+            if (segment.size() > buffer.size())
+            {
+                return std::unexpected(std::make_error_code(std::errc::message_size));
+            }
+            std::memcpy(buffer.data(), segment.data(), segment.size());
+            return segment.size();
+        }
+        const ssize_t received = ::read(impl.handle, state.buffer.data(), state.buffer.size());
+        if (received < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return std::unexpected(errno_code());
+        }
+        if (received <= static_cast<ssize_t>(vnet_header::size))
+        {
+            continue;
+        }
+        const auto header = vnet_header::decode(state.buffer);
+        const auto packet =
+            std::span(state.buffer).subspan(vnet_header::size, static_cast<std::size_t>(received) - vnet_header::size);
+        if ((header.gso_type & ~vnet_header::gso_ecn) == vnet_header::gso_none)
+        {
+            if (!complete_checksum(header, packet))
+            {
+                continue; // malformed header: drop the packet
+            }
+            if (packet.size() > buffer.size())
+            {
+                return std::unexpected(std::make_error_code(std::errc::message_size));
+            }
+            std::memcpy(buffer.data(), packet.data(), packet.size());
+            return packet.size();
+        }
+        if (!gso_split(header, packet, state.segments))
+        {
+            state.segments.clear();
+            continue; // not TCP over IPv4/IPv6 (we never enable UDP offload): drop
+        }
+        ++impl.statistics.offload_reads;
+    }
+}
+
+std::expected<void, std::error_code> offload_write(device::implementation& impl, std::span<const std::byte> packet)
+{
+    std::array<std::byte, vnet_header::size> header{}; // no offload: the packet is complete
+    iovec parts[2] = {{header.data(), header.size()}, {const_cast<std::byte*>(packet.data()), packet.size()}};
+    for (;;)
+    {
+        if (::writev(impl.handle, parts, 2) >= 0)
+        {
+            return {};
+        }
+        if (errno != EINTR)
+        {
+            return std::unexpected(errno_code());
+        }
+    }
+}
+
+std::expected<std::size_t, std::error_code> offload_write_batch(device::implementation& impl,
+                                                                std::span<const std::span<const std::byte>> packets)
+{
+    auto& state = *impl.offload;
+    std::size_t written = 0;
+    while (written < packets.size())
+    {
+        const std::size_t count = gso_coalesce(packets.subspan(written), state.merged);
+        std::expected<void, std::error_code> result;
+        if (count == 1)
+        {
+            result = offload_write(impl, packets[written]);
+        }
+        else
+        {
+            for (;;)
+            {
+                if (::write(impl.handle, state.merged.data(), state.merged.size()) >= 0)
+                {
+                    break;
+                }
+                if (errno != EINTR)
+                {
+                    result = std::unexpected(errno_code());
+                    break;
+                }
+            }
+        }
+        if (!result)
+        {
+            if (written > 0 && result.error() == std::errc::operation_would_block)
+            {
+                break;
+            }
+            return std::unexpected(result.error());
+        }
+        if (count > 1)
+        {
+            ++impl.statistics.offload_writes;
+        }
+        written += count;
+    }
+    return written;
+}
+#endif
+
 std::expected<implementation_ptr, std::error_code> create_device(const device_config& config)
 {
 #ifdef __ANDROID__
@@ -202,14 +439,23 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     return std::unexpected(std::make_error_code(std::errc::operation_not_supported)); // VpnService owns creation
 #else
     std::string name = config.name;
+    const bool vnet = config.offload && vnet_header_supported();
     // Always multi-queue capable so open_queue() can add readers later.
-    auto fd = open_tun_queue(name, true);
+    auto fd = open_tun_queue(name, true, vnet);
     if (!fd)
     {
         return std::unexpected(fd.error());
     }
     auto impl = std::make_unique<device::implementation>();
     impl->handle = *fd;
+    if (vnet)
+    {
+        impl->offload = std::make_shared<offload_state>();
+        impl->statistics.offload = true;
+        // Ask for TSO segments from the kernel. Without it (an old kernel) reads are plain packets with a zero
+        // header, and writes can still be merged.
+        (void)::ioctl(*fd, TUNSETOFFLOAD, TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6);
+    }
     impl->name = name;
     impl->mtu = config.mtu;
     impl->index = ::if_nametoindex(name.c_str());
@@ -235,6 +481,9 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
         close_device(*impl); // a non-persistent interface disappears with its last queue, routes included
         return std::unexpected(error);
     }
+    impl->route_change = [index = impl->index, policy = config.policy_routing](
+                             const std::vector<ip_prefix>& add, const std::vector<ip_prefix>& remove,
+                             const std::vector<ip_prefix>& all) { return update_routes(index, policy, add, remove, all); };
     return impl;
 #endif
 }
@@ -247,13 +496,25 @@ std::expected<device, std::error_code> device::open_queue() const
         return std::unexpected(std::make_error_code(std::errc::operation_not_supported));
     }
     std::string name = impl_->name;
-    auto fd = open_tun_queue(name, true);
+#ifdef __ANDROID__
+    const bool vnet = false;
+#else
+    const bool vnet = impl_->offload != nullptr; // every queue of a device uses the same framing
+#endif
+    auto fd = open_tun_queue(name, true, vnet);
     if (!fd)
     {
         return std::unexpected(fd.error());
     }
     auto impl = std::make_unique<implementation>();
     impl->handle = *fd;
+#ifndef __ANDROID__
+    if (vnet)
+    {
+        impl->offload = std::make_shared<offload_state>();
+        impl->statistics.offload = true;
+    }
+#endif
     impl->name = name;
     impl->mtu = impl_->mtu;
     impl->index = impl_->index;

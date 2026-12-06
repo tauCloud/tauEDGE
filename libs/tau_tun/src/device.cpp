@@ -1,7 +1,9 @@
 #include "device_impl.hpp"
 #include "route_impl.hpp"
 
+#include <algorithm>
 #include <charconv>
+#include <iterator>
 #include <format>
 
 namespace tau::tun
@@ -156,6 +158,8 @@ std::expected<device, std::error_code> device::create(const device_config& confi
     {
         return std::unexpected(impl.error());
     }
+    (*impl)->routes = effective.routes;
+    (*impl)->policy_routing = config.policy_routing.has_value();
     device result(std::move(*impl));
     if (config.dns)
     {
@@ -269,5 +273,83 @@ void device::close() noexcept
         detail::close_device(*impl_);
         impl_.reset();
     }
+}
+std::expected<std::size_t, std::error_code> device::write_batch(std::span<const std::span<const std::byte>> packets)
+{
+    if (!impl_)
+    {
+        return std::unexpected(std::make_error_code(std::errc::bad_file_descriptor));
+    }
+    if (packets.empty())
+    {
+        return 0;
+    }
+    for (const auto& packet : packets)
+    {
+        if (packet.empty())
+        {
+            return std::unexpected(std::make_error_code(std::errc::invalid_argument));
+        }
+    }
+    return detail::write_packets(*impl_, packets);
+}
+
+std::error_code device::set_routes(const std::vector<ip_prefix>& routes, const std::vector<ip_prefix>& excluded_routes)
+{
+    if (!impl_)
+    {
+        return std::make_error_code(std::errc::bad_file_descriptor);
+    }
+    if (!impl_->route_change)
+    {
+        return std::make_error_code(std::errc::operation_not_supported);
+    }
+    for (const auto* list : {&routes, &excluded_routes})
+    {
+        for (const auto& prefix : *list)
+        {
+            if (prefix.length > (prefix.address.version == ip_version::v4 ? 32 : 128))
+            {
+                return std::make_error_code(std::errc::invalid_argument);
+            }
+        }
+    }
+    device_config wanted_config;
+    wanted_config.routes = routes;
+    wanted_config.excluded_routes = excluded_routes;
+    if (impl_->policy_routing)
+    {
+        wanted_config.policy_routing = linux_policy_routing{};
+    }
+    auto wanted = detail::device_routes(wanted_config);
+    std::ranges::sort(wanted);
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+    auto current = impl_->routes;
+    std::ranges::sort(current);
+    std::vector<ip_prefix> add;
+    std::vector<ip_prefix> remove;
+    std::ranges::set_difference(wanted, current, std::back_inserter(add));
+    std::ranges::set_difference(current, wanted, std::back_inserter(remove));
+    if (add.empty() && remove.empty())
+    {
+        return {};
+    }
+    if (auto error = impl_->route_change(add, remove, wanted))
+    {
+        return error;
+    }
+    impl_->routes = std::move(wanted);
+    return {};
+}
+
+device_statistics device::statistics() const noexcept
+{
+    return impl_ ? impl_->statistics : device_statistics{};
+}
+
+const std::vector<ip_prefix>& device::installed_routes() const noexcept
+{
+    static const std::vector<ip_prefix> none;
+    return impl_ ? impl_->routes : none;
 }
 } // namespace tau::tun

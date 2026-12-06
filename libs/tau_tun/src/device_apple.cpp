@@ -244,6 +244,28 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     }
     impl->on_close = [pins] { pins->remove(); };
     impl->egress_update = [pins] { return pins->update(); };
+    impl->route_change = [index = impl->index, pins](const std::vector<ip_prefix>& add,
+                                                     const std::vector<ip_prefix>& remove,
+                                                     const std::vector<ip_prefix>& all) -> std::error_code {
+        if (auto error = detail::change_interface_routes(index, add, remove))
+        {
+            return error;
+        }
+        std::vector<ip_version> families;
+        for (auto version : {ip_version::v4, ip_version::v6})
+        {
+            if (std::ranges::any_of(all, [&](const ip_prefix& p) { return p.address.version == version; }))
+            {
+                families.push_back(version);
+            }
+        }
+        if (families == pins->families)
+        {
+            return {};
+        }
+        pins->families = std::move(families);
+        return pins->update(); // pin the egress interface for a family that gained routes, drop it for one that lost them
+    };
     if (auto error = pins->update())
     {
         return fail(error);

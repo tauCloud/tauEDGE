@@ -96,6 +96,19 @@ struct device_config
     std::string tunnel_type = "tauEDGE";
     /// Applied after the interface is up; reverted when the device closes.
     std::optional<dns_settings> dns;
+    /// Linux: TCP segmentation offload between the kernel and the device (IFF_VNET_HDR, TUNSETOFFLOAD). The
+    /// kernel hands over TCP data in pieces of up to 64 KB, which read() splits into MTU-sized packets, and
+    /// write_batch() merges consecutive segments of a connection into one write, which the kernel splits
+    /// again. Bulk TCP then needs far fewer system calls. Ignored on other platforms; without kernel support
+    /// the device works without it.
+    bool offload = true;
+};
+
+struct device_statistics
+{
+    bool offload = false;            ///< Linux segmentation offload is in use (device_config::offload).
+    std::uint64_t offload_reads = 0; ///< TSO packets from the kernel split into segments.
+    std::uint64_t offload_writes = 0; ///< Merged writes of several segments.
 };
 
 /// A TUN interface: IP packets in and out, non-blocking.
@@ -156,6 +169,15 @@ public:
     /// routes (unless one exists) and close() removes it; this moves it to the new default interface. A crash
     /// leaves the scoped route behind; it only affects sockets bound to that interface.
     [[nodiscard]] std::error_code update_egress();
+    /// Replace the routes and exclusions given to create() (a new server address to exclude, a changed set of
+    /// virtual network prefixes). Routes in both sets stay untouched; new ones are added before old ones are
+    /// removed, so traffic always has a route. On error some routes may already have changed: call it again.
+    /// `operation_not_supported` for adopted descriptors, whose routes the system VPN framework owns.
+    [[nodiscard]] std::error_code set_routes(const std::vector<ip_prefix>& routes,
+                                             const std::vector<ip_prefix>& excluded_routes);
+    /// The routes currently installed: `routes` minus the exclusions, with /0 split into halves unless Linux
+    /// policy routing is used.
+    [[nodiscard]] const std::vector<ip_prefix>& installed_routes() const noexcept;
 
     [[nodiscard]] native_handle wait_handle() const noexcept;
     [[nodiscard]] const std::string& name() const noexcept;
@@ -168,7 +190,14 @@ public:
     [[nodiscard]] std::expected<std::size_t, std::error_code> read(std::span<std::byte> buffer);
     /// Write one IP packet. `operation_would_block` means the device queue is full: retry or drop.
     [[nodiscard]] std::expected<void, std::error_code> write(std::span<const std::byte> packet);
+    /// Write packets in order; returns how many were written. Stops early when the device queue fills (the
+    /// rest can be retried or dropped); `operation_would_block` only if none fit. With Linux offload, runs of
+    /// TCP segments of one connection go out as single GSO writes.
+    [[nodiscard]] std::expected<std::size_t, std::error_code> write_batch(
+        std::span<const std::span<const std::byte>> packets);
 
+    /// Counters of this queue (like read() and write(), not for concurrent use).
+    [[nodiscard]] device_statistics statistics() const noexcept;
     /// Remove the interface (if created) and close the descriptor. Idempotent; the destructor calls it.
     void close() noexcept;
 

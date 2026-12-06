@@ -34,6 +34,12 @@ namespace detail
 {
 std::expected<std::size_t, std::error_code> read_packet(device::implementation& impl, std::span<std::byte> buffer)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (impl.offload)
+    {
+        return offload_read(impl, buffer);
+    }
+#endif
     for (;;)
     {
         ssize_t received;
@@ -73,6 +79,12 @@ std::expected<std::size_t, std::error_code> read_packet(device::implementation& 
 
 std::expected<void, std::error_code> write_packet(device::implementation& impl, std::span<const std::byte> packet)
 {
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (impl.offload)
+    {
+        return offload_write(impl, packet);
+    }
+#endif
     for (;;)
     {
         ssize_t sent;
@@ -99,6 +111,31 @@ std::expected<void, std::error_code> write_packet(device::implementation& impl, 
         }
         return {};
     }
+}
+
+std::expected<std::size_t, std::error_code> write_packets(device::implementation& impl,
+                                                          std::span<const std::span<const std::byte>> packets)
+{
+#if defined(__linux__) && !defined(__ANDROID__)
+    if (impl.offload)
+    {
+        return offload_write_batch(impl, packets);
+    }
+#endif
+    std::size_t written = 0;
+    for (const auto& packet : packets)
+    {
+        if (auto result = write_packet(impl, packet); !result)
+        {
+            if (written > 0 && result.error() == std::errc::operation_would_block)
+            {
+                break;
+            }
+            return std::unexpected(result.error());
+        }
+        ++written;
+    }
+    return written;
 }
 
 void close_device(device::implementation& impl) noexcept

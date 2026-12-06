@@ -353,6 +353,87 @@ void check_full_tunnel(const device_config& config, const egress_interface& phys
 }
 } // namespace
 
+namespace
+{
+// Routes changed on a live device: added, excluded and removed, checked by the source address the kernel picks.
+// Uses the benchmarking range 198.18.0.0/15 and documentation IPv6 space, so nothing else is disturbed.
+void check_set_routes(device_config config)
+{
+    std::fprintf(stderr, "[set_routes] %s\n", config.policy_routing ? "policy routing" : "main table");
+    std::fflush(stderr);
+    config.addresses = {prefix("10.79.1.1/24"), prefix("fd79:1::1/64")};
+    config.routes = {prefix("198.18.0.0/24")};
+    auto dev = device::create(config);
+    REQUIRE_MESSAGE(dev, (dev ? "" : dev.error().message()));
+    CHECK(source_for("198.18.0.6") == "10.79.1.1");
+    CHECK(source_for("198.18.1.6") != "10.79.1.1");
+
+    // Grow the IPv4 route, exclude one address, add IPv6.
+    auto error = dev->set_routes({prefix("198.18.0.0/23"), prefix("2001:db8:79::/48")}, {prefix("198.18.0.5")});
+    REQUIRE_MESSAGE(!error, error.message());
+    CHECK(dev->installed_routes().size() == 32 - 23 + 1);
+    CHECK(source_for("198.18.0.6") == "10.79.1.1");
+    CHECK(source_for("198.18.1.6") == "10.79.1.1");
+    CHECK(source_for("198.18.0.5") != "10.79.1.1");
+    CHECK(source_for("2001:db8:79::7") == "fd79:1::1");
+#if defined(__linux__)
+    if (config.policy_routing)
+    {
+        // The IPv6 rules came with the first IPv6 route.
+        CHECK(command_output("ip -6 rule show").find("7461") != std::string::npos);
+    }
+#endif
+
+    // Remove everything.
+    error = dev->set_routes({}, {});
+    REQUIRE_MESSAGE(!error, error.message());
+    CHECK(dev->installed_routes().empty());
+    CHECK(source_for("198.18.0.6") != "10.79.1.1");
+    CHECK(source_for("2001:db8:79::7") != "fd79:1::1");
+#if defined(__linux__)
+    if (config.policy_routing)
+    {
+        CHECK(command_output("ip -4 rule show; ip -6 rule show").find("7461") == std::string::npos);
+    }
+#endif
+    // Same set again: nothing to do.
+    CHECK_FALSE(dev->set_routes({}, {prefix("198.18.0.5")}));
+    dev->close();
+}
+} // namespace
+
+TEST_CASE("set_routes changes the routes of a live device" * doctest::skip(!privileged()))
+{
+#ifdef _WIN32
+    WSADATA wsa;
+    REQUIRE(::WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
+#endif
+    device_config config;
+#if defined(__linux__)
+    config.name = "tautest2";
+#elif defined(_WIN32)
+    config.name = "tauEDGE-routes";
+#endif
+    config.mtu = 1400;
+    check_set_routes(config);
+#if defined(__linux__)
+    config.policy_routing = linux_policy_routing{};
+    check_set_routes(config);
+#endif
+    // Adopted descriptors leave routes to the system VPN framework.
+#ifndef _WIN32
+    int pipe_fds[2];
+    REQUIRE(::pipe(pipe_fds) == 0);
+    auto adopted = device::adopt(pipe_fds[0], framing::none, 1500, true);
+    REQUIRE(adopted);
+    CHECK(adopted->set_routes({prefix("198.18.0.0/24")}, {}) == std::make_error_code(std::errc::operation_not_supported));
+    ::close(pipe_fds[1]);
+#endif
+#ifdef _WIN32
+    ::WSACleanup();
+#endif
+}
+
 // Routes everything into a device for well under a second: needs root/administrator, like the device test.
 TEST_CASE("full tunnel: /0 routes, exclusions and the tunnel's own sockets" * doctest::skip(!privileged()))
 {

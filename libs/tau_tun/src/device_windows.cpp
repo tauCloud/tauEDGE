@@ -162,6 +162,29 @@ std::error_code set_mtu(const NET_LUID& luid, ADDRESS_FAMILY family, std::uint16
     return status == NO_ERROR ? std::error_code{} : win32_error(status);
 }
 
+// An on-link route through the adapter: created (an existing one is fine) or deleted (a missing one is fine).
+std::error_code change_route(const NET_LUID& luid, const ip_prefix& prefix, bool add)
+{
+    const auto network = prefix.network();
+    MIB_IPFORWARD_ROW2 row;
+    ::InitializeIpForwardEntry(&row);
+    row.InterfaceLuid = luid;
+    to_sockaddr(network.address, row.DestinationPrefix.Prefix);
+    row.DestinationPrefix.PrefixLength = network.length;
+    ip_address any;
+    any.version = network.address.version;
+    to_sockaddr(any, row.NextHop); // unspecified next hop: on-link
+    row.Metric = 0;
+    row.Protocol = static_cast<NL_ROUTE_PROTOCOL>(MIB_IPPROTO_NETMGMT);
+    if (add)
+    {
+        const auto status = ::CreateIpForwardEntry2(&row);
+        return status == NO_ERROR || status == ERROR_OBJECT_ALREADY_EXISTS ? std::error_code{} : win32_error(status);
+    }
+    const auto status = ::DeleteIpForwardEntry2(&row);
+    return status == NO_ERROR || status == ERROR_NOT_FOUND ? std::error_code{} : win32_error(status);
+}
+
 std::error_code configure(const device_config& config, const NET_LUID& luid)
 {
     for (auto family : {static_cast<ADDRESS_FAMILY>(AF_INET), static_cast<ADDRESS_FAMILY>(AF_INET6)})
@@ -187,21 +210,30 @@ std::error_code configure(const device_config& config, const NET_LUID& luid)
     }
     for (const auto& prefix : config.routes)
     {
-        const auto network = prefix.network();
-        MIB_IPFORWARD_ROW2 row;
-        ::InitializeIpForwardEntry(&row);
-        row.InterfaceLuid = luid;
-        to_sockaddr(network.address, row.DestinationPrefix.Prefix);
-        row.DestinationPrefix.PrefixLength = network.length;
-        ip_address any;
-        any.version = network.address.version;
-        to_sockaddr(any, row.NextHop); // unspecified next hop: on-link
-        row.Metric = 0;
-        row.Protocol = static_cast<NL_ROUTE_PROTOCOL>(MIB_IPPROTO_NETMGMT);
-        const auto status = ::CreateIpForwardEntry2(&row);
-        if (status != NO_ERROR && status != ERROR_OBJECT_ALREADY_EXISTS)
+        if (auto error = change_route(luid, prefix, true))
         {
-            return win32_error(status);
+            return error;
+        }
+    }
+    return {};
+}
+
+// device::set_routes(): add first, then remove.
+std::error_code update_routes(const NET_LUID& luid, const std::vector<ip_prefix>& add,
+                              const std::vector<ip_prefix>& remove)
+{
+    for (const auto& prefix : add)
+    {
+        if (auto error = change_route(luid, prefix, true))
+        {
+            return error;
+        }
+    }
+    for (const auto& prefix : remove)
+    {
+        if (auto error = change_route(luid, prefix, false))
+        {
+            return error;
         }
     }
     return {};
@@ -258,6 +290,8 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     {
         impl->index = index;
     }
+    impl->route_change = [luid](const std::vector<ip_prefix>& add, const std::vector<ip_prefix>& remove,
+                                const std::vector<ip_prefix>&) { return update_routes(luid, add, remove); };
     return impl;
 }
 
@@ -303,6 +337,25 @@ std::expected<void, std::error_code> write_packet(device::implementation& impl, 
     std::memcpy(slot, packet.data(), packet.size());
     api->send_packet(impl.session, slot);
     return {};
+}
+
+std::expected<std::size_t, std::error_code> write_packets(device::implementation& impl,
+                                                          std::span<const std::span<const std::byte>> packets)
+{
+    std::size_t written = 0;
+    for (const auto& packet : packets)
+    {
+        if (auto result = write_packet(impl, packet); !result)
+        {
+            if (written > 0 && result.error() == std::errc::operation_would_block)
+            {
+                break;
+            }
+            return std::unexpected(result.error());
+        }
+        ++written;
+    }
+    return written;
 }
 
 void close_device(device::implementation& impl) noexcept

@@ -150,6 +150,7 @@ public:
     static constexpr std::array<std::uint8_t, 4> answer_address{10, 78, 0, 99};
 
 private:
+    std::vector<std::vector<std::byte>> outgoing_;
     // A minimal authoritative answer: A queries get answer_address, everything else NOERROR without records.
     static std::optional<std::vector<std::byte>> answer_dns(const std::vector<std::byte>& query)
     {
@@ -242,17 +243,29 @@ private:
             {
                 flush(id, pending, now);
             }
+            // One batch per round, as an event loop would: on Linux with offload, runs of segments of one
+            // connection become single GSO writes.
+            outgoing_.clear();
             while (auto packet = stack_.pop_output())
             {
-                for (int attempt = 0; attempt < 100; ++attempt)
+                outgoing_.push_back(std::move(*packet));
+            }
+            std::vector<std::span<const std::byte>> views(outgoing_.begin(), outgoing_.end());
+            std::size_t written = 0;
+            for (int attempt = 0; attempt < 100 && written < views.size(); ++attempt)
+            {
+                if (auto n = device_.write_batch(std::span(views).subspan(written)))
                 {
-                    if (device_.write(*packet))
-                    {
-                        break;
-                    }
+                    written += *n;
+                }
+                else
+                {
                     std::this_thread::sleep_for(1ms);
                 }
-                stack_.recycle(std::move(*packet));
+            }
+            for (auto& packet : outgoing_)
+            {
+                stack_.recycle(std::move(packet));
             }
         }
     }
@@ -501,9 +514,19 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
     WSADATA wsa;
     REQUIRE(::WSAStartup(MAKEWORD(2, 2), &wsa) == 0);
 #endif
-    auto dev = device::create(test_device_config());
+#if defined(__linux__)
+    // With and without segmentation offload: the kernel hands over 64 KB TCP pieces and takes merged writes.
+    for (const bool offload : {true, false})
+#else
+    for (const bool offload : {true})
+#endif
+    {
+    CAPTURE(offload);
+    auto config = test_device_config();
+    config.offload = offload;
+    auto dev = device::create(config);
     REQUIRE_MESSAGE(dev, (dev ? "" : dev.error().message()));
-    MESSAGE("created ", dev->name(), " index ", dev->index());
+    MESSAGE("created ", dev->name(), " index ", dev->index(), " offload ", dev->statistics().offload);
     {
         echo_service service(*dev);
         std::mt19937 random(42);
@@ -553,7 +576,18 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
         CHECK(service.dns_queries >= 2);
 #endif
     }
+    const auto stats = dev->statistics();
+    MESSAGE("offload reads ", stats.offload_reads, ", merged writes ", stats.offload_writes);
+#if defined(__linux__)
+    CHECK(stats.offload == offload);
+    if (offload)
+    {
+        CHECK(stats.offload_reads > 0);
+        CHECK(stats.offload_writes > 0);
+    }
+#endif
     dev->close();
+    }
 #ifdef _WIN32
     ::WSACleanup();
 #endif

@@ -181,6 +181,11 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
             return fail(error);
         }
     }
+    impl->route_change = [index = impl->index](const std::vector<ip_prefix>& add,
+                                               const std::vector<ip_prefix>& remove,
+                                               const std::vector<ip_prefix>&) {
+        return change_interface_routes(index, add, remove);
+    };
     return impl;
 }
 } // namespace detail

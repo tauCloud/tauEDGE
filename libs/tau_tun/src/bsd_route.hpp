@@ -126,6 +126,33 @@ inline std::error_code add_interface_route(const ip_prefix& prefix, std::uint32_
     return error == std::errc::file_exists ? std::error_code{} : error;
 }
 
+inline std::error_code delete_interface_route(const ip_prefix& prefix, std::uint32_t index)
+{
+    auto error = route_request(RTM_DELETE, prefix, index, nullptr, false);
+    return error == std::errc::no_such_process ? std::error_code{} : error; // ESRCH: already gone
+}
+
+/// device::set_routes() for interface routes through `index`.
+inline std::error_code change_interface_routes(std::uint32_t index, const std::vector<ip_prefix>& add,
+                                               const std::vector<ip_prefix>& remove)
+{
+    for (const auto& prefix : add)
+    {
+        if (auto error = add_interface_route(prefix, index))
+        {
+            return error;
+        }
+    }
+    for (const auto& prefix : remove)
+    {
+        if (auto error = delete_interface_route(prefix, index))
+        {
+            return error;
+        }
+    }
+    return {};
+}
+
 /// The system's (unscoped) default route: its interface and raw next hop, with a link-local IPv6 gateway
 /// still carrying the kernel's embedded scope. Implemented in route_bsd.cpp.
 struct bsd_default_route
