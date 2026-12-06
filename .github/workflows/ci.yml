@@ -55,6 +55,7 @@ jobs:
         run: |
           xmake f -P libs/tau_tun -o build-tun -m release -y ${{ matrix.toolchain }}
           xmake build -P libs/tau_tun -y tau_tun_tests
+          xmake build -P libs/tau_tun -y tau_tun_device_bench
       - name: TUN device test (POSIX)
         if: runner.os != 'Windows'
         run: |
@@ -62,6 +63,14 @@ jobs:
           test -n "$binary"
           # Bounded: a hung device test must not hold the runner.
           sudo TAU_TUN_PRIVILEGED=1 perl -e 'alarm 300; exec @ARGV' "$binary"
+      # Kernel TCP through a real device and the stack, both directions (Linux with and without offload).
+      - name: Device throughput (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          binary=$(find build-tun -type f -name tau_tun_device_bench | head -1)
+          test -n "$binary"
+          sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 1
+          if [ "$RUNNER_OS" = Linux ]; then sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 0; fi
       - name: Fetch Wintun
         if: runner.os == 'Windows'
         shell: pwsh
@@ -80,6 +89,15 @@ jobs:
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           $env:TAU_TUN_PRIVILEGED = '1'
           & $binary.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Device throughput (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path build-tun -Filter tau_tun_device_bench.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tau_tun_device_bench.exe not found' }
+          Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
+          & $binary.FullName 1024
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The PACE package cannot be installed for iOS yet (TabNahida/PACE#42): check the C++23 + glaze toolchain.

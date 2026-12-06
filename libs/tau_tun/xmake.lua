@@ -61,6 +61,14 @@ end
 target("tau_tun_bench")
     set_kind("binary")
     set_default(false)
-    add_files("bench/*.cpp")
+    add_files("bench/throughput.cpp")
+    add_deps("tau_tun")
+target_end()
+
+-- Kernel TCP through a real device; needs root/administrator (see bench/device_throughput.cpp).
+target("tau_tun_device_bench")
+    set_kind("binary")
+    set_default(false)
+    add_files("bench/device_throughput.cpp")
     add_deps("tau_tun")
 target_end()
