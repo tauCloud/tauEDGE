@@ -10,3 +10,6 @@ compile_commands.json
 .idea/
 *.swp
 .DS_Store
+
+# standalone tau_tun builds (CI and fuzzing)
+build-*/

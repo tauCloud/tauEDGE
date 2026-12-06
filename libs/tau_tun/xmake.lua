@@ -11,6 +11,7 @@ if os.scriptdir() == os.projectdir() then
     set_warnings("allextra")
     set_encodings("utf-8")
     option("tests", {default = true, showmenu = true, description = "Build unit tests"})
+    option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer target (clang)"})
     if has_config("tests") then
         add_requires("doctest")
     end
@@ -35,13 +36,25 @@ if has_config("tests") then
         add_files("tests/*.cpp")
         add_deps("tau_tun")
         add_packages("doctest")
-        add_includedirs("src") -- internal headers (cubic.hpp) tested directly
+        add_includedirs("src", "fuzz") -- internal headers tested directly, and the fuzz target body
         -- MSVC needs the real <ostream> for doctest to print std::string_view values.
         add_defines("DOCTEST_CONFIG_USE_STD_HEADERS")
         if is_plat("windows", "mingw") then
             add_syslinks("ws2_32")
         end
         add_tests("default")
+    target_end()
+end
+
+if has_config("fuzz") then
+    target("tau_tun_fuzz")
+        set_kind("binary")
+        set_default(false)
+        add_files("fuzz/packet_fuzzer.cpp")
+        add_includedirs("src", "fuzz")
+        add_deps("tau_tun")
+        add_cxflags("-fsanitize=fuzzer,address,undefined", "-fno-omit-frame-pointer", {force = true})
+        add_ldflags("-fsanitize=fuzzer,address,undefined", {force = true})
     target_end()
 end
 
