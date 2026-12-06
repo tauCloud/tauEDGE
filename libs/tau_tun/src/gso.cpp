@@ -51,27 +51,6 @@ struct tcp_layout
     [[nodiscard]] std::size_t headers() const noexcept { return ip_header + tcp_header; }
 };
 
-std::optional<tcp_layout> layout_of(std::span<const std::byte> packet) noexcept
-{
-    auto ip = parse_ip(packet);
-    if (!ip || ip->fragment || ip->protocol != ip_protocol::tcp || ip->payload.size() < 20)
-    {
-        return std::nullopt;
-    }
-    tcp_layout out;
-    out.v4 = ip->version == ip_version::v4;
-    out.ip_header = static_cast<std::size_t>(ip->payload.data() - packet.data());
-    out.tcp_header = (std::to_integer<std::size_t>(ip->payload[12]) >> 4) * 4;
-    out.total = out.ip_header + ip->payload.size();
-    out.source = ip->source;
-    out.destination = ip->destination;
-    if (out.tcp_header < 20 || out.tcp_header > ip->payload.size())
-    {
-        return std::nullopt;
-    }
-    return out;
-}
-
 void fix_ip_header(std::span<std::byte> packet, const tcp_layout& layout, std::size_t total, std::uint16_t id)
 {
     if (layout.v4)
@@ -86,6 +65,148 @@ void fix_ip_header(std::span<std::byte> packet, const tcp_layout& layout, std::s
         store16(packet, 4, static_cast<std::uint16_t>(total - 40));
     }
 }
+
+// For UDP, `tcp_header` holds the 8-byte UDP header.
+std::optional<tcp_layout> layout_of(std::span<const std::byte> packet, std::uint8_t protocol = ip_protocol::tcp) noexcept
+{
+    auto ip = parse_ip(packet);
+    const std::size_t minimum = protocol == ip_protocol::tcp ? 20 : 8;
+    if (!ip || ip->fragment || ip->protocol != protocol || ip->payload.size() < minimum)
+    {
+        return std::nullopt;
+    }
+    tcp_layout out;
+    out.v4 = ip->version == ip_version::v4;
+    out.ip_header = static_cast<std::size_t>(ip->payload.data() - packet.data());
+    out.tcp_header = protocol == ip_protocol::tcp ? (std::to_integer<std::size_t>(ip->payload[12]) >> 4) * 4 : 8;
+    out.total = out.ip_header + ip->payload.size();
+    out.source = ip->source;
+    out.destination = ip->destination;
+    if (out.tcp_header < minimum || out.tcp_header > ip->payload.size())
+    {
+        return std::nullopt;
+    }
+    return out;
+}
+
+bool split_udp(const vnet_header& header, std::span<const std::byte> packet, std::vector<std::vector<std::byte>>& out)
+{
+    const auto layout = layout_of(packet, ip_protocol::udp);
+    if (!layout || layout->total > packet.size() || header.gso_size == 0)
+    {
+        return false;
+    }
+    const std::size_t headers = layout->headers();
+    const auto payload = packet.subspan(headers, layout->total - headers);
+    const std::size_t size = header.gso_size;
+    const std::uint16_t id = layout->v4 ? load16(packet, 4) : 0;
+    const std::size_t count = payload.empty() ? 1 : (payload.size() + size - 1) / size;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const std::size_t offset = i * size;
+        const std::size_t length = std::min(size, payload.size() - offset);
+        auto& datagram = out.emplace_back(headers + length);
+        std::memcpy(datagram.data(), packet.data(), headers);
+        std::memcpy(datagram.data() + headers, payload.data() + offset, length);
+        fix_ip_header(datagram, *layout, datagram.size(), static_cast<std::uint16_t>(id + i));
+        const std::size_t udp = layout->ip_header;
+        store16(datagram, udp + 4, static_cast<std::uint16_t>(8 + length));
+        store16(datagram, udp + 6, 0);
+        const auto udp_bytes = std::span<const std::byte>(datagram).subspan(udp);
+        const std::uint32_t sum = pseudo_header_sum(layout->source, layout->destination, ip_protocol::udp,
+                                                    static_cast<std::uint32_t>(udp_bytes.size()));
+        std::uint16_t checksum = checksum_fold(checksum_partial(udp_bytes, sum));
+        store16(datagram, udp + 6, checksum == 0 ? 0xffff : checksum);
+    }
+    return true;
+}
+
+std::size_t coalesce_udp(std::span<const std::span<const std::byte>> packets, const tcp_layout& first,
+                         std::vector<std::byte>& out, std::size_t max_size)
+{
+    const std::size_t headers = first.headers();
+    const std::size_t udp = first.ip_header;
+    const auto& base = packets[0];
+    const std::size_t size = base.size() - headers;
+    if (size == 0)
+    {
+        return 1;
+    }
+    const auto same_headers = [&](std::span<const std::byte> other) {
+        for (std::size_t i = 0; i < headers; ++i)
+        {
+            if (first.v4 && (i == 2 || i == 3 || i == 4 || i == 5 || i == 10 || i == 11))
+            {
+                continue;
+            }
+            if (!first.v4 && (i == 4 || i == 5))
+            {
+                continue;
+            }
+            if (i >= udp + 4) // UDP length and checksum
+            {
+                continue;
+            }
+            if (base[i] != other[i])
+            {
+                return false;
+            }
+        }
+        return true;
+    };
+    std::size_t count = 1;
+    std::size_t total = base.size();
+    for (; count < packets.size() && count < max_udp_segments; ++count)
+    {
+        const auto& candidate = packets[count];
+        if (candidate.size() <= headers || candidate.size() - headers > size ||
+            total + candidate.size() - headers > max_size || !same_headers(candidate))
+        {
+            break;
+        }
+        const auto layout = layout_of(candidate, ip_protocol::udp);
+        if (!layout || layout->headers() != headers || layout->total != candidate.size())
+        {
+            break;
+        }
+        total += candidate.size() - headers;
+        if (candidate.size() - headers < size)
+        {
+            ++count; // a short datagram ends the train
+            break;
+        }
+    }
+    if (count == 1)
+    {
+        return 1;
+    }
+    out.resize(vnet_header::size + total);
+    vnet_header header;
+    header.flags = vnet_header::needs_csum;
+    header.gso_type = vnet_header::gso_udp_l4;
+    header.hdr_len = static_cast<std::uint16_t>(headers);
+    header.gso_size = static_cast<std::uint16_t>(size);
+    header.csum_start = static_cast<std::uint16_t>(udp);
+    header.csum_offset = 6;
+    header.encode(std::span(out).first(vnet_header::size));
+    const auto packet = std::span(out).subspan(vnet_header::size);
+    std::memcpy(packet.data(), base.data(), base.size());
+    std::size_t at = base.size();
+    for (std::size_t i = 1; i < count; ++i)
+    {
+        std::memcpy(packet.data() + at, packets[i].data() + headers, packets[i].size() - headers);
+        at += packets[i].size() - headers;
+    }
+    fix_ip_header(packet, first, total, first.v4 ? load16(base, 4) : 0);
+    // The kernel's UDP segmentation adjusts length and checksum per datagram from the totals (as wireguard-go
+    // and the kernel's own UDP GRO leave them).
+    store16(packet, udp + 4, static_cast<std::uint16_t>(total - udp));
+    const std::uint32_t pseudo = pseudo_header_sum(first.source, first.destination, ip_protocol::udp,
+                                                   static_cast<std::uint32_t>(total - udp));
+    store16(packet, udp + 6, static_cast<std::uint16_t>(~checksum_fold(pseudo)));
+    return count;
+}
+
 } // namespace
 
 vnet_header vnet_header::decode(std::span<const std::byte> bytes) noexcept
@@ -136,6 +257,10 @@ bool complete_checksum(const vnet_header& header, std::span<std::byte> packet) n
 bool gso_split(const vnet_header& header, std::span<const std::byte> packet, std::vector<std::vector<std::byte>>& out)
 {
     const auto type = static_cast<std::uint8_t>(header.gso_type & ~vnet_header::gso_ecn);
+    if (type == vnet_header::gso_udp_l4)
+    {
+        return split_udp(header, packet, out);
+    }
     if (type != vnet_header::gso_tcpv4 && type != vnet_header::gso_tcpv6)
     {
         return false;
@@ -182,11 +307,18 @@ bool gso_split(const vnet_header& header, std::span<const std::byte> packet, std
 }
 
 std::size_t gso_coalesce(std::span<const std::span<const std::byte>> packets, std::vector<std::byte>& out,
-                         std::size_t max_size)
+                         std::size_t max_size, bool udp)
 {
     if (packets.size() < 2)
     {
         return packets.size();
+    }
+    if (udp)
+    {
+        if (const auto datagram = layout_of(packets[0], ip_protocol::udp))
+        {
+            return datagram->total == packets[0].size() ? coalesce_udp(packets, *datagram, out, max_size) : 1;
+        }
     }
     const auto first = layout_of(packets[0]);
     if (!first || first->total != packets[0].size())

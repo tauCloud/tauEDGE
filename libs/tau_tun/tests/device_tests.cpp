@@ -465,6 +465,41 @@ std::string kernel_udp_echo(const char* host, std::uint16_t port, std::string_vi
     return reply;
 }
 
+#if defined(__linux__)
+// Linux UDP segmentation: one send() of `count` datagrams of `size` bytes (UDP_SEGMENT), which reaches the
+// device as a single USO packet when offload is on. Returns how many echoed datagrams came back intact.
+int kernel_udp_gso_echo(const char* host, std::uint16_t port, int count, int size)
+{
+    socklen_t length = 0;
+    const auto address = make_address(host, port, length);
+    socket_type s = ::socket(address.ss_family, SOCK_DGRAM, 0);
+    REQUIRE(s != bad_socket);
+    set_timeout(s, 2);
+    REQUIRE(::connect(s, reinterpret_cast<const sockaddr*>(&address), length) == 0);
+    const int segment = size;
+    REQUIRE(::setsockopt(s, SOL_UDP, 103 /* UDP_SEGMENT */, &segment, sizeof(segment)) == 0);
+    std::vector<char> data(static_cast<std::size_t>(count * size));
+    for (std::size_t i = 0; i < data.size(); ++i)
+    {
+        data[i] = static_cast<char>('a' + (i / static_cast<std::size_t>(size)) % 26);
+    }
+    REQUIRE(::send(s, data.data(), data.size(), 0) == static_cast<ssize_t>(data.size()));
+    int intact = 0;
+    std::vector<char> buffer(65536);
+    for (int i = 0; i < count; ++i)
+    {
+        const auto n = ::recv(s, buffer.data(), buffer.size(), 0);
+        if (n != size)
+        {
+            break;
+        }
+        intact += buffer[0] == buffer[static_cast<std::size_t>(size - 1)] ? 1 : 0;
+    }
+    close_socket(s);
+    return intact;
+}
+#endif
+
 // Resolves `name` to IPv4 through the system resolver, retrying while new settings propagate.
 std::string system_resolve(const char* name)
 {
@@ -551,6 +586,10 @@ TEST_CASE("kernel TCP and UDP through a real TUN device" * doctest::skip(!privil
             // fragmented by the stack and reassembled by the kernel.
             const std::string large(4000, 'z');
             CHECK(kernel_udp_echo(host, 5354, large) == large);
+#if defined(__linux__)
+            // 20 datagrams in one send(): with offload, one USO read and merged echo writes.
+            CHECK(kernel_udp_gso_echo(host, 5355, 20, 1000) == 20);
+#endif
         }
         CHECK(service.tcp_connections >= 2);
         CHECK(service.udp_datagrams >= 4);

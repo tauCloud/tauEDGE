@@ -262,3 +262,84 @@ TEST_CASE("GSO coalesce stops where segments differ")
     CHECK(merged < 80);
     CHECK(out.size() - vnet_header::size <= 65535);
 }
+
+TEST_CASE("UDP GSO: datagrams merge, and split back unchanged")
+{
+    for (const auto& [from, to] : {std::pair{from4, to4}, std::pair{from6, to6}})
+    {
+        std::vector<std::vector<std::byte>> originals;
+        for (int i = 0; i < 12; ++i)
+        {
+            build_udp(originals.emplace_back(), from, to, random_bytes(i == 11 ? 300 : 1200, 40 + i));
+        }
+        std::vector<std::span<const std::byte>> views(originals.begin(), originals.end());
+        std::vector<std::byte> merged;
+        REQUIRE(detail::gso_coalesce(views, merged) == 12);
+        const auto header = vnet_header::decode(merged);
+        CHECK(header.gso_type == vnet_header::gso_udp_l4);
+        CHECK(header.gso_size == 1200);
+        CHECK(header.csum_offset == 6);
+        const auto packet = std::span<const std::byte>(merged).subspan(vnet_header::size);
+
+        // With the checksum completed it is one valid UDP datagram carrying everything.
+        std::vector<std::byte> whole(packet.begin(), packet.end());
+        REQUIRE(detail::complete_checksum(header, whole));
+        auto ip = parse_ip(whole);
+        REQUIRE(ip);
+        auto udp = parse_udp(*ip);
+        REQUIRE(udp);
+        CHECK(udp->payload.size() == 11 * 1200 + 300);
+
+        std::vector<std::vector<std::byte>> datagrams;
+        REQUIRE(detail::gso_split(header, packet, datagrams));
+        REQUIRE(datagrams.size() == originals.size());
+        for (std::size_t i = 0; i < datagrams.size(); ++i)
+        {
+            auto a = parse_ip(datagrams[i]);
+            auto b = parse_ip(originals[i]);
+            REQUIRE(a);
+            REQUIRE(b);
+            auto da = parse_udp(*a); // verifies the checksum
+            auto db = parse_udp(*b);
+            REQUIRE(da);
+            REQUIRE(db);
+            CHECK(da->source_port == db->source_port);
+            CHECK(std::ranges::equal(da->payload, db->payload));
+        }
+
+        // Without kernel support for UDP segmentation nothing merges.
+        CHECK(detail::gso_coalesce(views, merged, 65535, false) == 1);
+    }
+}
+
+TEST_CASE("UDP GSO coalesce stops at another flow, a larger datagram or the segment limit")
+{
+    std::vector<std::vector<std::byte>> packets;
+    const auto add = [&](const endpoint& from, std::size_t size) {
+        build_udp(packets.emplace_back(), from, to4, random_bytes(size, static_cast<std::uint32_t>(packets.size())));
+    };
+    const auto count = [&] {
+        std::vector<std::span<const std::byte>> views(packets.begin(), packets.end());
+        std::vector<std::byte> out;
+        return detail::gso_coalesce(views, out);
+    };
+    add(from4, 500);
+    add(from4, 500);
+    add({from4.address, 40001}, 500);
+    CHECK(count() == 2);
+    packets.pop_back();
+    add(from4, 501);
+    CHECK(count() == 2);
+    packets.clear();
+    for (int i = 0; i < 100; ++i)
+    {
+        add(from4, 100);
+    }
+    CHECK(count() == detail::max_udp_segments);
+    // A TCP segment after UDP datagrams is a different train.
+    packets.resize(2);
+    tcp_header header;
+    header.flags = tcp_flag::ack;
+    build_tcp(packets.emplace_back(), from4, to4, header, random_bytes(100, 1));
+    CHECK(count() == 2);
+}

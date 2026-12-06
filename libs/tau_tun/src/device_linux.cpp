@@ -299,8 +299,13 @@ std::error_code update_routes(std::uint32_t index, const std::optional<linux_pol
 } // namespace
 
 #ifndef __ANDROID__
+// TUN_F_USO4/6 from <linux/if_tun.h> (Linux 6.2), spelled out for older headers.
+constexpr unsigned tun_f_uso4 = 0x20;
+constexpr unsigned tun_f_uso6 = 0x40;
+
 struct offload_state
 {
+    bool udp = false; // the kernel takes UDP GSO packets (USO)
     std::vector<std::byte> buffer = std::vector<std::byte>(detail::vnet_header::size + 65535);
     std::vector<std::vector<std::byte>> segments; // split from the last TSO read, not yet returned
     std::size_t next = 0;
@@ -393,7 +398,7 @@ std::expected<std::size_t, std::error_code> offload_write_batch(device::implemen
     std::size_t written = 0;
     while (written < packets.size())
     {
-        const std::size_t count = gso_coalesce(packets.subspan(written), state.merged);
+        const std::size_t count = gso_coalesce(packets.subspan(written), state.merged, 65535, state.udp);
         std::expected<void, std::error_code> result;
         if (count == 1)
         {
@@ -452,9 +457,17 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     {
         impl->offload = std::make_shared<offload_state>();
         impl->statistics.offload = true;
-        // Ask for TSO segments from the kernel. Without it (an old kernel) reads are plain packets with a zero
-        // header, and writes can still be merged.
-        (void)::ioctl(*fd, TUNSETOFFLOAD, TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6);
+        // TSO and (Linux 6.2+) USO segments from the kernel. An older kernel refuses USO: TCP only, and UDP
+        // datagrams are written one by one. Without either, reads are plain packets with a zero header and TCP
+        // writes can still be merged.
+        if (::ioctl(*fd, TUNSETOFFLOAD, TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6 | tun_f_uso4 | tun_f_uso6) == 0)
+        {
+            impl->offload->udp = true;
+        }
+        else
+        {
+            (void)::ioctl(*fd, TUNSETOFFLOAD, TUN_F_CSUM | TUN_F_TSO4 | TUN_F_TSO6);
+        }
     }
     impl->name = name;
     impl->mtu = config.mtu;
@@ -512,6 +525,7 @@ std::expected<device, std::error_code> device::open_queue() const
     if (vnet)
     {
         impl->offload = std::make_shared<offload_state>();
+        impl->offload->udp = impl_->offload->udp;
         impl->statistics.offload = true;
     }
 #endif
