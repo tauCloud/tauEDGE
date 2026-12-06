@@ -1,5 +1,6 @@
 #include "byte_ring.hpp"
 #include "cubic.hpp"
+#include "hystart.hpp"
 #include "reassembly.hpp"
 
 #include <tau/tun/packet.hpp>
@@ -124,11 +125,23 @@ struct connection
 
     // Congestion control: slow start and recovery as NewReno; congestion avoidance per tcp_config::congestion.
     detail::cubic cubic;
+    detail::hystart hystart;
     std::uint32_t cwnd = 0;
     std::uint32_t ssthresh = std::numeric_limits<std::uint32_t>::max();
     unsigned dup_acks = 0;
     bool in_recovery = false;
     std::uint32_t recover = 0;
+    // What a congestion event changed, kept until the retransmitted data is acknowledged: if that ACK echoes
+    // the original's timestamp, the retransmission was spurious and this is restored (Eifel).
+    struct undo_state
+    {
+        std::uint32_t cwnd;
+        std::uint32_t ssthresh;
+        detail::cubic cubic;
+        std::uint32_t tsval; // TSval of the first retransmission
+        std::uint32_t seq;   // its sequence number (SND.UNA at the event)
+    };
+    std::optional<undo_state> undo;
 
     // Acknowledgement and event bookkeeping.
     bool ack_now = false;
@@ -817,8 +830,22 @@ struct stack::implementation
 
     // ---- RTT and congestion -------------------------------------------------------------------------------
 
+    // The ACK for retransmitted data echoed an older timestamp than the retransmission carried: the original
+    // arrived, so the loss was not real. Restore the window and stop resending (RFC 3522, RFC 4015).
+    void undo_congestion(connection& c)
+    {
+        c.cwnd = std::max(c.cwnd, c.undo->cwnd);
+        c.ssthresh = c.undo->ssthresh;
+        c.cubic = c.undo->cubic;
+        c.in_recovery = false;
+        c.dup_acks = 0;
+        c.snd_nxt = c.snd_max; // after a spurious timeout, send new data rather than going back
+        ++stats.tcp_spurious_recoveries;
+    }
+
     void rtt_sample(connection& c, microseconds sample)
     {
+        c.hystart.on_rtt(sample);
         // RFC 6298.
         if (!c.have_rtt)
         {
@@ -1304,6 +1331,13 @@ struct stack::implementation
     // A loss was detected: the new ssthresh for `flight` bytes outstanding.
     std::uint32_t congestion_event(connection& c, std::uint32_t flight)
     {
+        c.hystart.stop();
+        if (c.timestamps_ok && !c.undo)
+        {
+            // A timeout during recovery keeps the snapshot from before the recovery: the first retransmission
+            // is the one whose timestamp tells whether it was needed.
+            c.undo = connection::undo_state{c.cwnd, c.ssthresh, c.cubic, timestamp_value(), c.snd_una};
+        }
         if (config.tcp.congestion == congestion_control::cubic)
         {
             return c.cubic.on_congestion(c.cwnd, flight, c.smss);
@@ -1319,10 +1353,22 @@ struct stack::implementation
         // window doubles every round trip.
         if (c.cwnd < c.ssthresh)
         {
-            if (2 * static_cast<std::uint64_t>(flight) >= c.cwnd)
+            if (2 * static_cast<std::uint64_t>(flight) < c.cwnd)
             {
-                c.cwnd += std::min<std::uint32_t>(acked, c.smss);
+                return;
             }
+            if (config.tcp.hystart && c.hystart.active())
+            {
+                const auto growth = c.hystart.on_ack(acked, c.smss, c.snd_una, c.snd_max);
+                c.cwnd += growth.increase;
+                if (growth.exit)
+                {
+                    c.ssthresh = c.cwnd;
+                }
+                return;
+            }
+            // RFC 5681 (and RFC 3465 L=1 after a timeout): at most one segment per ACK.
+            c.cwnd += std::min<std::uint32_t>(acked, c.smss);
             return;
         }
         if (static_cast<std::uint64_t>(flight) + 2u * c.smss < c.cwnd)
@@ -1394,6 +1440,15 @@ struct stack::implementation
             {
                 rtt_sample(c, duration_cast<microseconds>(now - c.rtt_probe->second));
                 c.rtt_probe.reset();
+            }
+            if (c.undo && seq_gt(seg.ack, c.undo->seq))
+            {
+                const auto& ts = seg.options.timestamps;
+                if (ts && ts->second != 0 && static_cast<std::int32_t>(ts->second - c.undo->tsval) < 0)
+                {
+                    undo_congestion(c);
+                }
+                c.undo.reset();
             }
             c.retransmits = 0;
             c.persist_deadline.reset();

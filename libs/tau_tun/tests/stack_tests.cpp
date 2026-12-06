@@ -83,6 +83,14 @@ struct network
     std::uint64_t sequence = 0;
     /// Return false to drop a packet (after loss/reorder).
     std::function<bool(bool to_b, const std::vector<std::byte>&)> filter;
+    /// Extra one-way delay for a packet entering the link now (delay spikes).
+    std::function<std::chrono::microseconds(bool to_b)> extra_delay;
+    /// Bottleneck in each direction: bytes per second (0 = unlimited) and a tail-drop queue of `queue_limit`
+    /// bytes in front of it. Queueing raises the RTT as a real bottleneck does.
+    double bandwidth = 0;
+    std::size_t queue_limit = 0;
+    time_point busy_until[2]{};
+    std::uint64_t queue_drops = 0;
 
     network(stack_config config_a, stack_config config_b)
         : a{stack(with_seed(config_a, 1)), {}, {}}
@@ -121,7 +129,26 @@ struct network
             {
                 delay += 3ms;
             }
-            wire.push_back({now + delay, sequence++, to_b, std::move(*packet)});
+            if (extra_delay)
+            {
+                delay += extra_delay(to_b);
+            }
+            time_point leaves = now;
+            if (bandwidth > 0)
+            {
+                auto& busy = busy_until[to_b ? 1 : 0];
+                const time_point start = std::max(now, busy);
+                const double queued = std::chrono::duration<double>(start - now).count() * bandwidth;
+                if (queued + static_cast<double>(packet->size()) > static_cast<double>(queue_limit))
+                {
+                    ++queue_drops;
+                    continue;
+                }
+                busy = start + std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                   std::chrono::duration<double>(static_cast<double>(packet->size()) / bandwidth));
+                leaves = busy;
+            }
+            wire.push_back({leaves + delay, sequence++, to_b, std::move(*packet)});
         }
         while (auto event = from.net.pop_event())
         {
@@ -944,6 +971,77 @@ TEST_CASE("CUBIC refills a long path faster than NewReno after losses")
             std::chrono::duration_cast<std::chrono::milliseconds>(elapsed[0]).count(), " ms, CUBIC ",
             std::chrono::duration_cast<std::chrono::milliseconds>(elapsed[1]).count(), " ms");
     CHECK(elapsed[1] < elapsed[0]);
+}
+
+TEST_CASE("HyStart++ leaves slow start before the bottleneck queue overflows")
+{
+    // 80 Mbit/s bottleneck, 40 ms RTT (a 400 KB pipe) and a queue of the same size. Classic slow start grows
+    // until the queue overflows and loses a large part of a window. HyStart++ sees the round's minimum RTT
+    // rise and continues at a quarter of the rate (conservative slow start), so it overshoots by less. It
+    // compares whole rounds, so with a window that doubles it still reacts a round late: fewer drops, not none.
+    // No random loss or reordering here, so the result is the same on every platform.
+    std::uint64_t drops[2] = {};
+    std::uint64_t retransmissions[2] = {};
+    for (int with_hystart = 0; with_hystart < 2; ++with_hystart)
+    {
+        stack_config config;
+        config.tcp.hystart = with_hystart == 1;
+        config.tcp.receive_buffer = 4 * 1024 * 1024;
+        config.tcp.send_buffer = 4 * 1024 * 1024;
+        network net(config, config);
+        net.latency = 20ms;
+        net.bandwidth = 10e6;
+        net.queue_limit = 400'000;
+        auto data = pattern(6'000'000, 21);
+        auto result = transfer(net, server, client, data, {}, 600s);
+        REQUIRE((result.at_b == data));
+        drops[with_hystart] = net.queue_drops;
+        retransmissions[with_hystart] = net.a.net.statistics().tcp_retransmissions;
+    }
+    MESSAGE("queue drops without HyStart++ ", drops[0], ", with ", drops[1], "; retransmissions ",
+            retransmissions[0], " / ", retransmissions[1]);
+    CHECK(drops[1] * 3 < drops[0] * 2);
+    CHECK(retransmissions[1] < retransmissions[0]);
+}
+
+TEST_CASE("a delay spike causes a spurious timeout that is undone")
+{
+    // The link freezes for 600 ms (as a radio link may) and then delivers everything it held, in order: the
+    // retransmission timer fires during the freeze, the originals arrive before the retransmission, and the
+    // ACKs echo their timestamps. Without timestamps there is nothing to tell them apart.
+    std::uint64_t undone[2] = {};
+    for (int timestamps = 0; timestamps < 2; ++timestamps)
+    {
+        stack_config config;
+        config.tcp.timestamps = timestamps == 1;
+        network net(config, config);
+        net.latency = 5ms;
+        net.extra_delay = [&](bool to_b) {
+            const auto t = net.now.time_since_epoch();
+            (void)to_b;
+            return t >= 150ms && t < 750ms ? std::chrono::duration_cast<std::chrono::microseconds>(750ms - t) : 0us;
+        };
+        auto data = pattern(3'000'000, 22);
+        auto result = transfer(net, server, client, data, {}, 600s);
+        REQUIRE((result.at_b == data));
+        undone[timestamps] = net.a.net.statistics().tcp_spurious_recoveries;
+    }
+    CHECK(undone[0] == 0);
+    CHECK(undone[1] >= 1);
+}
+
+TEST_CASE("reordering triggers fast retransmits that are recognised as spurious")
+{
+    stack_config config;
+    network net(config, config);
+    net.reorder = 0.03; // a reordered packet is 3 ms late on a 1 ms link: several segments overtake it
+    auto data = pattern(3'000'000, 23);
+    auto result = transfer(net, server, client, data, {}, 600s);
+    REQUIRE((result.at_b == data));
+    const auto& stats = net.a.net.statistics();
+    MESSAGE("retransmissions ", stats.tcp_retransmissions, ", recoveries undone ", stats.tcp_spurious_recoveries);
+    CHECK(stats.tcp_retransmissions > 0);
+    CHECK(stats.tcp_spurious_recoveries > 0);
 }
 
 namespace

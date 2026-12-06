@@ -81,6 +81,9 @@ struct tcp_config
     /// Either way the window grows only while it limits the sender (RFC 7661), so an idle or
     /// application-limited connection does not build up a window it never tested.
     congestion_control congestion = congestion_control::cubic;
+    /// HyStart++ (RFC 9406): leave the initial slow start when the RTT starts to rise, before the queue
+    /// overflows. Needs timestamps for enough RTT samples.
+    bool hystart = true;
     /// Complete handshakes without waiting for tcp_accept(); tcp_incoming is still reported.
     bool auto_accept = false;
     /// Keepalive: after this long without hearing from the peer, probe it every `keepalive_interval` and reset
@@ -139,6 +142,9 @@ struct stack_statistics
     std::uint64_t tcp_resets_sent = 0;
     std::uint64_t tcp_retransmissions = 0;
     std::uint64_t tcp_paws_rejected = 0;  ///< Segments with an old timestamp (RFC 7323 PAWS).
+    /// Loss recoveries undone because the original segment arrived after all: the ACK for the retransmitted
+    /// data echoed the original's timestamp (Eifel detection, RFC 3522; response as in RFC 4015).
+    std::uint64_t tcp_spurious_recoveries = 0;
     std::uint64_t tcp_keepalive_probes = 0;
     std::uint64_t icmp_errors_applied = 0; ///< ICMP errors that matched a connection (PMTU, unreachable).
     std::uint64_t tcp_connections = 0; ///< Currently tracked, including TIME-WAIT.
