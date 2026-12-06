@@ -136,7 +136,7 @@ tcp_view query_tcp(socket_type s)
                 0,
                 info.tcpi_rtt,
                 info.tcpi_rttvar,
-                info.tcpi_segs_out,
+                0, // glibc's tcp_info stops before tcpi_segs_out
                 info.tcpi_total_retrans,
                 0};
     }

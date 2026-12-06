@@ -215,9 +215,12 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     {
         return fail(os_error());
     }
-    // The control socket's buffers are the utun queues. The defaults are a few tens of KB, so a burst from the
-    // kernel's TCP overflows them as soon as the reader falls a little behind, and every overflow is a loss.
-    // Ask for 4 MB, settling for less when kern.ipc.maxsockbuf is lower.
+    // utun hands packets to the reader through this control socket, and by default it stops its output queue
+    // as soon as one packet is waiting there (UTUN_OPT_MAX_PENDING_PACKETS starts at 1): every packet then
+    // waits for the reader to take the previous one and for the kernel to restart the interface, which holds
+    // the kernel's TCP to about 50k packets a second (0.6 Gbit/s at MTU 1500). Let packets queue up instead,
+    // as many as the socket's receive buffer holds, after raising the buffers to 4 MB (or what
+    // kern.ipc.maxsockbuf allows).
     for (int option : {SO_RCVBUF, SO_SNDBUF})
     {
         for (int size = 4 << 20; size >= 256 << 10; size /= 2)
@@ -227,6 +230,17 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
                 break;
             }
         }
+    }
+    int receive_buffer = 0;
+    socklen_t receive_buffer_length = sizeof(receive_buffer);
+    if (::getsockopt(fd, SOL_SOCKET, SO_RCVBUF, &receive_buffer, &receive_buffer_length) == 0 && receive_buffer > 0)
+    {
+        // Half the buffer, leaving room for the mbuf overhead the socket also counts.
+        const auto per_packet = static_cast<std::uint32_t>(config.mtu) + sizeof(std::uint32_t);
+        const std::uint32_t pending =
+            std::clamp<std::uint32_t>(static_cast<std::uint32_t>(receive_buffer) / 2 / per_packet, 1, 1024);
+        // Best effort: an older kernel without the option keeps the default.
+        (void)::setsockopt(fd, SYSPROTO_CONTROL, UTUN_OPT_MAX_PENDING_PACKETS, &pending, sizeof(pending));
     }
     if (auto error = set_mtu(impl->name, config.mtu))
     {
