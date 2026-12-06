@@ -137,6 +137,13 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
     }
     impl->name = device_name;
     impl->on_close = [state = impl.get()] {
+        // Close the descriptor first: destroying a tun interface waits until nobody has it open, so destroying
+        // it while we still do never returns.
+        if (state->handle >= 0)
+        {
+            ::close(state->handle);
+            state->handle = -1;
+        }
         ifreq request{};
         std::strncpy(request.ifr_name, state->name.c_str(), IFNAMSIZ - 1);
         (void)interface_ioctl(AF_INET, SIOCIFDESTROY, request);
