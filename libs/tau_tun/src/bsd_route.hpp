@@ -8,6 +8,8 @@
 #include "device_impl.hpp"
 
 #include <cerrno>
+#include <expected>
+#include <optional>
 #include <cstring>
 #include <net/if.h>
 #include <net/if_dl.h>
@@ -39,7 +41,10 @@ inline void fill_sockaddr(const ip_address& address, sockaddr_storage& out, sock
     }
 }
 
-inline std::error_code add_interface_route(const ip_prefix& prefix, std::uint32_t index)
+/// One PF_ROUTE request for `prefix`: through `gateway` when given (RTF_GATEWAY unless it is a link address),
+/// otherwise through interface `index`. `scoped` adds RTF_IFSCOPE with `index` as the scope (macOS).
+inline std::error_code route_request(int type, const ip_prefix& prefix, std::uint32_t index,
+                                     const sockaddr_storage* gateway, bool scoped)
 {
 #if defined(__APPLE__)
     constexpr std::size_t align = sizeof(std::uint32_t); // Darwin aligns route sockaddrs to 32 bits
@@ -58,23 +63,45 @@ inline std::error_code add_interface_route(const ip_prefix& prefix, std::uint32_
     mask.version = network.address.version;
     mask.bytes = prefix_mask(network.address.version, network.length);
     fill_sockaddr(mask, netmask, netmask_length);
-    sockaddr_dl gateway{};
-    gateway.sdl_len = sizeof(sockaddr_dl);
-    gateway.sdl_family = AF_LINK;
-    gateway.sdl_index = static_cast<unsigned short>(index);
+    sockaddr_storage next_hop{};
+    if (gateway)
+    {
+        next_hop = *gateway;
+    }
+    else
+    {
+        auto* link = reinterpret_cast<sockaddr_dl*>(&next_hop);
+        link->sdl_len = sizeof(sockaddr_dl);
+        link->sdl_family = AF_LINK;
+        link->sdl_index = static_cast<unsigned short>(index);
+    }
+    const std::size_t next_hop_length = reinterpret_cast<const sockaddr*>(&next_hop)->sa_len;
 
     alignas(rt_msghdr) std::byte buffer[sizeof(rt_msghdr) + 3 * sizeof(sockaddr_storage)]{};
     auto* header = reinterpret_cast<rt_msghdr*>(buffer);
     header->rtm_version = RTM_VERSION;
-    header->rtm_type = RTM_ADD;
+    header->rtm_type = static_cast<unsigned char>(type);
     header->rtm_flags = RTF_UP | RTF_STATIC;
+    if (gateway && next_hop.ss_family != AF_LINK)
+    {
+        header->rtm_flags |= RTF_GATEWAY;
+    }
+#if defined(__APPLE__)
+    if (scoped)
+    {
+        header->rtm_flags |= RTF_IFSCOPE;
+        header->rtm_index = static_cast<unsigned short>(index);
+    }
+#else
+    (void)scoped;
+#endif
     header->rtm_addrs = RTA_DST | RTA_GATEWAY | RTA_NETMASK;
     header->rtm_seq = 1;
     std::size_t offset = sizeof(rt_msghdr);
     std::memcpy(buffer + offset, &destination, destination_length);
     offset += round_up(destination_length);
-    std::memcpy(buffer + offset, &gateway, sizeof(gateway));
-    offset += round_up(sizeof(gateway));
+    std::memcpy(buffer + offset, &next_hop, next_hop_length);
+    offset += round_up(next_hop_length);
     std::memcpy(buffer + offset, &netmask, netmask_length);
     offset += round_up(netmask_length);
     header->rtm_msglen = static_cast<unsigned short>(offset);
@@ -85,13 +112,28 @@ inline std::error_code add_interface_route(const ip_prefix& prefix, std::uint32_
         return {errno, std::generic_category()};
     }
     std::error_code result;
-    if (::write(fd, buffer, offset) < 0 && errno != EEXIST)
+    if (::write(fd, buffer, offset) < 0)
     {
         result = {errno, std::generic_category()};
     }
     ::close(fd);
     return result;
 }
+
+inline std::error_code add_interface_route(const ip_prefix& prefix, std::uint32_t index)
+{
+    auto error = route_request(RTM_ADD, prefix, index, nullptr, false);
+    return error == std::errc::file_exists ? std::error_code{} : error;
+}
+
+/// The system's (unscoped) default route: its interface and raw next hop, with a link-local IPv6 gateway
+/// still carrying the kernel's embedded scope. Implemented in route_bsd.cpp.
+struct bsd_default_route
+{
+    std::uint32_t index = 0;
+    std::optional<sockaddr_storage> gateway;
+};
+std::expected<bsd_default_route, std::error_code> find_default_route(ip_version version, std::uint32_t exclude_index);
 } // namespace tau::tun::detail
 
 #endif

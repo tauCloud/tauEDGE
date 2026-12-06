@@ -147,6 +147,16 @@ public:
     [[nodiscard]] std::expected<void, std::error_code> set_dns(const dns_settings& settings);
     void clear_dns() noexcept;
 
+    /// Keep bind_to_interface() working after the physical network changed (call it when route_monitor reports
+    /// a change, before looking up default_interface() again).
+    ///
+    /// macOS only does anything: a socket bound with IP_BOUND_IF finds a route only through a default route
+    /// scoped to its interface, and the system adds those only for interfaces other than the primary one. So
+    /// create() adds a scoped default route for the current default interface of each address family it
+    /// routes (unless one exists) and close() removes it; this moves it to the new default interface. A crash
+    /// leaves the scoped route behind; it only affects sockets bound to that interface.
+    [[nodiscard]] std::error_code update_egress();
+
     [[nodiscard]] native_handle wait_handle() const noexcept;
     [[nodiscard]] const std::string& name() const noexcept;
     [[nodiscard]] std::uint16_t mtu() const noexcept;

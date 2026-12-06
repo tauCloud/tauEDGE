@@ -29,6 +29,8 @@ struct device::implementation
     std::function<void()> on_close;
     /// Undoes the active DNS settings; run by clear_dns() and close().
     std::function<void()> dns_revert;
+    /// Re-pins the egress interface (macOS scoped default routes); see device::update_egress().
+    std::function<std::error_code()> egress_update;
 #ifdef _WIN32
     std::uint64_t luid = 0;
 #endif

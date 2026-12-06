@@ -210,6 +210,15 @@ void device::clear_dns() noexcept
     }
 }
 
+std::error_code device::update_egress()
+{
+    if (!impl_)
+    {
+        return std::make_error_code(std::errc::bad_file_descriptor);
+    }
+    return impl_->egress_update ? impl_->egress_update() : std::error_code{};
+}
+
 native_handle device::wait_handle() const noexcept
 {
     return impl_->handle;

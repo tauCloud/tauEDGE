@@ -206,7 +206,8 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 - **全隧道路由与防回环（v3.7）**：
   - `routes` 里的 /0 拆成两条 /1 安装，系统原有默认路由保留；`excluded_routes` 先做前缀相减（服务器地址、局域网）。
   - `default_interface()` 找系统默认路由所在的物理网卡（跳过 TUN 自己；/1 不影响结果）；`bind_to_interface()` 把出站 socket 绑上去（Linux `SO_BINDTODEVICE`，macOS `IP_BOUND_IF`，Windows `IP_UNICAST_IF`）。
-  - `route_monitor`：路由、链路、地址变化时唤醒调用方，重新探测并重新绑定。
+  - macOS 上 `IP_BOUND_IF` 只能走绑定网卡的 scoped 默认路由（RTF_IFSCOPE），系统不给主网卡加这种路由，所以设备创建时给当前出口网卡补一条，关闭时删除；崩溃留下的这条只影响绑定到该网卡的 socket。
+  - `route_monitor`：路由、链路、地址变化时唤醒调用方；调用方先 `device::update_egress()`（macOS 把 scoped 默认路由挪到新网卡），再重新探测并重新绑定。
   - Linux 可选策略路由（与 wg-quick 相同）：路由放进独立的表，不带 fwmark 的包查这张表，另加 `suppress_prefixlength 0` 规则让主表里更具体的路由优先；`set_socket_mark()` 打标的 socket 切换网络时不用重绑。崩溃留下的规则在下次创建设备时清掉，`close()` 时删除。
   - 特权测试：短暂把 0/0 和 ::/0 导进设备，只用 UDP connect 看内核选的源地址（不发包），验证普通 socket 走 TUN，排除地址、绑定的 socket、打标的 socket 走物理网卡。
   - Android/iOS 由 `VpnService.protect()` 和 Network Extension 负责。

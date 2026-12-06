@@ -5,7 +5,9 @@
 
 #include "device_impl.hpp"
 
+#include <algorithm>
 #include <cerrno>
+#include <memory>
 #include <cstring>
 #include <fcntl.h>
 #include <net/if.h>
@@ -112,6 +114,49 @@ std::error_code add_address(const std::string& name, const ip_prefix& prefix)
     ::close(fd);
     return result;
 }
+
+// Scoped default routes this device added for IP_BOUND_IF (device::update_egress()).
+struct egress_pins
+{
+    std::uint32_t self = 0;
+    std::vector<ip_version> families;
+    std::vector<std::pair<ip_version, detail::bsd_default_route>> owned;
+
+    void remove() noexcept
+    {
+        for (const auto& [version, route] : owned)
+        {
+            (void)detail::route_request(RTM_DELETE, ip_prefix{ip_address{version, {}}, 0}, route.index,
+                                        route.gateway ? &*route.gateway : nullptr, true);
+        }
+        owned.clear();
+    }
+
+    std::error_code update()
+    {
+        remove();
+        for (auto version : families)
+        {
+            auto route = detail::find_default_route(version, self);
+            if (!route)
+            {
+                continue; // no network for this family right now
+            }
+            const ip_prefix everything{ip_address{version, {}}, 0};
+            const auto error = detail::route_request(RTM_ADD, everything, route->index,
+                                                     route->gateway ? &*route->gateway : nullptr, true);
+            if (!error)
+            {
+                owned.emplace_back(version, *route);
+            }
+            else if (error != std::errc::file_exists) // the system's own scoped route: leave it alone
+            {
+                return error;
+            }
+        }
+        return {};
+    }
+};
 #endif
 } // namespace
 
@@ -187,6 +232,21 @@ std::expected<implementation_ptr, std::error_code> create_device(const device_co
         {
             return fail(error);
         }
+    }
+    auto pins = std::make_shared<egress_pins>();
+    pins->self = impl->index;
+    for (auto version : {ip_version::v4, ip_version::v6})
+    {
+        if (std::ranges::any_of(config.routes, [&](const ip_prefix& p) { return p.address.version == version; }))
+        {
+            pins->families.push_back(version);
+        }
+    }
+    impl->on_close = [pins] { pins->remove(); };
+    impl->egress_update = [pins] { return pins->update(); };
+    if (auto error = pins->update())
+    {
+        return fail(error);
     }
     return impl; // closing the control socket destroys the interface and its routes
 #else

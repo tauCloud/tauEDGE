@@ -6,6 +6,7 @@
 
 #if (defined(__APPLE__) && TARGET_OS_OSX) || defined(__FreeBSD__)
 
+#include "bsd_route.hpp"
 #include "route_impl.hpp"
 
 #include <algorithm>
@@ -90,7 +91,8 @@ bool all_zero(const ip_address& address) noexcept
 }
 } // namespace
 
-std::expected<egress_interface, std::error_code> default_interface(ip_version version, std::uint32_t exclude_index)
+std::expected<detail::bsd_default_route, std::error_code> detail::find_default_route(ip_version version,
+                                                                               std::uint32_t exclude_index)
 {
     const int family = version == ip_version::v4 ? AF_INET : AF_INET6;
     int mib[6] = {CTL_NET, PF_ROUTE, 0, family, NET_RT_DUMP, 0};
@@ -135,7 +137,7 @@ std::expected<egress_interface, std::error_code> default_interface(ip_version ve
         if (usable)
         {
             std::optional<ip_address> destination;
-            std::optional<ip_address> gateway;
+            std::optional<sockaddr_storage> gateway;
             std::optional<ip_address> netmask;
             bool has_netmask = false;
             std::size_t at = offset + sizeof(rt_msghdr);
@@ -150,9 +152,12 @@ std::expected<egress_interface, std::error_code> default_interface(ip_version ve
                 {
                     destination = address_of(address, version);
                 }
-                else if (bit == RTAX_GATEWAY && address->sa_family == family)
+                else if (bit == RTAX_GATEWAY && (header.rtm_flags & RTF_GATEWAY) && address->sa_family == family &&
+                         address->sa_len <= sizeof(sockaddr_storage))
                 {
-                    gateway = address_of(address, version);
+                    sockaddr_storage raw{};
+                    std::memcpy(&raw, address, address->sa_len);
+                    gateway = raw;
                 }
                 else if (bit == RTAX_NETMASK)
                 {
@@ -163,15 +168,40 @@ std::expected<egress_interface, std::error_code> default_interface(ip_version ve
             }
             const bool is_default =
                 destination && all_zero(*destination) && (!has_netmask || (netmask && all_zero(*netmask)));
-            char name[IF_NAMESIZE] = {};
-            if (is_default && ::if_indextoname(header.rtm_index, name))
+            if (is_default)
             {
-                return egress_interface{name, header.rtm_index, gateway};
+                return detail::bsd_default_route{header.rtm_index, gateway};
             }
         }
         offset = next;
     }
     return std::unexpected(std::make_error_code(std::errc::network_unreachable));
+}
+
+std::expected<egress_interface, std::error_code> default_interface(ip_version version, std::uint32_t exclude_index)
+{
+    auto route = detail::find_default_route(version, exclude_index);
+    if (!route)
+    {
+        return std::unexpected(route.error());
+    }
+    char name[IF_NAMESIZE] = {};
+    if (!::if_indextoname(route->index, name))
+    {
+        return std::unexpected(os_error());
+    }
+    egress_interface out{name, route->index, std::nullopt};
+    if (route->gateway)
+    {
+        out.gateway = address_of(reinterpret_cast<const sockaddr*>(&*route->gateway), version);
+        if (out.gateway && version == ip_version::v6 && out.gateway->bytes[0] == 0xfe &&
+            (out.gateway->bytes[1] & 0xc0) == 0x80)
+        {
+            out.gateway->bytes[2] = 0; // the kernel embeds the link-local scope here
+            out.gateway->bytes[3] = 0;
+        }
+    }
+    return out;
 }
 
 std::error_code bind_to_interface(native_socket socket, ip_version family, std::uint32_t interface_index)

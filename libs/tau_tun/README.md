@@ -78,8 +78,12 @@ The tunnel's own sockets must not loop back into the device:
 - `default_interface(version, device.index())` finds the interface of the system's default route (the /1
   halves do not hide it), and `bind_to_interface()` pins a socket to it: `SO_BINDTODEVICE` on Linux,
   `IP_BOUND_IF`/`IPV6_BOUND_IF` on macOS, `IP_UNICAST_IF`/`IPV6_UNICAST_IF` on Windows.
+- On macOS a socket bound with `IP_BOUND_IF` only finds a route through a default route scoped to its interface
+  (`RTF_IFSCOPE`), which the system does not add for the primary interface. The device adds one for the current
+  default interface and removes it on close; a crash leaves it behind, which only affects sockets bound there.
 - `route_monitor` (rtnetlink groups, a `PF_ROUTE` socket, or `NotifyRouteChange2`) wakes the caller when routes,
-  links or addresses change, so it can look the interface up again and rebind.
+  links or addresses change: call `device::update_egress()` (moves the macOS scoped route), then
+  `default_interface()` again, and rebind.
 - Linux can use policy routing instead (`device_config::policy_routing`, as wg-quick does): the routes go into
   their own table, a rule sends every packet without the fwmark there, and a `suppress_prefixlength 0` rule
   keeps more specific main-table routes. Sockets marked with `set_socket_mark()` need no rebinding when the
@@ -87,8 +91,8 @@ The tunnel's own sockets must not loop back into the device:
 - Android and iOS: `VpnService.protect()` and the Network Extension do this; the functions report
   `operation_not_supported`.
 
-Routes disappear with the interface on every platform, so a crash leaves nothing behind except Linux policy
-rules (cleaned up as above).
+Routes into the device disappear with the interface on every platform. A crash leaves Linux policy rules
+(cleaned up as above) and the macOS scoped default route.
 
 ## Performance
 

@@ -295,6 +295,9 @@ void check_full_tunnel(const device_config& config, const egress_interface& phys
     // window short and send nothing: the runner's own connections just retransmit afterwards.
     auto dev = device::create(config);
     REQUIRE_MESSAGE(dev, (dev ? "" : dev.error().message()));
+    // What a caller does after route_monitor reports a change (here nothing changed: it re-pins the same route).
+    const auto pinned = dev->update_egress();
+    CHECK_MESSAGE(!pinned, pinned.message());
     const auto v4_inside = source_for("1.1.1.1");
     const auto v4_excluded = source_for("9.9.9.9");
     const auto v4_bound = source_for("1.1.1.1", [&](socket_type s, ip_version family) {
