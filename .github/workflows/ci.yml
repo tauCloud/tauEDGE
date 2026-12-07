@@ -100,8 +100,8 @@ jobs:
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           & $binary.FullName 1024
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($kib in 1024, 4096) {
-            & $binary.FullName 1024 1 "socket-buffer=$kib"
+          foreach ($mtu in 4000, 9000) {
+            & $binary.FullName 1024 1 "mtu=$mtu"
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
 

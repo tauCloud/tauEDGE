@@ -4,7 +4,8 @@
 //   tau_tun_device_bench [MiB=1024] [offload=1] [option=value...]
 //
 // Options: utun-pending=N (macOS) overrides how many packets utun lets wait in its control socket;
-// socket-buffer=KiB fixes the kernel sockets' send and receive buffers (which turns off their autotuning).
+// socket-buffer=KiB fixes the kernel sockets' send and receive buffers (which turns off their autotuning);
+// mtu=N sets the device MTU (1500 by default).
 //
 // Needs root/administrator (and wintun.dll beside the binary on Windows). Creates a device with 10.80.0.1/24
 // and routes 10.81.0.0/24 into it. Upload: a kernel socket sends to 10.81.0.1:9000, where the stack discards
@@ -528,6 +529,7 @@ int main(int argc, char** argv)
     const bool offload = argc > 2 ? std::atoi(argv[2]) != 0 : true;
     long utun_pending = 0;
     int socket_buffer = 0;
+    unsigned long mtu = 1500;
     for (int i = 3; i < argc; ++i)
     {
         const std::string_view arg = argv[i];
@@ -538,6 +540,10 @@ int main(int argc, char** argv)
         else if (arg.starts_with("socket-buffer="))
         {
             socket_buffer = static_cast<int>(std::strtol(argv[i] + 14, nullptr, 10)) * 1024;
+        }
+        else if (arg.starts_with("mtu="))
+        {
+            mtu = std::strtoul(argv[i] + 4, nullptr, 10);
         }
         else
         {
@@ -556,7 +562,7 @@ int main(int argc, char** argv)
 #elif defined(_WIN32)
     config.name = "tauEDGE-bench";
 #endif
-    config.mtu = 1500;
+    config.mtu = static_cast<std::uint16_t>(mtu);
     config.offload = offload;
     config.addresses = {*ip_prefix::parse("10.80.0.1/24")};
     config.routes = {*ip_prefix::parse("10.81.0.0/24")};
