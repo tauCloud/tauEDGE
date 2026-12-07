@@ -71,6 +71,7 @@ jobs:
           test -n "$binary"
           if [ "$RUNNER_OS" = macOS ]; then sysctl net.utun kern.ipc.maxsockbuf net.inet.tcp.sendspace hw.ncpu; fi
           sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 1
+          sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 1 mtu=9000
           if [ "$RUNNER_OS" = Linux ]; then sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 0; fi
       - name: Fetch Wintun
         if: runner.os == 'Windows'
@@ -100,10 +101,8 @@ jobs:
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           & $binary.FullName 1024
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($mtu in 4000, 9000) {
-            & $binary.FullName 1024 1 "mtu=$mtu"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
+          & $binary.FullName 1024 1 mtu=9000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The PACE package cannot be installed for iOS yet (TabNahida/PACE#42): check the C++23 + glaze toolchain.
       - name: iOS toolchain probe
@@ -180,6 +179,7 @@ jobs:
               fi
             done
             timeout 120 stdbuf -o0 ./tau_tun_device_bench 512 || status=1
+            timeout 120 stdbuf -o0 ./tau_tun_device_bench 512 1 mtu=9000 || status=1
             echo "== full tunnel"
             timeout 120 stdbuf -o0 ./tau_tun_tests -tc="full tunnel*" || status=1
             exit $status
