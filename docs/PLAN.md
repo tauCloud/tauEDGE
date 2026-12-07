@@ -175,6 +175,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 - **防路由回环**：出站 socket 绑定物理网卡，或打 fwmark。
 - **退出时恢复路由和 DNS**；崩溃后下次启动先清理残留。
 - **包 I/O**：批量读写，借用 buffer 实现零拷贝。
+- **内层 MTU**（v3.11）：代理模式（包在 `tau_tun` 协议栈里终结）下，edge 的 TUN 入口默认 MTU 9000（与 sing-box 相同）。内层 MTU 不受外层路径限制，而每个平台的设备路径都按包数受限，在同一轮 CI 里，MTU 9000 让各平台的吞吐提高到 MTU 1500 时的 1.3–5 倍（见 6.2 的“测试与性能”）。VPN 模式（`tau_vpn` 转发 IP 包）的 MTU 必须适配外层路径，另行计算。
 
 ### 6.2 协议栈
 
@@ -241,13 +242,21 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
   - 修复：拆分 TSO/USO 包时最后一段在拷出前就被释放（use-after-free）。TCP 靠重传掩盖了这个问题，UDP 每 20 个丢 1 个。
   - 真实设备吞吐基准（`tau_tun_device_bench`，CI 每次跑），1 GiB、MTU 1500：
 
-    | 平台 | 上传（内核→栈） | 下载（栈→内核） |
-    |---|---|---|
-    | Linux，offload 开 | 4.1 Gbit/s | 11.6 Gbit/s |
-    | Linux，offload 关 | 3.1 Gbit/s | 3.0 Gbit/s |
-    | Windows（Wintun） | 8.5 Gbit/s | 3.5 Gbit/s |
-    | macOS（utun） | 5.1 Gbit/s | 7.6 Gbit/s |
-    | FreeBSD 14.3 虚拟机（512 MiB） | 5.7 Gbit/s | 4.1 Gbit/s |
+    | 平台 | 上传（内核→栈），MTU 1500 | 下载（栈→内核），MTU 1500 | 上传，MTU 9000 | 下载，MTU 9000 |
+    |---|---|---|---|---|
+    | Linux，offload 开 | 4–8.7 | 11.6–17 | 19.3 | 24.5 |
+    | Linux，offload 关 | 3.1–7.0 | 3.0–5.9 | | |
+    | Windows（Wintun） | 5.6–11 | 1.8–3.7 | 10–15 | 5.3–18 |
+    | macOS（utun） | 3.5–5.1 | 7–7.6 | 13.3 | 25.6 |
+    | FreeBSD 14.3 虚拟机（512 MiB） | 5.7–7.2 | 4.1–6.5 | 21.9 | 13.0 |
+
+    单位 Gbit/s，区间是多次 CI 运行的结果，共享 runner 波动很大。
+  - Windows 下载（栈→内核）偏慢，原因在 Wintun 内核侧，不在协议栈。
+    - Wintun 用一个最低优先级的内核线程消费发送环，每次只向 NDIS 提交一个包，Windows TCP 的接收处理也在这次提交里同步完成。
+    - 实测这条路径的上限约为每秒 19 万个包：栈线程 CPU 只有 30% 左右，在途数据一直等于对端窗口，没有重传。
+    - 接收缓冲从自动调优（约 128 KB）固定到 1 MB、4 MB 时，下载分别为 2.2、2.25、2.45 Gbit/s，只是 RTT 从 0.55 ms 涨到 7.6 ms，环也满了，说明放大窗口只会加长队列。
+    - MTU 4000 时为 5.2 Gbit/s（每秒 17 万包），MTU 9000 时为 5.3–18 Gbit/s。由此定下代理模式默认 MTU 9000（6.1）。
+    - 协议栈新增 `tcp_get_status()`，类似 TCP_INFO：按连接给出 cwnd、在途字节、对端窗口、RTT 和重传数。基准用它采样下载连接。
   - macOS 上传原来只有 0.6 Gbit/s。
     - 原因：utun 在控制 socket 里有 `UTUN_OPT_MAX_PENDING_PACKETS` 个包待读时会暂停输出，这个值默认是 1，于是每个包都要等读端取走上一个、接口重新启动后才能发出。基准的诊断输出显示读端每次唤醒只拿到 1.3 个包，内核 TCP 没有丢包，但排队时延有 29 ms。
     - 上限也不能太高：XNU 每入队、每读一个包都要逐个数一遍待读的包。
@@ -262,7 +271,6 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     - M9 剩下的是 FreeBSD 上的 PACE 包和 edge 整体。
 - **未做**：
   - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
-  - Windows 下载（栈→内核）只有 2.3–3.8 Gbit/s：栈线程 CPU 约 30%，每次唤醒只读到约 1 个 ACK，时间花在等待上。原因待查。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。

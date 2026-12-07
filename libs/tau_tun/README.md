@@ -118,25 +118,54 @@ Routes into the device disappear with the interface on every platform. A crash l
 
 ## Performance
 
-`tau_tun_device_bench [MiB] [offload] [utun-pending]` (root/administrator) runs kernel TCP through a real device
-into the stack and back, and reports per direction the stack thread's CPU use, packets per wakeup, the time per
-device read, the kernel socket's congestion window and retransmissions, and the interface's drop counters. CI
-runners, 1 GiB each way at MTU 1500 (runs on shared runners vary by up to half):
+`tau_tun_device_bench [MiB] [offload] [mtu=N] [socket-buffer=KiB] [utun-pending=N]` (root/administrator) runs
+kernel TCP through a real device into the stack and back. Per direction it reports:
+- the stack thread's CPU use, packets per wakeup, and time per device read and write;
+- the kernel socket's congestion window and retransmissions (Linux, macOS);
+- the stack connection's window, flight and RTT (`tcp_get_status()`);
+- the interface's drop counters (macOS, FreeBSD).
 
-| Runner | Upload (kernel → stack) | Download (stack → kernel) |
-|---|---|---|
-| Linux, offload on | 4.1 Gbit/s | 11.6 Gbit/s |
-| Linux, offload off | 3.1 Gbit/s | 3.0 Gbit/s |
-| Windows (Wintun) | 8.5 Gbit/s | 3.5 Gbit/s |
-| macOS (utun) | 5.1 Gbit/s | 7.6 Gbit/s |
-| FreeBSD 14.3 VM (tun, 512 MiB) | 5.7 Gbit/s | 4.1 Gbit/s |
+CI runners, 1 GiB each way, in Gbit/s. Ranges cover several runs, which vary a lot on shared runners:
 
-macOS upload used to run at 0.6 Gbit/s. utun stops its output queue while `UTUN_OPT_MAX_PENDING_PACKETS` packets
-wait in the control socket, and that limit starts at 1: each packet waited for the reader to take the previous
-one and for the interface to restart (1.3 packets per reader wakeup, no losses, 29 ms of queueing in the
-kernel). A high limit is as slow, because XNU counts the waiting packets one by one for every packet queued and
-read. The device sets 16; a sweep gave 2.8 Gbit/s at 4, 5.9 at 8 and 16, 4.7 at 32, 3.4 at 128 and 0.6 at 1024.
-The reader is now CPU-bound on one `recv` per packet (about 1.2 µs).
+| Runner | Upload (kernel → stack), MTU 1500 | Download (stack → kernel), MTU 1500 | Upload, MTU 9000 | Download, MTU 9000 |
+|---|---|---|---|---|
+| Linux, offload on | 4–8.7 | 11.6–17 | 19.3 | 24.5 |
+| Linux, offload off | 3.1–7.0 | 3.0–5.9 | | |
+| Windows (Wintun) | 5.6–11 | 1.8–3.7 | 10–15 | 5.3–18 |
+| macOS (utun) | 3.5–5.1 | 7–7.6 | 13.3 | 25.6 |
+| FreeBSD 14.3 VM (tun, 512 MiB) | 5.7–7.2 | 4.1–6.5 | 21.9 | 13.0 |
+
+Every device path is bound by packets per second, so an application whose packets end in this stack (a proxy)
+gains most from a large MTU: nothing outside the machine sees it.
+
+macOS upload used to run at 0.6 Gbit/s.
+- **Cause**: utun stops its output queue while `UTUN_OPT_MAX_PENDING_PACKETS` packets wait in the control socket,
+  and that limit starts at 1. Each packet waited for the reader to take the previous one and for the interface
+  to restart. The benchmark showed 1.3 packets per reader wakeup, no losses, and 29 ms of queueing in the kernel.
+- **Why the limit cannot simply be large**: XNU counts the waiting packets one by one for every packet queued
+  and read, so a high limit is as slow.
+- **Fix**: the device sets 16. Sweep results:
+
+  | Limit | Upload |
+  |---|---|
+  | 4 | 2.8 Gbit/s |
+  | 8 | 5.9 Gbit/s |
+  | 16 | 5.9 Gbit/s |
+  | 32 | 4.7 Gbit/s |
+  | 128 | 3.4 Gbit/s |
+  | 1024 | 0.6 Gbit/s |
+
+- **Now**: the reader is CPU-bound on one `recv` per packet (about 1.2 µs).
+
+The slow Windows download is in Wintun, not in the stack.
+- **Where the time goes**: one lowest-priority kernel thread drains the send ring. It hands NDIS one packet at a
+  time, and Windows' TCP receive runs inside that call. This caps the path at about 190k packets a second.
+- **What the benchmark shows**: the stack thread idles at about 30% CPU, and its flight always equals the
+  peer's window, with no retransmissions.
+- **Larger windows only lengthen the queue**: fixing the receiver's buffer at 1 MB or 4 MB instead of
+  autotuning (about 128 KB) moved the download from 2.2 to only 2.25 and 2.45 Gbit/s. Meanwhile the RTT grew
+  from 0.55 to 7.6 ms and the ring filled.
+- **Larger packets help**: MTU 4000 gives 5.2 Gbit/s.
 
 
 `xmake build tau_tun_bench && xmake run tau_tun_bench [MiB] [mtu] [idle connections]` pushes a bulk transfer
