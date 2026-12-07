@@ -506,6 +506,19 @@ TEST_CASE("a receiver that stops reading closes the window without timing out")
     CHECK(net.b.net.tcp_readable(b_id) == 16 * 1024);
     // Everything was queued and FIN requested; the FIN waits behind the closed window.
     CHECK(net.a.net.tcp_get_state(a_id) == tcp_state::fin_wait_1);
+    const auto sender_status = net.a.net.tcp_get_status(a_id);
+    REQUIRE(sender_status);
+    CHECK(sender_status->state == tcp_state::fin_wait_1);
+    CHECK(sender_status->send_window == 0);
+    CHECK(sender_status->send_buffered == 200'000 - 16 * 1024);
+    CHECK(sender_status->cwnd >= sender_status->smss);
+    CHECK(sender_status->srtt > 0us);
+    CHECK(sender_status->segments_sent > 0);
+    const auto receiver_status = net.b.net.tcp_get_status(b_id);
+    REQUIRE(receiver_status);
+    CHECK(receiver_status->receive_buffered == 16 * 1024);
+    CHECK(receiver_status->receive_window == 0);
+    CHECK_FALSE(net.a.net.tcp_get_status(a_id + 1000));
 
     b_reading = true;
     drain(net.b.net, b_id, received, net.now);

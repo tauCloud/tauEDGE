@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -97,15 +98,17 @@ struct activity
     std::atomic<std::uint64_t> packets_written{0};
     std::atomic<std::uint64_t> read_ns{0};  // wall time inside device reads
     std::atomic<std::uint64_t> input_ns{0}; // wall time inside stack input
+    std::atomic<std::uint64_t> write_ns{0}; // wall time inside device writes, waits for room included
+    std::atomic<std::uint64_t> write_full{0}; // writes refused because the device queue was full
 
     struct snapshot
     {
-        std::uint64_t cpu_ns, wakeups, packets_read, packets_written, read_ns, input_ns;
+        std::uint64_t cpu_ns, wakeups, packets_read, packets_written, read_ns, input_ns, write_ns, write_full;
     };
     snapshot take() const
     {
         return {cpu_ns.load(), wakeups.load(), packets_read.load(), packets_written.load(), read_ns.load(),
-                input_ns.load()};
+                input_ns.load(), write_ns.load(), write_full.load()};
     }
 };
 
@@ -222,6 +225,10 @@ void report(const char* direction, std::chrono::steady_clock::duration elapsed, 
                 wakeups ? static_cast<double>(read) / static_cast<double>(wakeups) : 0.0,
                 static_cast<unsigned long long>(after.packets_written - before.packets_written),
                 per_packet(after.read_ns - before.read_ns) / 1000, per_packet(after.input_ns - before.input_ns) / 1000);
+    const auto written = after.packets_written - before.packets_written;
+    std::printf("  %s: per packet written %.2f us, device queue full %llu times\n", direction,
+                written ? static_cast<double>(after.write_ns - before.write_ns) / static_cast<double>(written) / 1000 : 0.0,
+                static_cast<unsigned long long>(after.write_full - before.write_full));
     if (tcp.valid)
     {
         std::printf("  %s: kernel TCP %llu packets, %llu retransmitted, srtt %llu us (var %llu), cwnd %llu "
@@ -248,6 +255,44 @@ void report(const char* direction, std::chrono::steady_clock::duration elapsed, 
     }
 }
 
+// The stack's view of the download connection, sampled while it sends.
+struct sender_trace
+{
+    std::uint64_t samples = 0;
+    std::uint64_t cwnd_sum = 0, flight_sum = 0, window_sum = 0;
+    std::uint32_t cwnd_max = 0, flight_max = 0, window_min = ~std::uint32_t{0};
+    std::optional<tcp_status> last;
+
+    void add(const tcp_status& status)
+    {
+        ++samples;
+        cwnd_sum += status.cwnd;
+        flight_sum += status.in_flight;
+        window_sum += status.send_window;
+        cwnd_max = std::max(cwnd_max, status.cwnd);
+        flight_max = std::max(flight_max, status.in_flight);
+        window_min = std::min(window_min, status.send_window);
+        last = status;
+    }
+
+    void print() const
+    {
+        if (!samples || !last)
+        {
+            return;
+        }
+        std::printf("  download: stack TCP cwnd avg %llu max %u, in flight avg %llu max %u, peer window avg %llu min "
+                    "%u; srtt %lld us (var %lld), %llu segments, %llu retransmitted, ssthresh %s\n",
+                    static_cast<unsigned long long>(cwnd_sum / samples), cwnd_max,
+                    static_cast<unsigned long long>(flight_sum / samples), flight_max,
+                    static_cast<unsigned long long>(window_sum / samples), window_min,
+                    static_cast<long long>(last->srtt.count()), static_cast<long long>(last->rttvar.count()),
+                    static_cast<unsigned long long>(last->segments_sent),
+                    static_cast<unsigned long long>(last->retransmissions),
+                    last->ssthresh ? std::to_string(*last->ssthresh).c_str() : "none");
+    }
+};
+
 // The stack side: discards what arrives on the upload port, sends `total` bytes on the download port.
 class service
 {
@@ -264,6 +309,12 @@ public:
     {
         stop_ = true;
         thread_.join();
+    }
+
+    sender_trace trace() const
+    {
+        std::lock_guard lock(trace_mutex_);
+        return trace_;
     }
 
 private:
@@ -300,6 +351,11 @@ private:
         }
         if (sender_ && sent_ >= total_)
         {
+            if (auto status = stack_.tcp_get_status(*sender_))
+            {
+                std::lock_guard lock(trace_mutex_);
+                trace_.add(*status);
+            }
             stack_.tcp_shutdown(*sender_, now);
             sender_.reset();
         }
@@ -373,6 +429,15 @@ private:
                 }
             }
             pump(now);
+            if (sender_ && now >= next_sample_)
+            {
+                next_sample_ = now + 20ms;
+                if (auto status = stack_.tcp_get_status(*sender_))
+                {
+                    std::lock_guard lock(trace_mutex_);
+                    trace_.add(*status);
+                }
+            }
             outgoing.clear();
             while (auto packet = stack_.pop_output())
             {
@@ -380,6 +445,7 @@ private:
             }
             views.assign(outgoing.begin(), outgoing.end());
             std::size_t written = 0;
+            const auto write_start = std::chrono::steady_clock::now();
             for (int attempt = 0; attempt < 1000 && written < views.size(); ++attempt)
             {
                 if (auto n = device_.write_batch(std::span(views).subspan(written)))
@@ -388,8 +454,15 @@ private:
                 }
                 else
                 {
+                    stats_.write_full.fetch_add(1, std::memory_order_relaxed);
                     std::this_thread::sleep_for(50us);
                 }
+            }
+            if (!views.empty())
+            {
+                stats_.write_ns.fetch_add(static_cast<std::uint64_t>(std::chrono::nanoseconds(
+                                              std::chrono::steady_clock::now() - write_start).count()),
+                                          std::memory_order_relaxed);
             }
             stats_.packets_written.fetch_add(written, std::memory_order_relaxed);
             for (auto& packet : outgoing)
@@ -406,6 +479,9 @@ private:
     std::size_t total_;
     std::size_t sent_ = 0;
     std::optional<connection_id> sender_;
+    time_point next_sample_{};
+    mutable std::mutex trace_mutex_;
+    sender_trace trace_;
     std::vector<std::byte> chunk_ = std::vector<std::byte>(256 * 1024, std::byte{0x5a});
     std::atomic<bool> stop_{false};
     std::thread thread_;
@@ -550,6 +626,7 @@ int main(int argc, char** argv)
                     static_cast<unsigned long long>(stats.offload_writes));
         report("upload", upload, stats_up, stats_up_end, tcp_up, &trace, if_up, if_up_end);
         report("download", download, stats_down, stats_down_end, tcp_down, nullptr, if_down, if_down_end);
+        stack_side.trace().print();
     }
     dev->close();
 #ifdef _WIN32

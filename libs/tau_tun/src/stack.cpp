@@ -123,6 +123,8 @@ struct connection
     bool have_rtt = false;
     std::optional<std::pair<std::uint32_t, time_point>> rtt_probe;
     unsigned retransmits = 0;
+    std::uint64_t segments_sent = 0;
+    std::uint64_t retransmitted_segments = 0;
 
     // Congestion control: slow start and recovery as NewReno; congestion avoidance per tcp_config::congestion.
     detail::cubic cubic;
@@ -485,6 +487,7 @@ struct stack::implementation
     void send_segment(connection& c, std::uint32_t seq, std::uint8_t flags, std::span<const std::byte> payload,
                       bool syn_options = false)
     {
+        ++c.segments_sent;
         tcp_header header;
         header.seq = seq;
         header.flags = flags;
@@ -665,6 +668,7 @@ struct stack::implementation
         if (retransmission)
         {
             ++stats.tcp_retransmissions;
+            ++c.retransmitted_segments;
         }
         else if (!c.rtt_probe)
         {
@@ -2062,6 +2066,7 @@ struct stack::implementation
         }
         ++c.retransmits;
         ++stats.tcp_retransmissions;
+        ++c.retransmitted_segments;
         c.rto = std::min(c.rto * 2, duration_cast<microseconds>(config.tcp.max_rto));
         c.rtt_probe.reset(); // Karn's algorithm
         c.rto_deadline = now + c.rto;
@@ -2428,6 +2433,35 @@ std::optional<tcp_state> stack::tcp_get_state(connection_id id) const
 {
     const auto* c = impl_->owned(id);
     return c ? std::optional(c->state) : std::nullopt;
+}
+
+std::optional<tcp_status> stack::tcp_get_status(connection_id id) const
+{
+    const auto* c = impl_->owned(id);
+    if (!c)
+    {
+        return std::nullopt;
+    }
+    tcp_status status;
+    status.state = c->state;
+    status.smss = c->smss;
+    status.cwnd = c->cwnd;
+    if (c->ssthresh != std::numeric_limits<std::uint32_t>::max())
+    {
+        status.ssthresh = c->ssthresh;
+    }
+    status.in_flight = c->snd_max - c->snd_una;
+    status.send_window = c->snd_wnd;
+    status.send_buffered = c->send_buffer.size();
+    status.receive_window = c->advertised_window;
+    status.receive_buffered = c->receive_buffer.size();
+    status.srtt = c->srtt;
+    status.rttvar = c->rttvar;
+    status.rto = c->rto;
+    status.in_recovery = c->in_recovery;
+    status.segments_sent = c->segments_sent;
+    status.retransmissions = c->retransmitted_segments;
+    return status;
 }
 
 bool stack::tcp_eof(connection_id id) const

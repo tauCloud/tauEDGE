@@ -189,6 +189,26 @@ struct stack_statistics
     std::uint64_t icmp_errors_sent = 0; ///< icmp_unreachable() and tcp_reject() with a reason.
 };
 
+/// One TCP connection's state for diagnostics, in the manner of TCP_INFO.
+struct tcp_status
+{
+    tcp_state state = tcp_state::closed;
+    std::uint16_t smss = 0;
+    std::uint32_t cwnd = 0;                ///< Congestion window, bytes.
+    std::optional<std::uint32_t> ssthresh; ///< None until the first congestion event.
+    std::uint32_t in_flight = 0;           ///< Sent and not yet acknowledged.
+    std::uint32_t send_window = 0;         ///< The peer's advertised window.
+    std::size_t send_buffered = 0;         ///< Accepted by tcp_send() and not yet acknowledged.
+    std::uint32_t receive_window = 0;      ///< The window last advertised to the peer.
+    std::size_t receive_buffered = 0;      ///< Received and not yet read.
+    std::chrono::microseconds srtt{0};
+    std::chrono::microseconds rttvar{0};
+    std::chrono::microseconds rto{0};
+    bool in_recovery = false;
+    std::uint64_t segments_sent = 0; ///< Every segment, retransmissions and pure ACKs included.
+    std::uint64_t retransmissions = 0;
+};
+
 /// Which of `count` stacks should handle a packet read from the device, for one stack per thread (count > 0).
 /// Every packet of a flow lands in the same stack:
 /// - TCP by its device-side and remote endpoints;
@@ -257,6 +277,7 @@ public:
     void tcp_abort(connection_id id);
 
     [[nodiscard]] std::optional<tcp_state> tcp_get_state(connection_id id) const;
+    [[nodiscard]] std::optional<tcp_status> tcp_get_status(connection_id id) const;
     /// The peer finished sending and every byte has been read.
     [[nodiscard]] bool tcp_eof(connection_id id) const;
     [[nodiscard]] std::size_t tcp_readable(connection_id id) const;
