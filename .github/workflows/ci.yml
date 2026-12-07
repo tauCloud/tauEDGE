@@ -100,6 +100,10 @@ jobs:
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           & $binary.FullName 1024
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($kib in 1024, 4096) {
+            & $binary.FullName 1024 1 "socket-buffer=$kib"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
 
       # The PACE package cannot be installed for iOS yet (TabNahida/PACE#42): check the C++23 + glaze toolchain.
       - name: iOS toolchain probe

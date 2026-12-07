@@ -1,9 +1,10 @@
 // Kernel TCP through a real TUN device and the userspace stack, in both directions: what a tunnel built on
 // tau_tun can carry on this machine (the kernel's TCP, the device, and the stack in one thread).
 //
-//   tau_tun_device_bench [MiB=1024] [offload=1] [utun-pending]
+//   tau_tun_device_bench [MiB=1024] [offload=1] [option=value...]
 //
-// utun-pending (macOS) overrides how many packets utun lets wait in its control socket.
+// Options: utun-pending=N (macOS) overrides how many packets utun lets wait in its control socket;
+// socket-buffer=KiB fixes the kernel sockets' send and receive buffers (which turns off their autotuning).
 //
 // Needs root/administrator (and wintun.dll beside the binary on Windows). Creates a device with 10.80.0.1/24
 // and routes 10.81.0.0/24 into it. Upload: a kernel socket sends to 10.81.0.1:9000, where the stack discards
@@ -26,6 +27,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -487,7 +489,7 @@ private:
     std::thread thread_;
 };
 
-socket_type connect_to(std::uint16_t port)
+socket_type connect_to(std::uint16_t port, int socket_buffer)
 {
     sockaddr_in address{};
     address.sin_family = AF_INET;
@@ -496,6 +498,14 @@ socket_type connect_to(std::uint16_t port)
     for (int attempt = 0; attempt < 50; ++attempt)
     {
         const socket_type s = ::socket(AF_INET, SOCK_STREAM, 0);
+        if (socket_buffer > 0)
+        {
+            for (int option : {SO_SNDBUF, SO_RCVBUF})
+            {
+                (void)::setsockopt(s, SOL_SOCKET, option, reinterpret_cast<const char*>(&socket_buffer),
+                                   sizeof(socket_buffer));
+            }
+        }
         if (::connect(s, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) == 0)
         {
             return s;
@@ -516,6 +526,25 @@ int main(int argc, char** argv)
 {
     const std::size_t megabytes = argc > 1 ? std::strtoull(argv[1], nullptr, 10) : 1024;
     const bool offload = argc > 2 ? std::atoi(argv[2]) != 0 : true;
+    long utun_pending = 0;
+    int socket_buffer = 0;
+    for (int i = 3; i < argc; ++i)
+    {
+        const std::string_view arg = argv[i];
+        if (arg.starts_with("utun-pending="))
+        {
+            utun_pending = std::strtol(argv[i] + 13, nullptr, 10);
+        }
+        else if (arg.starts_with("socket-buffer="))
+        {
+            socket_buffer = static_cast<int>(std::strtol(argv[i] + 14, nullptr, 10)) * 1024;
+        }
+        else
+        {
+            std::fprintf(stderr, "unknown option %s\n", argv[i]);
+            return 2;
+        }
+    }
     const std::size_t total = megabytes * 1024 * 1024;
 #ifdef _WIN32
     WSADATA wsa;
@@ -538,9 +567,9 @@ int main(int argc, char** argv)
         return 1;
     }
 #if defined(__APPLE__)
-    if (argc > 3)
+    if (utun_pending > 0)
     {
-        const std::uint32_t pending = static_cast<std::uint32_t>(std::strtoul(argv[3], nullptr, 10));
+        const auto pending = static_cast<std::uint32_t>(utun_pending);
         if (::setsockopt(dev->wait_handle(), 2 /* SYSPROTO_CONTROL */, 16 /* UTUN_OPT_MAX_PENDING_PACKETS */, &pending,
                          sizeof(pending)) != 0)
         {
@@ -555,7 +584,7 @@ int main(int argc, char** argv)
         service stack_side(*dev, total, thread_stats);
 
         // Upload: kernel -> device -> stack.
-        const socket_type up = connect_to(upload_port);
+        const socket_type up = connect_to(upload_port, socket_buffer);
         if (up == bad_socket)
         {
             std::fprintf(stderr, "upload: connect failed\n");
@@ -588,7 +617,7 @@ int main(int argc, char** argv)
         close_socket(up);
 
         // Download: stack -> device -> kernel.
-        const socket_type down = connect_to(download_port);
+        const socket_type down = connect_to(download_port, socket_buffer);
         if (down == bad_socket)
         {
             std::fprintf(stderr, "download: connect failed\n");
@@ -617,7 +646,11 @@ int main(int argc, char** argv)
             status = 1;
         }
         const auto stats = dev->statistics();
-        std::printf("%s, MTU %u, offload %s: upload %zu MiB in %.2f s = %.2f Gbit/s; download %zu MiB in %.2f s = "
+        if (socket_buffer > 0)
+    {
+        std::printf("socket buffers %d KiB\n", socket_buffer / 1024);
+    }
+    std::printf("%s, MTU %u, offload %s: upload %zu MiB in %.2f s = %.2f Gbit/s; download %zu MiB in %.2f s = "
                     "%.2f Gbit/s; TSO reads %llu, merged writes %llu\n",
                     dev->name().c_str(), dev->mtu(), stats.offload ? "on" : "off", sent >> 20,
                     std::chrono::duration<double>(upload).count(), gbits(sent, upload), received >> 20,
