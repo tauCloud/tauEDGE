@@ -71,6 +71,15 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           sudo perl -e 'alarm 240; exec @ARGV' bash scripts/e2e_tun.sh "$binary"
+      # `tauedge run` as a local proxy (no root): curl through its mixed inbound with socks5h:// and http://, a
+      # blocked domain, a reload that adds an inbound (file watch and SIGHUP), then SIGTERM.
+      - name: Local proxy end to end (POSIX)
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          perl -e 'alarm 240; exec @ARGV' bash scripts/e2e_proxy.sh "$binary"
 
       - name: Build tau_tun standalone
         run: |
@@ -144,6 +153,15 @@ jobs:
           if (-not $binary) { throw 'tauedge.exe not found' }
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           & pwsh -NoProfile -File scripts/e2e_tun.ps1 -Tauedge $binary.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Local proxy end to end (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauedge.exe not found' }
+          & pwsh -NoProfile -File scripts/e2e_proxy.ps1 -Tauedge $binary.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The TUN inbound engine (PACE-driven tau_tun) through a real device, to compare with the bare stack above.
       # Release build in its own directory; later steps configure their own.
