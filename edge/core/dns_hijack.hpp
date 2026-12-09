@@ -12,6 +12,7 @@
 #include <vector>
 
 #include <edge/core/outbound.hpp>
+#include <edge/core/resolver.hpp>
 
 namespace tau::edge
 {
@@ -72,6 +73,26 @@ private:
 
     outbound& via_;
     dns_forwarder_options options_;
+};
+
+/// Answers A and AAAA queries (class IN) from a resolver: the DNS client of edge/route, with its cache and
+/// per-domain servers, or any other. The answer carries the addresses under the question's name with the resolver's
+/// TTL; NXDOMAIN and NODATA pass through. Other queries go to `others`, or get an empty NOERROR answer without it.
+class resolver_query_handler final : public dns_query_handler
+{
+public:
+    explicit resolver_query_handler(resolver& names, dns_query_handler* others = nullptr) noexcept;
+
+    /// Nothing for a message that is not a standard query. Throws std::system_error for a lookup failure other than
+    /// NXDOMAIN and NODATA (dns_hijack then answers SERVFAIL).
+    pace::task<std::optional<std::vector<std::byte>>> answer(
+        const session_meta& session,
+        std::vector<std::byte> query
+    ) override;
+
+private:
+    resolver& names_;
+    dns_query_handler* others_;
 };
 
 /// "1.1.1.1", "1.1.1.1:53", "2606:4700::1111", "[2606:4700::1111]:53". The port defaults to 53. Throws

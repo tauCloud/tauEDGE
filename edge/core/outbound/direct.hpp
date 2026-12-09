@@ -13,6 +13,7 @@
 #include <string_view>
 
 #include <edge/core/outbound.hpp>
+#include <edge/core/resolver.hpp>
 
 namespace tau::edge
 {
@@ -44,11 +45,16 @@ struct direct_options
     bool prefer_ipv6 = false;
     /// Initial loop prevention; replace it later with direct_outbound::set_egress().
     egress_binding egress{};
+    /// Resolves domain destinations (TCP and UDP) instead of PACE's system resolver: the DNS client of edge/route.
+    /// Borrowed; it must outlive the outbound and its sessions. Null keeps PACE's resolver.
+    resolver* name_resolver = nullptr;
+    /// With name_resolver: the strategy passed to it (sing-box `domain_strategy`); nothing uses the resolver's own.
+    std::optional<query_strategy> domain_strategy{};
 };
 
-/// Connects straight to the destination from this host. TCP names resolve through PACE's resolver and connect with
-/// happy eyeballs; UDP sessions are full-cone (one dual-stack socket, any number of peers) and resolve peer names
-/// once per session.
+/// Connects straight to the destination from this host. TCP names resolve through PACE's resolver (or
+/// direct_options::name_resolver) and connect with happy eyeballs; UDP sessions are full-cone (one dual-stack socket,
+/// any number of peers) and resolve peer names once per session.
 class direct_outbound final : public outbound
 {
 public:

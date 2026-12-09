@@ -3,6 +3,7 @@
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
 #include <pace/runtime/operation.hpp>
+#include <pace/runtime/task_group.hpp>
 #include <pace/runtime/this_context.hpp>
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/outbound/direct.hpp>
 #include <tau/tun/address.hpp>
@@ -58,11 +60,112 @@ pace::tcp::connect_options connect_options_for(const egress_binding& egress)
     return options;
 }
 
-pace::task<pace::tcp::stream> connect_tcp(std::string host, std::uint16_t port, pace::client_options options)
+/// RFC 8305's connection attempt delay: the next address is tried when the previous one has not connected yet.
+constexpr std::chrono::milliseconds attempt_delay{250};
+
+/// The addresses with the families alternating, starting with the first address's family (RFC 8305 §4).
+std::vector<std::string> interleave_families(std::vector<std::string> addresses)
+{
+    std::vector<std::string> first;
+    std::vector<std::string> second;
+    std::optional<bool> first_is_v6;
+    for (auto& address : addresses)
+    {
+        const bool v6 = address.find(':') != std::string::npos;
+        if (!first_is_v6)
+        {
+            first_is_v6 = v6;
+        }
+        (v6 == *first_is_v6 ? first : second).push_back(std::move(address));
+    }
+    std::vector<std::string> result;
+    result.reserve(first.size() + second.size());
+    for (std::size_t i = 0; i < std::max(first.size(), second.size()); ++i)
+    {
+        if (i < first.size())
+        {
+            result.push_back(std::move(first[i]));
+        }
+        if (i < second.size())
+        {
+            result.push_back(std::move(second[i]));
+        }
+    }
+    return result;
+}
+
+/// Happy eyeballs over resolved addresses: attempt i starts attempt_delay * i after the first, the first connection
+/// wins and cancels the others. Throws the last attempt's error when none connects.
+pace::task<pace::tcp::stream> race_addresses(
+    std::vector<std::string> addresses,
+    std::uint16_t port,
+    pace::client_options options
+)
+{
+    if (addresses.size() == 1)
+    {
+        co_return co_await pace::tcp::connect(pace::tcp::endpoint{std::move(addresses.front()), port}, options);
+    }
+    std::optional<pace::tcp::stream> winner;
+    std::error_code last = std::make_error_code(std::errc::host_unreachable);
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            for (std::size_t i = 0; i < addresses.size(); ++i)
+            {
+                (void)group.spawn(
+                    [&, i]() -> pace::task<void>
+                    {
+                        if (i > 0)
+                        {
+                            co_await pace::sleep_for(attempt_delay * static_cast<int>(i));
+                        }
+                        try
+                        {
+                            auto connection =
+                                co_await pace::tcp::connect(pace::tcp::endpoint{addresses[i], port}, options);
+                            if (!winner)
+                            {
+                                winner.emplace(std::move(connection));
+                                group.cancel();
+                            }
+                        }
+                        catch (const std::system_error& error)
+                        {
+                            if (!detail::is_cancellation(error.code()))
+                            {
+                                last = error.code();
+                            }
+                        }
+                    }
+                );
+            }
+            co_return;
+        }
+    );
+    if (!winner)
+    {
+        throw std::system_error(last, "direct: no address connected");
+    }
+    co_return std::move(*winner);
+}
+
+pace::task<pace::tcp::stream> connect_tcp(
+    std::string host,
+    std::uint16_t port,
+    pace::client_options options,
+    resolver* names,
+    std::optional<query_strategy> strategy
+)
 {
     if (is_numeric(host))
     {
         co_return co_await pace::tcp::connect(pace::tcp::endpoint{std::move(host), port}, std::move(options));
+    }
+    if (names)
+    {
+        auto found = co_await names->resolve(std::move(host), strategy);
+        co_return co_await race_addresses(interleave_families(std::move(found.addresses)), port, std::move(options));
     }
     // PACE's hostname connect resolves A and AAAA concurrently and races the attempts (happy eyeballs). Its resolver
     // sockets are not bound to the egress: in TUN global mode lookups enter the tunnel and come back out through the
@@ -92,6 +195,8 @@ public:
         , resolve_timeout_(options.resolve_timeout)
         , negative_ttl_(options.negative_resolve_ttl)
         , prefer_ipv6_(options.prefer_ipv6)
+        , names_(options.name_resolver)
+        , strategy_(options.domain_strategy)
     {
     }
 
@@ -206,15 +311,15 @@ private:
         {
             co_return std::nullopt;
         }
-        if (const auto found = names_.find(host); found != names_.end())
+        if (const auto found = names_cache_.find(host); found != names_cache_.end())
         {
             if (clock::now() < found->second.expires)
             {
                 co_return found->second.address;
             }
-            names_.erase(found);
+            names_cache_.erase(found);
         }
-        if (!resolver_)
+        if (!resolver_ && !names_)
         {
             resolver_.emplace(socket_.context());
         }
@@ -222,10 +327,27 @@ private:
         pace::dns::resolution resolution;
         try
         {
-            resolution = co_await pace::with_deadline(
-                pace::deadline::after(resolve_timeout_),
-                resolver_->resolve(host, dual_stack_ ? pace::dns::family::any : pace::dns::family::ipv4)
-            );
+            if (names_)
+            {
+                // Through the node's DNS client: its order already follows the strategy, so keep it.
+                auto found = co_await pace::with_deadline(
+                    pace::deadline::after(resolve_timeout_),
+                    names_->resolve(host, dual_stack_ ? strategy_ : query_strategy::ipv4_only)
+                );
+                for (auto& address : found.addresses)
+                {
+                    const auto type =
+                        address.find(':') != std::string::npos ? pace::dns::family::ipv6 : pace::dns::family::ipv4;
+                    resolution.addresses.push_back({.type = type, .text = std::move(address)});
+                }
+            }
+            else
+            {
+                resolution = co_await pace::with_deadline(
+                    pace::deadline::after(resolve_timeout_),
+                    resolver_->resolve(host, dual_stack_ ? pace::dns::family::any : pace::dns::family::ipv4)
+                );
+            }
         }
         catch (const std::system_error& error)
         {
@@ -243,12 +365,24 @@ private:
                 throw std::system_error(token.error(), "direct UDP resolve");
             }
             log::debug("direct: UDP peer {} did not resolve: {}", host, failure.message());
-            names_[host] = {.address = std::nullopt, .expires = clock::now() + negative_ttl_};
+            names_cache_[host] = {.address = std::nullopt, .expires = clock::now() + negative_ttl_};
             co_return std::nullopt;
         }
-        auto chosen = pick(resolution);
-        names_[host] = {.address = chosen};
+        auto chosen = names_ ? first_usable(resolution) : pick(resolution);
+        names_cache_[host] = {.address = chosen};
         co_return chosen;
+    }
+
+    std::optional<std::string> first_usable(const pace::dns::resolution& resolution) const
+    {
+        for (const auto& address : resolution.addresses)
+        {
+            if (dual_stack_ || address.type == pace::dns::family::ipv4)
+            {
+                return address.text;
+            }
+        }
+        return std::nullopt;
     }
 
     std::optional<std::string> pick(const pace::dns::resolution& resolution) const
@@ -278,9 +412,11 @@ private:
     std::chrono::milliseconds resolve_timeout_;
     std::chrono::milliseconds negative_ttl_;
     bool prefer_ipv6_;
+    resolver* names_;
+    std::optional<query_strategy> strategy_;
     bool closed_ = false;
     std::optional<pace::dns::resolver> resolver_;
-    std::unordered_map<std::string, cached_name> names_;
+    std::unordered_map<std::string, cached_name> names_cache_;
 };
 } // namespace
 
@@ -327,7 +463,7 @@ pace::task<std::unique_ptr<stream>> direct_outbound::connect(const session_meta&
     pace::client_options options{.transport = connect_options_for(*egress)};
     auto connection = co_await pace::with_deadline(
         pace::deadline::after(options_.connect_timeout),
-        connect_tcp(std::move(host), port, std::move(options))
+        connect_tcp(std::move(host), port, std::move(options), options_.name_resolver, options_.domain_strategy)
     );
     try
     {

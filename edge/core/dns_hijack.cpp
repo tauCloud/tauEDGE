@@ -1,3 +1,4 @@
+#include <pace/dns/resolver.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
@@ -14,6 +15,7 @@
 
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/dns_hijack.hpp>
+#include <edge/core/dns_message.hpp>
 #include <edge/core/log.hpp>
 #include <tau/tun/address.hpp>
 
@@ -374,6 +376,66 @@ pace::task<std::vector<std::byte>> dns_forwarder::exchange_tcp(
     }
     remote->close();
     co_return reply;
+}
+
+resolver_query_handler::resolver_query_handler(resolver& names, dns_query_handler* others) noexcept
+    : names_(names)
+    , others_(others)
+{
+}
+
+pace::task<std::optional<std::vector<std::byte>>> resolver_query_handler::answer(
+    const session_meta& session,
+    std::vector<std::byte> query
+)
+{
+    const auto question = dns_wire::parse_query(query);
+    if (!question)
+    {
+        co_return std::nullopt;
+    }
+    const bool address_query =
+        question->klass == 1 && (question->type == dns_wire::type::a || question->type == dns_wire::type::aaaa);
+    if (!address_query)
+    {
+        if (others_)
+        {
+            co_return co_await others_->answer(session, std::move(query));
+        }
+        co_return dns_wire::make_response(query, dns_wire::rcode::no_error);
+    }
+    const bool ipv4 = question->type == dns_wire::type::a;
+    resolved_addresses found;
+    std::error_code failure;
+    try
+    {
+        found = co_await names_.resolve(question->name, ipv4 ? query_strategy::ipv4_only : query_strategy::ipv6_only);
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() != pace::dns::errc::not_found && error.code() != pace::dns::errc::no_data)
+        {
+            throw;
+        }
+        failure = error.code();
+    }
+    if (failure)
+    {
+        const auto code =
+            failure == pace::dns::errc::not_found ? dns_wire::rcode::name_error : dns_wire::rcode::no_error;
+        co_return dns_wire::make_response(query, code);
+    }
+    std::vector<dns_wire::answer_record> answers;
+    const auto ttl = static_cast<std::uint32_t>(std::max<std::chrono::seconds::rep>(found.ttl.count(), 0));
+    for (const auto& text : found.addresses)
+    {
+        auto data = dns_wire::address_rdata(text);
+        if (data && data->size() == (ipv4 ? 4u : 16u))
+        {
+            answers.push_back({.type = question->type, .ttl = ttl, .data = std::move(*data)});
+        }
+    }
+    co_return dns_wire::make_response(query, dns_wire::rcode::no_error, answers);
 }
 
 dns_hijack::dns_hijack(session_handler& inner, dns_query_handler& queries, dns_hijack_options options)
