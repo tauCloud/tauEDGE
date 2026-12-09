@@ -1,6 +1,10 @@
-# Example tauEDGE server node configuration (sections grow with each milestone). See client-proxy.toml for a local
-# proxy with route rules and DNS, and client-tun.toml for a TUN client. Drop-in files in conf.d/ next to this file are
-# merged into it (arrays of tables such as [[inbound]] are appended; other keys may be set in one file only).
+# Example tauEDGE server node configuration (sections grow with each milestone). See server-*.toml for each protocol
+# server on its own, client-*.toml for their clients, client-proxy.toml for a local proxy with route rules and DNS,
+# and client-tun.toml for a TUN client. Drop-in files in conf.d/ next to this file are merged into it (arrays of
+# tables such as [[inbound]] are appended; other keys may be set in one file only).
+#
+# tls/example.pem is a test certificate for localhost signed by tls/example-ca.pem: replace it (and every key, id
+# and password below) before exposing a server. Relative paths are relative to this file.
 
 [node]
 id = "edge-example"
@@ -21,24 +25,33 @@ tag = "mixed-in"
 type = "mixed"
 listen = "127.0.0.1:2080"
 
+# VLESS + REALITY + Vision (tauedge generate reality-keypair; clients configure the public key).
 [[inbound]]
 tag = "reality-443"
 type = "vless"
 listen = "[::]:443/tcp"
-flow = "xtls-rprx-vision"
+users = [{ name = "alice", uuid = "b831381d-6324-4d53-ad4f-8cda48b30811", flow = "xtls-rprx-vision" }]
 
 [inbound.reality]
 dest = "www.example.com:443"
 server_names = ["www.example.com"]
-private_key_file = "/etc/tauedge/reality.key"
-short_ids = ["0123456789abcdef"]
+private_key = "6NocVTeFJ6o3ilV000xDnHGI4Ax1h4raMp791xnvh2s"
+short_id = ["bad67ee7a6e6962c"]
+max_time_difference = "1m"
 
+# Hysteria 2 on the same port number over UDP.
 [[inbound]]
 tag = "hy2-443"
 type = "hysteria2"
 listen = "[::]:443/udp"
-obfs = { type = "salamander", password_file = "/etc/tauedge/obfs" }
-bandwidth = { up = "200mbps", down = "1gbps" }
+users = [{ name = "alice", password = "change-me-hy2" }]
+up_mbps = 200
+down_mbps = 1000
+obfs = { type = "salamander", password = "change-me-obfs" }
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
 
 [vnet]
 ipv4_pool = "100.80.0.0/12"

@@ -1,5 +1,5 @@
-// validate() for the M1 proxy sections: mixed/socks/http inbound fields, socks/http/block/selector/urltest outbounds
-// with their references and cycles, [route] and [dns].
+// validate() for the proxy sections: mixed/socks/http inbound fields, the outbounds' fields with their references and
+// cycles, [route] and [dns]. The protocol servers and clients (anytls, vless, hysteria2) are in protocols.cpp.
 
 #include <cstddef>
 #include <format>
@@ -20,6 +20,7 @@ namespace tau::edge::config::detail
 namespace
 {
 constexpr std::string_view proxy_inbound_types[] = {"mixed", "socks", "http"};
+constexpr std::string_view protocol_inbound_types[] = {"anytls", "vless", "hysteria2"};
 constexpr std::string_view udp_inbound_types[] = {"mixed", "socks"};
 constexpr std::string_view networks[] = {"tcp", "udp"};
 constexpr std::string_view sniffed_protocols[] =
@@ -305,20 +306,31 @@ struct field_use
 
 void check_outbound_fields(std::vector<problem>& out, const std::string& path, const outbound_config& outbound)
 {
-    const std::vector<std::string_view> dialers = {"direct", "socks", "http"};
-    const std::vector<std::string_view> proxies = {"socks", "http"};
+    const std::vector<std::string_view> dialers = {"direct", "socks", "http", "anytls", "vless", "hysteria2"};
+    const std::vector<std::string_view> proxies = {"socks", "http", "anytls", "vless", "hysteria2"};
     const std::vector<std::string_view> groups = {"selector", "urltest"};
     const field_use fields[] = {
-        {"bind_interface", outbound.bind_interface.has_value(), dialers},
-        {"routing_mark", outbound.routing_mark.has_value(), dialers},
+        {"bind_interface", outbound.bind_interface.has_value(), {"direct", "socks", "http"}},
+        {"routing_mark", outbound.routing_mark.has_value(), {"direct", "socks", "http"}},
         {"connect_timeout", outbound.connect_timeout.has_value(), dialers},
         {"server", outbound.server.has_value(), proxies},
         {"server_port", outbound.server_port.has_value(), proxies},
         {"version", outbound.version.has_value(), {"socks"}},
-        {"username", outbound.username.has_value(), proxies},
-        {"password", outbound.password.has_value(), proxies},
-        {"tls", outbound.tls.has_value(), {"http"}},
+        {"username", outbound.username.has_value(), {"socks", "http"}},
+        {"password", outbound.password.has_value(), {"socks", "http", "anytls", "hysteria2"}},
+        {"tls", outbound.tls.has_value(), {"http", "anytls", "vless", "hysteria2"}},
         {"detour", outbound.detour.has_value(), proxies},
+        {"uuid", outbound.uuid.has_value(), {"vless"}},
+        {"flow", outbound.flow.has_value(), {"vless"}},
+        {"packet_encoding", outbound.packet_encoding.has_value(), {"vless"}},
+        {"idle_session_check_interval", outbound.idle_session_check_interval.has_value(), {"anytls"}},
+        {"idle_session_timeout", outbound.idle_session_timeout.has_value(), {"anytls"}},
+        {"min_idle_session", outbound.min_idle_session.has_value(), {"anytls"}},
+        {"up_mbps", outbound.up_mbps.has_value(), {"hysteria2"}},
+        {"down_mbps", outbound.down_mbps.has_value(), {"hysteria2"}},
+        {"obfs", outbound.obfs.has_value(), {"hysteria2"}},
+        {"server_ports", outbound.server_ports.has_value(), {"hysteria2"}},
+        {"hop_interval", outbound.hop_interval.has_value(), {"hysteria2"}},
         {"outbounds", outbound.outbounds.has_value(), groups},
         {"default", outbound.default_.has_value(), {"selector"}},
         {"url", outbound.url.has_value(), {"urltest"}},
@@ -351,11 +363,12 @@ void check_proxy_outbound(
     {
         out.push_back({path + ".server", server.error()});
     }
-    if (outbound.username && !outbound.password)
+    const bool login = outbound.type == "socks" || outbound.type == "http";
+    if (login && outbound.username && !outbound.password)
     {
         out.push_back({path + ".password", "required with username"});
     }
-    if (outbound.password && !outbound.username)
+    if (login && outbound.password && !outbound.username)
     {
         out.push_back({path + ".username", "required with password"});
     }
@@ -483,7 +496,7 @@ void check_outbound_cycles(std::vector<problem>& out, const std::vector<outbound
                 edges[i].push_back({found->second, std::move(key)});
             }
         };
-        if (outbound.detour && (outbound.type == "socks" || outbound.type == "http"))
+        if (outbound.detour && uses_detour(outbound.type))
         {
             add(*outbound.detour, "detour");
         }
@@ -564,28 +577,43 @@ tag_set outbound_tag_set(const edge_config& config)
 void check_proxy_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
 {
     const bool proxy = contains(proxy_inbound_types, inbound.type);
-    if (inbound.users)
+    const bool server = contains(protocol_inbound_types, inbound.type);
+    if (inbound.users && !proxy && !server)
     {
-        if (!proxy)
-        {
-            out.push_back({path + ".users", "only available for mixed, socks and http inbounds"});
-        }
+        out.push_back({path + ".users", "only available for mixed, socks, http, anytls, vless and hysteria2 inbounds"});
+    }
+    if (inbound.users && proxy)
+    {
         std::set<std::string_view> names;
         for (std::size_t i = 0; i < inbound.users->size(); ++i)
         {
             const auto& user = (*inbound.users)[i];
             const auto user_path = std::format("{}.users[{}]", path, i);
-            if (user.username.empty() || user.username.size() > 255)
+            const std::string_view username = user.username ? std::string_view(*user.username) : std::string_view();
+            const std::string_view password = user.password ? std::string_view(*user.password) : std::string_view();
+            if (username.empty() || username.size() > 255)
             {
                 out.push_back({user_path + ".username", "must be 1-255 bytes"});
             }
-            else if (!names.insert(user.username).second)
+            else if (!names.insert(username).second)
             {
-                out.push_back({user_path + ".username", std::format("duplicate user {}", in_quotes(user.username))});
+                out.push_back({user_path + ".username", std::format("duplicate user {}", in_quotes(username))});
             }
-            if (user.password.empty() || user.password.size() > 255)
+            if (password.empty() || password.size() > 255)
             {
                 out.push_back({user_path + ".password", "must be 1-255 bytes"});
+            }
+            for (auto [key, set] :
+                 {std::pair{"name", user.name.has_value()},
+                  std::pair{"uuid", user.uuid.has_value()},
+                  std::pair{"flow", user.flow.has_value()}})
+            {
+                if (set)
+                {
+                    out.push_back(
+                        {std::format("{}.{}", user_path, key), std::format("not used by {} inbounds", inbound.type)}
+                    );
+                }
             }
         }
     }
@@ -595,9 +623,11 @@ void check_proxy_inbound(std::vector<problem>& out, const std::string& path, con
     }
     if (inbound.handshake_timeout)
     {
-        if (!proxy)
+        if (!proxy && inbound.type != "anytls" && inbound.type != "vless")
         {
-            out.push_back({path + ".handshake_timeout", "only available for mixed, socks and http inbounds"});
+            out.push_back(
+                {path + ".handshake_timeout", "only available for mixed, socks, http, anytls and vless inbounds"}
+            );
         }
         check_duration(out, path + ".handshake_timeout", *inbound.handshake_timeout);
     }
@@ -627,9 +657,10 @@ void check_outbounds(std::vector<problem>& out, const edge_config& config)
         const auto& outbound = outbounds[i];
         const auto path = std::format("outbound[{}]", i);
         check_outbound_fields(out, path, outbound);
-        if (outbound.type == "socks" || outbound.type == "http")
+        if (uses_detour(outbound.type))
         {
             check_proxy_outbound(out, path, outbound, tags);
+            check_protocol_outbound(out, path, outbound);
         }
         else if (outbound.type == "selector" || outbound.type == "urltest")
         {

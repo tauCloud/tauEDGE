@@ -52,30 +52,71 @@ struct backend_config
     friend bool operator==(const backend_config&, const backend_config&) = default;
 };
 
+/// REALITY on a vless inbound (Xray's names where sing-box has none: dest, server_names): TLS 1.3 that
+/// authenticates clients by their ClientHello and passes everybody else through to `dest`.
 struct reality_config
 {
+    /// The borrowed site, "host:port" (sing-box `handshake.server` and `handshake.server_port`, Xray `dest`). Every
+    /// connection dials it; unauthenticated clients are spliced to it.
     std::string dest;
+    /// Accepted SNI values (Xray `serverNames`; sing-box `tls.server_name`). "" accepts a ClientHello without SNI.
     std::vector<std::string> server_names;
-    std::string private_key_file;
-    std::vector<std::string> short_ids;
+    /// The X25519 private key as `tauedge generate reality-keypair` (or `xray x25519`) prints it: base64url, 32
+    /// bytes. Exactly one of private_key and private_key_file.
+    std::optional<std::string> private_key;
+    /// A file holding the private key in the same form; relative to the configuration file.
+    std::optional<std::string> private_key_file;
+    /// Accepted short ids: 0 to 16 hex digits each, an even number of them ("" accepts the empty id).
+    std::vector<std::string> short_id;
+    /// Largest accepted difference between the client's clock and ours, e.g. "1m". Unset: not checked.
+    std::optional<std::string> max_time_difference;
 
     friend bool operator==(const reality_config&, const reality_config&) = default;
 };
 
+/// Hysteria 2 obfuscation (sing-box `obfs`).
 struct obfs_config
 {
+    /// "salamander", the only type.
     std::string type;
-    std::string password_file;
+    /// At least 4 bytes; both ends use the same.
+    std::string password;
 
     friend bool operator==(const obfs_config&, const obfs_config&) = default;
 };
 
-struct bandwidth_config
+/// What a hysteria2 inbound answers to HTTP/3 requests that are not a client's authentication (sing-box
+/// `masquerade`), so that the server looks like a web server.
+struct masquerade_config
 {
-    std::string up;
-    std::string down;
+    /// "string" (a fixed answer) or "proxy" (fetch the same path from `url`).
+    std::string type;
+    /// string: the status code (default 200), the body and its Content-Type (default "text/plain; charset=utf-8").
+    std::optional<std::uint16_t> status_code;
+    std::optional<std::string> content;
+    std::optional<std::string> content_type;
+    /// proxy: an http:// or https:// URL; the request's path and query are appended to it.
+    std::optional<std::string> url;
 
-    friend bool operator==(const bandwidth_config&, const bandwidth_config&) = default;
+    friend bool operator==(const masquerade_config&, const masquerade_config&) = default;
+};
+
+/// TLS termination of an anytls, vless or hysteria2 inbound (sing-box's inbound `tls`). The certificate chain and its
+/// key, each either in PEM text or a file (a path relative to the configuration file).
+struct inbound_tls_config
+{
+    /// Default true; false is only accepted for vless (plain TCP).
+    std::optional<bool> enabled;
+    /// PEM certificate chain, leaf first.
+    std::optional<std::string> certificate;
+    std::optional<std::string> certificate_path;
+    /// Unencrypted PEM private key of the leaf.
+    std::optional<std::string> key;
+    std::optional<std::string> key_path;
+    /// ALPN protocols offered, in preference order (anytls, vless; hysteria2 always uses h3).
+    std::optional<std::vector<std::string>> alpn;
+
+    friend bool operator==(const inbound_tls_config&, const inbound_tls_config&) = default;
 };
 
 /// Linux policy routing of a TUN inbound (tau::tun::linux_policy_routing): the routes go into their own table and
@@ -102,12 +143,18 @@ struct tun_stack_config
     friend bool operator==(const tun_stack_config&, const tun_stack_config&) = default;
 };
 
-/// A username and password accepted by a mixed/socks/http inbound, or sent by a socks/http outbound. SOCKS5
-/// (RFC 1929) limits both to 1-255 bytes.
+/// An account of an inbound (sing-box's `users`):
+/// - mixed, socks, http: `username` and `password` (SOCKS5, RFC 1929, limits both to 1-255 bytes);
+/// - anytls, hysteria2: `password`, and an optional `name` (session_meta::user, for rules and logs);
+/// - vless: `uuid` (a UUID, or any other string of 1-30 bytes mapped to one as Xray does), an optional `name`, and
+///   `flow` ("" or "xtls-rprx-vision", which needs REALITY).
 struct user_config
 {
-    std::string username;
-    std::string password;
+    std::optional<std::string> username;
+    std::optional<std::string> password;
+    std::optional<std::string> name;
+    std::optional<std::string> uuid;
+    std::optional<std::string> flow;
 
     friend bool operator==(const user_config&, const user_config&) = default;
 };
@@ -118,20 +165,41 @@ struct inbound_config
     /// Protocol name, e.g. "mixed", "socks", "http", "vless", "anytls", "hysteria2", "wireguard", "tun".
     std::string type;
     /// "host:port", "[v6]:port", optionally suffixed with "/tcp" or "/udp". Port 0 lets the system pick a free port
-    /// (the node logs it; for tests). Not used by "tun". mixed, socks and http listen on TCP only.
+    /// (the node logs it; for tests). Not used by "tun". mixed, socks, http, anytls and vless listen on TCP,
+    /// hysteria2 on UDP.
     std::string listen;
-    std::optional<std::string> flow;
-    std::optional<reality_config> reality;
-    std::optional<obfs_config> obfs;
-    std::optional<bandwidth_config> bandwidth;
 
-    // ---- type = "mixed", "socks", "http" (sing-box's mixed/socks/http inbounds) ----
-    /// Accepted credentials; none (or unset) means no authentication.
+    // ---- type = "mixed", "socks", "http", and the protocol servers "anytls", "vless", "hysteria2" ----
+    /// Accepted accounts (see user_config for the fields of each type). mixed/socks/http: none (or unset) means no
+    /// authentication; anytls, vless and hysteria2 need at least one.
     std::optional<std::vector<user_config>> users;
     /// socks, mixed: accept UDP ASSOCIATE. Default true.
     std::optional<bool> udp;
-    /// Bounds the protocol handshake of a new connection (greeting, authentication, request). Default "10s".
+    /// Bounds the protocol handshake of a new connection (greeting, authentication, request; for anytls and vless
+    /// the TLS handshake and the first request). Default "10s".
     std::optional<std::string> handshake_timeout;
+
+    // ---- type = "anytls", "vless", "hysteria2" (sing-box's inbounds of the same names) ----
+    /// TLS termination: required by anytls and hysteria2; optional for vless (plain TCP without it).
+    std::optional<inbound_tls_config> tls;
+    /// vless: REALITY instead of TLS.
+    std::optional<reality_config> reality;
+    /// vless: where connections that fail before authentication (not VLESS, an unknown user) go, "host:port":
+    /// spliced there over TCP with the bytes already read (Xray's fallbacks). Unset: they are closed.
+    std::optional<std::string> fallback;
+    /// anytls: the padding scheme pushed to clients, one line per entry (sing-box `padding_scheme`). Default: the
+    /// reference scheme.
+    std::optional<std::vector<std::string>> padding_scheme;
+    /// hysteria2: the most the server sends to (up) and accepts from (down) each client, in Mbps (1 Mbps = 125000
+    /// bytes/s); a client asking for more gets this. Unset: no limit (the client's own rates, or BBR).
+    std::optional<std::uint32_t> up_mbps;
+    std::optional<std::uint32_t> down_mbps;
+    /// hysteria2: Salamander obfuscation.
+    std::optional<obfs_config> obfs;
+    /// hysteria2: ignore the bandwidth clients announce and use BBR both ways.
+    std::optional<bool> ignore_client_bandwidth;
+    /// hysteria2: the answer to anything but an authentication. Unset: 404 Not Found.
+    std::optional<masquerade_config> masquerade;
 
     // ---- every type: protocol sniffing of new sessions (edge/route) ----
     /// Sniff the protocol (TLS SNI, HTTP Host, QUIC, DNS, ...) for routing. Default: route.sniff, else false.
@@ -175,14 +243,34 @@ struct inbound_config
     friend bool operator==(const inbound_config&, const inbound_config&) = default;
 };
 
-/// TLS to a proxy server (http outbound).
+/// REALITY client settings of an outbound's TLS (sing-box `tls.reality`). The schema accepts them so that a sing-box
+/// style configuration gets a clear answer: the REALITY client comes with M5.
+struct outbound_reality_config
+{
+    std::optional<bool> enabled;
+    std::optional<std::string> public_key;
+    std::optional<std::string> short_id;
+
+    friend bool operator==(const outbound_reality_config&, const outbound_reality_config&) = default;
+};
+
+/// TLS to a proxy server (sing-box's outbound `tls`): http and vless use it when enabled; anytls and hysteria2 always
+/// run over TLS and take the other settings from here.
 struct outbound_tls_config
 {
-    bool enabled = false;
+    /// http, vless: TLS to the server. Default false. anytls, hysteria2: may not be false.
+    std::optional<bool> enabled;
     /// SNI and the name verified in the certificate. Default: the server's host.
     std::optional<std::string> server_name;
     /// Accept any certificate. For tests only.
     std::optional<bool> insecure;
+    /// ALPN protocols offered (http, vless, anytls).
+    std::optional<std::vector<std::string>> alpn;
+    /// CA certificates to trust instead of the system roots: PEM text, or a file relative to the configuration file.
+    std::optional<std::string> certificate;
+    std::optional<std::string> certificate_path;
+    /// Not supported yet (M5).
+    std::optional<outbound_reality_config> reality;
 
     friend bool operator==(const outbound_tls_config&, const outbound_tls_config&) = default;
 };
@@ -190,7 +278,7 @@ struct outbound_tls_config
 struct outbound_config
 {
     std::string tag;
-    /// "direct", "block", "socks", "http", "selector" or "urltest".
+    /// "direct", "block", "socks", "http", "anytls", "vless", "hysteria2", "selector" or "urltest".
     std::string type;
 
     // ---- dialing: direct, socks, http (without detour) ----
@@ -203,19 +291,51 @@ struct outbound_config
     /// Bounds name resolution plus the TCP handshake. Default "10s".
     std::optional<std::string> connect_timeout;
 
-    // ---- socks, http: the proxy server ----
+    // ---- socks, http, anytls, vless, hysteria2: the proxy server ----
     /// "host", with server_port, or "host:port" / "[v6]:port". The host may be a domain name.
     std::optional<std::string> server;
     std::optional<std::uint16_t> server_port;
     /// socks: the SOCKS version; only "5" (the default) is supported.
     std::optional<std::string> version;
-    /// SOCKS5 username/password authentication (RFC 1929), or HTTP Basic proxy authorization. Both or neither.
+    /// socks, http: username/password authentication (SOCKS5 RFC 1929, HTTP Basic), both or neither.
     std::optional<std::string> username;
+    /// socks, http: see username. anytls, hysteria2: the password (hysteria2: or "user:password" for a userpass
+    /// server).
     std::optional<std::string> password;
-    /// http: TLS to the proxy (an https:// proxy).
+    /// TLS to the server: http (an https:// proxy) and vless when enabled; anytls and hysteria2 always.
     std::optional<outbound_tls_config> tls;
-    /// socks, http: reach the server through this outbound (by tag) instead of dialing directly.
+    /// Reach the server through this outbound (by tag). socks, http, anytls, vless: default the node's direct
+    /// outbound. hysteria2: default the outbound's own UDP socket (port hopping needs it); with a detour, QUIC travels
+    /// through the detour's UDP.
     std::optional<std::string> detour;
+
+    // ---- vless ----
+    /// The user id: a UUID, or a string of 1-30 bytes mapped to one as Xray does.
+    std::optional<std::string> uuid;
+    /// "" only for now: "xtls-rprx-vision" needs the REALITY client (M5).
+    std::optional<std::string> flow;
+    /// UDP: "xudp" (the default, full cone over Mux.Cool) or "none" (the udp command: one destination).
+    std::optional<std::string> packet_encoding;
+
+    // ---- anytls: the session pool (sing-box's names) ----
+    /// How often idle sessions are checked. Default "30s".
+    std::optional<std::string> idle_session_check_interval;
+    /// Idle sessions older than this are closed. Default "30s".
+    std::optional<std::string> idle_session_timeout;
+    /// Idle sessions kept open regardless. Default 0.
+    std::optional<std::uint32_t> min_idle_session;
+
+    // ---- hysteria2 ----
+    /// Our upload and download bandwidth in Mbps (1 Mbps = 125000 bytes/s): Brutal sends at the lower of up and the
+    /// server's limit. Unset: BBR.
+    std::optional<std::uint32_t> up_mbps;
+    std::optional<std::uint32_t> down_mbps;
+    /// Salamander obfuscation; the server's password.
+    std::optional<obfs_config> obfs;
+    /// Port hopping: ports or ranges ("20000:30000") the connection hops between; the server's port is then unused.
+    std::optional<std::vector<std::string>> server_ports;
+    /// Port hopping: time between hops. Default "30s".
+    std::optional<std::string> hop_interval;
 
     // ---- selector, urltest: groups of other outbounds ----
     /// Member outbound tags, in order.
@@ -419,8 +539,9 @@ struct source
     std::string text;
 };
 
-/// Parse each source, merge them in order, then validate the result (and run `extra`). How sources merge (the
-/// conf.d rules):
+/// Parse each source, merge them in order, then validate the result (and run `extra`). Relative file paths in a
+/// source (tls.certificate_path, tls.key_path, reality.private_key_file) are made absolute against the directory of
+/// the source's name, when it has one. How sources merge (the conf.d rules):
 /// - arrays of tables are appended in source order: [[inbound]], [[outbound]], [[route.rules]], [[dns.servers]],
 ///   [[dns.rules]]. The first [[outbound]] of the merged list is the default.
 /// - [route] and [dns] are merged key by key: each of their other keys (final, strategy, cache, ...) may be set in
@@ -520,6 +641,12 @@ struct dns_server_address
 /// Parse a DNS server address: "local", a bare IP with optional port ("1.1.1.1", "[2606:4700::1111]:53"), or
 /// "<scheme>://host[:port][/path]" with scheme udp, tcp, tls, https, h3 or quic (a path only for https and h3).
 [[nodiscard]] std::expected<dns_server_address, std::string> parse_dns_address(std::string_view text);
+
+/// The ports of a hysteria2 outbound's server_ports: single ports ("443") and ranges with both ends
+/// ("20000:30000"), sorted and without duplicates.
+[[nodiscard]] std::expected<std::vector<std::uint16_t>, std::string> parse_server_ports(
+    const std::vector<std::string>& entries
+);
 
 /// A parsed port_range / source_port_range entry.
 struct port_range

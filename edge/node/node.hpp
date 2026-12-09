@@ -1,7 +1,8 @@
 #pragma once
 
-// A running node (PLAN §14 M1, "a usable local proxy"): the local proxy inbounds (mixed, socks, http) and the TUN
-// client, in front of one generation of outbounds, DNS client and router (pipeline.hpp), with hot reload.
+// A running node (PLAN §14 M1 "a usable local proxy", M2 "the server replaces the three protocols"): the local proxy
+// inbounds (mixed, socks, http), the protocol servers (anytls, vless, hysteria2) and the TUN client, in front of one
+// generation of outbounds, DNS client and router (pipeline.hpp), with hot reload.
 //
 // Generations: a pipeline is built from one configuration snapshot and held by shared_ptr. Every session takes the
 // generation current when it starts and keeps it until it ends; a reload builds a new generation and makes it
@@ -10,12 +11,13 @@
 // destroyed on their contexts, and a urltest group may be measuring on one. Reloads are rare, so this costs little.
 //
 // Inbounds on reload (config::diff()): added listeners start, removed ones stop, and changed ones restart when a
-// listener setting changed (type, listen, users, udp, handshake_timeout); a change of sniff settings only needs the
-// new generation. Unchanged listeners keep running, keep their established connections, and hand new sessions to
-// the new generation. TUN inbound changes (and adding or removing one) apply at the next start: re-creating the
-// device would cut every connection and needs the privileges the node may have dropped; its sessions use the new
-// generation (rules, outbounds, DNS) at once. A selector whose settings did not change keeps its choice. [node],
-// [backend] and [vnet] apply at the next start; [log] at once.
+// listener setting changed (anything but the sniff settings, which only need the new generation). An anytls or vless
+// inbound whose users alone changed keeps running and takes the new user table (tau_proxy's update_users/set_users):
+// its connections stay, authenticated ones keep their user. Unchanged listeners keep running, keep their established
+// connections, and hand new sessions to the new generation. TUN inbound changes (and adding or removing one) apply at
+// the next start: re-creating the device would cut every connection and needs the privileges the node may have dropped;
+// its sessions use the new generation (rules, outbounds, DNS) at once. A selector whose settings did not change keeps
+// its choice. [node], [backend] and [vnet] apply at the next start; [log] at once.
 //
 // A reload that the configuration source rejects never reaches the node (config_source keeps the configuration in
 // effect); one whose generation fails to build (an interface named by bind_interface is missing) is logged and
@@ -36,7 +38,7 @@
 
 #include <edge/config/config.hpp>
 #include <edge/config/reload.hpp>
-#include <edge/core/inbound/proxy_inbound.hpp>
+#include <edge/core/inbound.hpp>
 #include <edge/node/pipeline.hpp>
 #include <edge/node/tun_client.hpp>
 
@@ -64,6 +66,8 @@ struct apply_result
     std::vector<std::string> started;
     std::vector<std::string> stopped;
     std::vector<std::string> restarted;
+    /// Listeners that kept running with a new user table.
+    std::vector<std::string> updated;
 };
 
 class edge_node
@@ -86,7 +90,7 @@ public:
     /// The contexts run() wants (the TUN client's engines; else 1).
     [[nodiscard]] std::size_t workers() const noexcept;
 
-    /// Starts the proxy inbounds (on context 0) and the TUN client, and runs until stop() or the caller's
+    /// Starts the listeners (on context 0) and the TUN client, and runs until stop() or the caller's
     /// cancellation; then stops every listener and waits for their connections. Throws when an inbound of the
     /// initial configuration cannot listen, or the TUN client fails. Call on workers.context(0); runs once.
     pace::task<void> run(pace::runtime& workers);
@@ -104,7 +108,8 @@ public:
     [[nodiscard]] std::shared_ptr<pipeline> current() const;
     /// How many generations were built (1 after create()).
     [[nodiscard]] std::uint64_t generation() const noexcept;
-    /// The address an inbound's listener is bound to (from its start until it stops). Context 0 only.
+    /// The address an inbound's listener is bound to (from its start until it stops): TCP, or UDP for hysteria2.
+    /// Context 0 only.
     [[nodiscard]] std::optional<pace::tcp::endpoint> listening(std::string_view tag) const;
 
     /// The TUN client, if any.
@@ -123,6 +128,8 @@ private:
     /// Creates and spawns the listener of `inbound` into the run() group. Throws when it cannot listen.
     void start_listener(const config::inbound_config& inbound);
     pace::task<void> stop_listener(std::string_view tag);
+    /// Gives a running anytls or vless inbound the users of `next` and makes `next` its configuration.
+    static void update_users(listener& entry, const config::inbound_config& next);
     static pace::task<void> serve_listener(std::shared_ptr<listener> entry);
     void on_egress(std::optional<unsigned> index);
 

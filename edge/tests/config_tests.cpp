@@ -1,5 +1,6 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <algorithm>
+#include <filesystem>
 
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
@@ -27,11 +28,16 @@ TEST_CASE("the example configuration loads and validates")
     CHECK(config->inbound[0].type == "mixed");
     REQUIRE(config->inbound[1].reality);
     CHECK(config->inbound[1].reality->server_names == std::vector<std::string>{"www.example.com"});
-    CHECK(config->inbound[1].flow == "xtls-rprx-vision");
+    REQUIRE(config->inbound[1].users);
+    CHECK((*config->inbound[1].users)[0].flow == "xtls-rprx-vision");
+    // Relative paths are made absolute against the directory of the file that names them.
+    const auto data = std::filesystem::path(TAUEDGE_TEST_DATA);
+    CHECK(config->inbound[1].reality->private_key_file == (data / "reality.key").lexically_normal().string());
     REQUIRE(config->inbound[2].obfs);
     CHECK(config->inbound[2].obfs->type == "salamander");
-    REQUIRE(config->inbound[2].bandwidth);
-    CHECK(config->inbound[2].bandwidth->down == "1gbps");
+    CHECK(config->inbound[2].down_mbps == 1000u);
+    REQUIRE(config->inbound[2].tls);
+    CHECK(config->inbound[2].tls->certificate_path == (data / "tls" / "localhost.pem").lexically_normal().string());
     REQUIRE(config->vnet);
     CHECK(config->vnet->per_account_prefix == 24);
 }
@@ -83,7 +89,7 @@ listen = "example.com:443"
 tag = "a"
 type = "warp"
 listen = "0.0.0.0:443/sctp"
-obfs = { type = "xor", password_file = "x" }
+obfs = { type = "xor", password = "x" }
 )");
     REQUIRE(config);
     const auto problems = validate(*config);
@@ -99,8 +105,7 @@ obfs = { type = "xor", password_file = "x" }
           "inbound[1].tag",
           "inbound[1].type",
           "inbound[1].listen",
-          "inbound[1].obfs",
-          "inbound[1].obfs.type"})
+          "inbound[1].obfs"})
     {
         CHECK_MESSAGE(has_problem(problems, path), path);
     }
@@ -245,7 +250,7 @@ dns_hijack = ["1.1.1.1"]
 
 [[outbound]]
 tag = "a"
-type = "vless"
+type = "vmess"
 bind_interface = ""
 routing_mark = 0
 connect_timeout = "never"

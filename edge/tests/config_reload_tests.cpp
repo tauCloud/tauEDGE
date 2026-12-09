@@ -115,7 +115,8 @@ final = "first"
     CHECK(diff(before, before).empty());
 
     auto after = before;
-    after.inbound[1].users = std::vector<user_config>{{"u", "p"}};
+    after.inbound[1].users =
+        std::vector<user_config>{user_config{.username = "u", .password = "p", .name = {}, .uuid = {}, .flow = {}}};
     after.inbound.erase(after.inbound.begin() + 2);
     after.inbound.push_back({.tag = "new", .type = "mixed", .listen = "127.0.0.1:4"});
     auto& outbounds = *after.outbound;

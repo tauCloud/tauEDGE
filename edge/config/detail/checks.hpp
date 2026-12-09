@@ -55,4 +55,12 @@ void check_dns(std::vector<problem>& out, const edge_config& config);
 /// The proxy-inbound fields of a mixed/socks/http inbound (users, udp, handshake_timeout) and the sniff fields of
 /// any inbound.
 void check_proxy_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound);
+/// The fields of the anytls, vless and hysteria2 inbounds (users, tls, reality, fallback, padding_scheme, bandwidth,
+/// obfs, masquerade), and that no other inbound sets them.
+void check_protocol_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound);
+/// The per-type fields of an outbound that reaches a server (socks, http, anytls, vless, hysteria2) beyond the server
+/// and detour: TLS, credentials, packet encoding, session pool, obfuscation, port hopping.
+void check_protocol_outbound(std::vector<problem>& out, const std::string& path, const outbound_config& outbound);
+/// Whether outbounds of this type reach a server through a detour: socks, http, anytls, vless, hysteria2.
+[[nodiscard]] bool uses_detour(std::string_view type) noexcept;
 } // namespace tau::edge::config::detail

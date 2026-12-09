@@ -1,4 +1,4 @@
-# Example tauEDGE node configuration (M0 schema; sections grow with each milestone).
+# Example tauEDGE node configuration (sections grow with each milestone).
 
 [node]
 id = "edge-example"
@@ -23,20 +23,26 @@ listen = "127.0.0.1:2080"
 tag = "reality-443"
 type = "vless"
 listen = "[::]:443/tcp"
-flow = "xtls-rprx-vision"
+users = [{ name = "alice", uuid = "b831381d-6324-4d53-ad4f-8cda48b30811", flow = "xtls-rprx-vision" }]
 
 [inbound.reality]
 dest = "www.example.com:443"
 server_names = ["www.example.com"]
-private_key_file = "/etc/tauedge/reality.key"
-short_ids = ["0123456789abcdef"]
+private_key_file = "reality.key"
+short_id = ["0123456789abcdef"]
 
 [[inbound]]
 tag = "hy2-443"
 type = "hysteria2"
 listen = "[::]:443/udp"
-obfs = { type = "salamander", password_file = "/etc/tauedge/obfs" }
-bandwidth = { up = "200mbps", down = "1gbps" }
+users = [{ name = "alice", password = "secret" }]
+obfs = { type = "salamander", password = "obfs-secret" }
+up_mbps = 200
+down_mbps = 1000
+
+[inbound.tls]
+certificate_path = "tls/localhost.pem"
+key_path = "tls/localhost.key"
 
 [vnet]
 ipv4_pool = "100.80.0.0/12"

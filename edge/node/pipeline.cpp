@@ -7,11 +7,14 @@
 
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
+#include <edge/core/outbound/anytls.hpp>
 #include <edge/core/outbound/block.hpp>
 #include <edge/core/outbound/http.hpp>
+#include <edge/core/outbound/hysteria2.hpp>
 #include <edge/core/outbound/selector.hpp>
 #include <edge/core/outbound/socks.hpp>
 #include <edge/core/outbound/urltest.hpp>
+#include <edge/core/outbound/vless.hpp>
 #include <edge/node/build.hpp>
 #include <edge/node/pipeline.hpp>
 
@@ -129,6 +132,52 @@ void collect_protocols(
 bool has_dns_servers(const config::edge_config& config)
 {
     return config.dns && config.dns->servers && !config.dns->servers->empty();
+}
+
+/// A handler for servers that are only constructed to check their options.
+class refusing_handler final : public tau::proxy::server_handler
+{
+public:
+    pace::task<void> handle_stream(
+        std::unique_ptr<tau::proxy::stream> client,
+        tau::proxy::destination,
+        std::string
+    ) override
+    {
+        client->close();
+        co_return;
+    }
+
+    pace::task<void> handle_datagram(std::unique_ptr<tau::proxy::datagram_session> session, std::string) override
+    {
+        session->close();
+        co_return;
+    }
+};
+
+/// Maps a protocol server's configuration and constructs its tau_proxy server without binding anything, so that
+/// unreadable files, invalid certificates and keys surface as problems.
+void probe_protocol_inbound(const config::inbound_config& inbound)
+{
+    refusing_handler handler;
+    if (inbound.type == "anytls")
+    {
+        auto options = make_anytls_inbound_options(inbound);
+        const tau::proxy::anytls::server probe(std::move(options.server), handler);
+    }
+    else if (inbound.type == "vless")
+    {
+        auto options = make_vless_inbound_options(inbound);
+        if (options.reality)
+        {
+            const tau::proxy::reality::server probe(std::move(*options.reality));
+        }
+    }
+    else if (inbound.type == "hysteria2")
+    {
+        auto options = make_hysteria2_inbound_options(inbound);
+        const tau::proxy::hysteria2::server probe(std::move(options.server), handler);
+    }
 }
 } // namespace
 
@@ -371,7 +420,9 @@ void pipeline::build(problems* found)
     {
         auto uses = outbound_uses(entry);
         // Proxies without a detour dial through the primary direct outbound: build it first.
-        if ((entry.type == "socks" || entry.type == "http") && !entry.detour && primary_listed)
+        const bool dials =
+            entry.type == "socks" || entry.type == "http" || entry.type == "anytls" || entry.type == "vless";
+        if (dials && !entry.detour && primary_listed)
         {
             uses.push_back(primary.tag);
         }
@@ -418,6 +469,23 @@ void pipeline::build(problems* found)
                 else if (entry.type == "http")
                 {
                     outbounds_.emplace<http_outbound>(entry.tag, make_http_options(entry), detour_of(entry));
+                }
+                else if (entry.type == "anytls")
+                {
+                    outbounds_.emplace<anytls_outbound>(entry.tag, make_anytls_options(entry), detour_of(entry));
+                }
+                else if (entry.type == "vless")
+                {
+                    outbounds_.emplace<vless_outbound>(entry.tag, make_vless_options(entry), detour_of(entry));
+                }
+                else if (entry.type == "hysteria2")
+                {
+                    // Without a detour Hysteria 2 keeps its own UDP socket (port hopping, path MTU).
+                    outbounds_.emplace<hysteria2_outbound>(
+                        entry.tag,
+                        make_hysteria2_options(entry),
+                        entry.detour ? &outbounds_.at(*entry.detour) : nullptr
+                    );
                 }
                 else if (entry.type == "selector")
                 {
@@ -514,6 +582,13 @@ void pipeline::build(problems* found)
         for (auto& entry : directs_)
         {
             entry.outbound->set_name_resolver(dns_.get());
+        }
+        for (auto* entry : outbounds_.all())
+        {
+            if (auto* hysteria2 = dynamic_cast<hysteria2_outbound*>(entry))
+            {
+                hysteria2->set_name_resolver(dns_.get());
+            }
         }
     }
 
@@ -717,12 +792,22 @@ std::vector<config::problem> check_pipeline(const config::edge_config& config)
         }
         for (std::size_t j = 0; j < inbound.users->size(); ++j)
         {
-            if ((*inbound.users)[j].username.find(':') != std::string::npos)
+            if ((*inbound.users)[j].username.value_or("").find(':') != std::string::npos)
             {
                 list.push_back(
                     {std::format("inbound[{}].users[{}].username", i, j), "must not contain ':' (HTTP Basic)"}
                 );
             }
+        }
+    }
+
+    // The protocol servers: what their option mappers (files, PEM, keys) and tau_proxy's constructors reject.
+    for (std::size_t i = 0; i < config.inbound.size(); ++i)
+    {
+        const auto& inbound = config.inbound[i];
+        if (is_protocol_inbound(inbound))
+        {
+            attempt(&list, std::format("inbound[{}]", i), [&] { probe_protocol_inbound(inbound); });
         }
     }
 

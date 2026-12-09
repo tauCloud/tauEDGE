@@ -8,9 +8,12 @@
 
 #include <edge/config/diff.hpp>
 #include <edge/core/detail/session_text.hpp>
+#include <edge/core/inbound/anytls.hpp>
 #include <edge/core/inbound/http.hpp>
+#include <edge/core/inbound/hysteria2.hpp>
 #include <edge/core/inbound/mixed.hpp>
 #include <edge/core/inbound/socks.hpp>
+#include <edge/core/inbound/vless.hpp>
 #include <edge/core/log.hpp>
 #include <edge/node/build.hpp>
 #include <edge/node/node.hpp>
@@ -25,11 +28,31 @@ const config::inbound_config* find_inbound(const config::edge_config& config, st
     return found == config.inbound.end() ? nullptr : &*found;
 }
 
-/// Whether two proxy inbounds need different listeners (everything but the sniff settings, which the router reads).
+/// `inbound` without its sniff settings, which the router reads (they need no new listener).
+config::inbound_config without_sniff(config::inbound_config inbound)
+{
+    inbound.sniff.reset();
+    inbound.sniff_override_destination.reset();
+    inbound.sniff_timeout.reset();
+    return inbound;
+}
+
+/// Whether two inbounds need different listeners: anything but the sniff settings changed.
 bool listener_changed(const config::inbound_config& before, const config::inbound_config& after)
 {
-    return before.type != after.type || before.listen != after.listen || before.users != after.users
-           || before.udp != after.udp || before.handshake_timeout != after.handshake_timeout;
+    return without_sniff(before) != without_sniff(after);
+}
+
+/// Whether only the users changed (and the sniff settings), on an inbound that can take a new user table running.
+bool only_users_changed(const config::inbound_config& before, const config::inbound_config& after)
+{
+    if (after.type != "anytls" && after.type != "vless")
+    {
+        return false;
+    }
+    auto same = without_sniff(before);
+    same.users = after.users;
+    return same == without_sniff(after);
 }
 
 std::string join(const std::vector<std::string>& tags)
@@ -108,11 +131,11 @@ private:
     bool tun_;
 };
 
-/// A running proxy inbound and its task in run()'s group.
+/// A running inbound and its task in run()'s group.
 struct edge_node::listener
 {
     config::inbound_config config;
-    std::unique_ptr<proxy_inbound> inbound;
+    std::unique_ptr<inbound> running;
     std::optional<pace::join_handle<void>> done;
 };
 
@@ -189,7 +212,8 @@ std::optional<pace::tcp::endpoint> edge_node::listening(std::string_view tag) co
     {
         if (entry->config.tag == tag)
         {
-            return entry->inbound->local_endpoint();
+            const auto bound = entry->running->bound_address();
+            return pace::tcp::endpoint{bound.host, bound.port};
         }
     }
     return std::nullopt;
@@ -222,25 +246,38 @@ void edge_node::start_listener(const config::inbound_config& inbound)
     auto entry = std::make_shared<listener>();
     entry->config = inbound;
     auto& io = pace::this_context();
-    auto options = make_proxy_inbound_options(inbound);
-    if (inbound.type == "mixed")
+    if (inbound.type == "anytls")
     {
-        entry->inbound = std::make_unique<mixed_inbound>(io, std::move(options), *proxy_handler_);
+        entry->running = std::make_unique<anytls_inbound>(io, make_anytls_inbound_options(inbound), *proxy_handler_);
+    }
+    else if (inbound.type == "vless")
+    {
+        entry->running = std::make_unique<vless_inbound>(io, make_vless_inbound_options(inbound), *proxy_handler_);
+    }
+    else if (inbound.type == "hysteria2")
+    {
+        entry->running =
+            std::make_unique<hysteria2_inbound>(io, make_hysteria2_inbound_options(inbound), *proxy_handler_);
+    }
+    else if (inbound.type == "mixed")
+    {
+        entry->running = std::make_unique<mixed_inbound>(io, make_proxy_inbound_options(inbound), *proxy_handler_);
     }
     else if (inbound.type == "socks")
     {
-        entry->inbound = std::make_unique<socks_inbound>(io, std::move(options), *proxy_handler_);
+        entry->running = std::make_unique<socks_inbound>(io, make_proxy_inbound_options(inbound), *proxy_handler_);
     }
     else
     {
-        entry->inbound = std::make_unique<http_inbound>(io, std::move(options), *proxy_handler_);
+        entry->running = std::make_unique<http_inbound>(io, make_proxy_inbound_options(inbound), *proxy_handler_);
     }
-    const auto bound = entry->inbound->local_endpoint();
+    const auto bound = entry->running->bound_address();
     log::info(
-        "{}: {} inbound listening on {}",
+        "{}: {} inbound listening on {}{}",
         inbound.tag,
         inbound.type,
-        detail::format_target({bound.address, bound.port})
+        detail::format_target(bound),
+        inbound.type == "hysteria2" ? "/udp" : ""
     );
     if (group_)
     {
@@ -253,7 +290,7 @@ pace::task<void> edge_node::serve_listener(std::shared_ptr<listener> entry)
 {
     try
     {
-        co_await entry->inbound->run();
+        co_await entry->running->run();
     }
     catch (const std::system_error& error)
     {
@@ -268,6 +305,20 @@ pace::task<void> edge_node::serve_listener(std::shared_ptr<listener> entry)
     }
 }
 
+void edge_node::update_users(listener& entry, const config::inbound_config& next)
+{
+    if (auto* anytls = dynamic_cast<anytls_inbound*>(entry.running.get()))
+    {
+        anytls->update_users(make_anytls_users(next));
+    }
+    else if (auto* vless = dynamic_cast<vless_inbound*>(entry.running.get()))
+    {
+        vless->set_users(make_vless_users(next));
+    }
+    entry.config = next;
+    log::info("{}: {} inbound users updated ({} users)", next.tag, next.type, next.users ? next.users->size() : 0);
+}
+
 pace::task<void> edge_node::stop_listener(std::string_view tag)
 {
     const auto found = std::ranges::find_if(listeners_, [&](const auto& entry) { return entry->config.tag == tag; });
@@ -277,7 +328,7 @@ pace::task<void> edge_node::stop_listener(std::string_view tag)
     }
     auto entry = *found;
     listeners_.erase(found);
-    entry->inbound->stop();
+    entry->running->stop();
     if (entry->done)
     {
         auto done = std::move(*entry->done);
@@ -316,7 +367,7 @@ pace::task<void> edge_node::run(pace::runtime& workers)
                         const auto generation = current();
                         for (const auto& inbound : generation->configuration().inbound)
                         {
-                            if (is_proxy_inbound(inbound))
+                            if (is_listener_inbound(inbound))
                             {
                                 start_listener(inbound);
                             }
@@ -432,11 +483,17 @@ pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_con
             continue;
         }
         const auto* new_inbound = find_inbound(*next, tag);
-        const bool wanted = new_inbound && is_proxy_inbound(*new_inbound);
+        const bool wanted = new_inbound && is_listener_inbound(*new_inbound);
         const auto running =
             std::ranges::find_if(listeners_, [&](const auto& entry) { return entry->config.tag == tag; });
         const bool active = running != listeners_.end();
-        if (active && (!wanted || listener_changed((*running)->config, *new_inbound)))
+        if (active && wanted && listener_changed((*running)->config, *new_inbound)
+            && only_users_changed((*running)->config, *new_inbound))
+        {
+            update_users(**running, *new_inbound);
+            result.updated.push_back(tag);
+        }
+        else if (active && (!wanted || listener_changed((*running)->config, *new_inbound)))
         {
             co_await stop_listener(tag);
             (wanted ? result.restarted : result.stopped).push_back(tag);
@@ -473,12 +530,13 @@ pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_con
         }
     }
     log::info(
-        "configuration applied (generation {}): inbounds started [{}], stopped [{}], restarted [{}]; outbounds "
-        "+{} -{} ~{}{}{}",
+        "configuration applied (generation {}): inbounds started [{}], stopped [{}], restarted [{}], users updated "
+        "[{}]; outbounds +{} -{} ~{}{}{}",
         generation(),
         join(result.started),
         join(result.stopped),
         join(result.restarted),
+        join(result.updated),
         changes.outbounds_added.size(),
         changes.outbounds_removed.size(),
         changes.outbounds_changed.size(),

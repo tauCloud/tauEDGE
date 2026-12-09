@@ -267,6 +267,50 @@ private:
     std::vector<problem> problems_;
 };
 
+/// Makes a relative file path of a configuration value absolute against `base` (the directory of its file).
+void resolve(std::optional<std::string>& path, const std::filesystem::path& base)
+{
+    if (path && !path->empty() && std::filesystem::path(*path).is_relative())
+    {
+        *path = (base / *path).lexically_normal().string();
+    }
+}
+
+/// The file paths a source names (certificates, keys), relative to the source's file: made absolute, so that they
+/// keep meaning the same file once merged with sources from other directories.
+void resolve_paths(config_fragment& part, const std::filesystem::path& base)
+{
+    if (base.empty())
+    {
+        return;
+    }
+    if (part.inbound)
+    {
+        for (auto& inbound : *part.inbound)
+        {
+            if (inbound.tls)
+            {
+                resolve(inbound.tls->certificate_path, base);
+                resolve(inbound.tls->key_path, base);
+            }
+            if (inbound.reality)
+            {
+                resolve(inbound.reality->private_key_file, base);
+            }
+        }
+    }
+    if (part.outbound)
+    {
+        for (auto& outbound : *part.outbound)
+        {
+            if (outbound.tls)
+            {
+                resolve(outbound.tls->certificate_path, base);
+            }
+        }
+    }
+}
+
 std::optional<std::string> read_file(const std::filesystem::path& file)
 {
     std::ifstream stream(file, std::ios::binary);
@@ -300,6 +344,7 @@ std::expected<edge_config, std::vector<problem>> parse_sources(std::span<const s
     merger merged(sources);
     for (std::size_t i = 0; i < parts.size(); ++i)
     {
+        resolve_paths(parts[i], std::filesystem::path(sources[i].name).parent_path());
         merged.add(i, std::move(parts[i]));
     }
     if (!merged.problems().empty())

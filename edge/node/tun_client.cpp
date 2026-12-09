@@ -129,7 +129,9 @@ std::vector<ip_prefix> bypass_prefixes(const config::edge_config& config)
     std::vector<ip_prefix> result;
     for (const auto& outbound : config.outbound.value_or(std::vector<config::outbound_config>{}))
     {
-        if ((outbound.type != "socks" && outbound.type != "http") || !outbound.server || outbound.detour)
+        const bool reaches_server = outbound.type == "socks" || outbound.type == "http" || outbound.type == "anytls"
+                                    || outbound.type == "vless" || outbound.type == "hysteria2";
+        if (!reaches_server || !outbound.server || outbound.detour)
         {
             continue;
         }

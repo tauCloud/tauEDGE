@@ -289,7 +289,9 @@ proxy_inbound_options make_proxy_inbound_options(const config::inbound_config& i
     };
     for (const auto& user : inbound.users.value_or(std::vector<config::user_config>{}))
     {
-        options.users.push_back(proxy_user{.username = user.username, .password = user.password});
+        options.users.push_back(
+            proxy_user{.username = user.username.value_or(""), .password = user.password.value_or("")}
+        );
     }
     options.handshake_timeout = duration_or(inbound.handshake_timeout, std::chrono::seconds(10));
     options.udp = inbound.udp.value_or(true);
@@ -314,12 +316,7 @@ http_options make_http_options(const config::outbound_config& outbound)
         .password = outbound.password.value_or(""),
         .connect_timeout = connect_timeout(outbound),
     };
-    if (outbound.tls)
-    {
-        options.tls.enabled = outbound.tls->enabled;
-        options.tls.server_name = outbound.tls->server_name.value_or("");
-        options.tls.insecure = outbound.tls->insecure.value_or(false);
-    }
+    options.tls = make_outbound_tls(outbound);
     return options;
 }
 
@@ -341,7 +338,9 @@ urltest_options make_urltest_options(const config::outbound_config& outbound)
 std::vector<std::string> outbound_uses(const config::outbound_config& outbound)
 {
     std::vector<std::string> uses;
-    if ((outbound.type == "socks" || outbound.type == "http") && outbound.detour)
+    const bool reaches_server = outbound.type == "socks" || outbound.type == "http" || outbound.type == "anytls"
+                                || outbound.type == "vless" || outbound.type == "hysteria2";
+    if (reaches_server && outbound.detour)
     {
         uses.push_back(*outbound.detour);
     }

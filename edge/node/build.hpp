@@ -21,10 +21,16 @@
 #include <vector>
 
 #include <edge/config/config.hpp>
+#include <edge/core/inbound/anytls.hpp>
+#include <edge/core/inbound/hysteria2.hpp>
 #include <edge/core/inbound/proxy_inbound.hpp>
+#include <edge/core/inbound/vless.hpp>
+#include <edge/core/outbound/anytls.hpp>
 #include <edge/core/outbound/http.hpp>
+#include <edge/core/outbound/hysteria2.hpp>
 #include <edge/core/outbound/socks.hpp>
 #include <edge/core/outbound/urltest.hpp>
+#include <edge/core/outbound/vless.hpp>
 #include <edge/route/dns_client.hpp>
 #include <edge/route/router.hpp>
 
@@ -35,6 +41,10 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
 
 /// Whether the node serves this inbound type as a local proxy (mixed, socks, http).
 [[nodiscard]] bool is_proxy_inbound(const config::inbound_config& inbound) noexcept;
+/// Whether it is a protocol server (anytls, vless, hysteria2).
+[[nodiscard]] bool is_protocol_inbound(const config::inbound_config& inbound) noexcept;
+/// Whether the node runs a listener for it: a local proxy or a protocol server.
+[[nodiscard]] bool is_listener_inbound(const config::inbound_config& inbound) noexcept;
 
 /// A configured duration (validate() checked it), or `fallback` when unset. Throws std::invalid_argument for an
 /// invalid one.
@@ -76,6 +86,38 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
 /// handshake_timeout (default 10 s).
 [[nodiscard]] proxy_inbound_options make_proxy_inbound_options(const config::inbound_config& inbound);
 
+/// The user tables of the protocol servers: name (default ""), password or uuid (Xray's mapping of non-UUID
+/// strings), flow. make_vless_users() throws std::invalid_argument for an invalid uuid.
+[[nodiscard]] std::vector<tau::proxy::anytls::user> make_anytls_users(const config::inbound_config& inbound);
+[[nodiscard]] std::vector<tau::proxy::vless::user> make_vless_users(const config::inbound_config& inbound);
+[[nodiscard]] std::vector<tau::proxy::hysteria2::user> make_hysteria2_users(const config::inbound_config& inbound);
+
+/// An anytls inbound's options: listener (as make_proxy_inbound_options, handshake_timeout default 10 s), users,
+/// padding_scheme lines joined by newlines, the TLS certificate and key (PEM text or read from their files) and
+/// ALPN. Throws std::invalid_argument for an unreadable file.
+[[nodiscard]] anytls_inbound_options make_anytls_inbound_options(const config::inbound_config& inbound);
+/// A vless inbound's options: listener, users, TLS (credentials parsed from the PEM) unless tls.enabled = false,
+/// REALITY (the key from private_key or its file, short ids, max_time_difference; unset: not checked) and the
+/// fallback. Throws std::invalid_argument for an unreadable file or invalid PEM, key or short id.
+[[nodiscard]] vless_inbound_options make_vless_inbound_options(const config::inbound_config& inbound);
+/// A hysteria2 inbound's options: UDP listen address, certificate and key, users, Salamander, up/down_mbps as bytes
+/// per second (x 125000), ignore_client_bandwidth and the masquerade handler ("string": a fixed answer; "proxy":
+/// the same path fetched from the URL, 502 when that fails).
+[[nodiscard]] hysteria2_inbound_options make_hysteria2_inbound_options(const config::inbound_config& inbound);
+
+/// An outbound's TLS settings ([outbound.tls]: enabled default false, server_name, insecure, alpn, certificate and
+/// certificate_path as CA).
+[[nodiscard]] outbound_tls_options make_outbound_tls(const config::outbound_config& outbound);
+/// An anytls outbound's options: server, password, TLS (always on), session pool, connect_timeout, and the client
+/// name "tauEDGE/<version>".
+[[nodiscard]] anytls_options make_anytls_options(const config::outbound_config& outbound);
+/// A vless outbound's options: server, uuid, flow, packet_encoding (default xudp), TLS when enabled,
+/// connect_timeout.
+[[nodiscard]] vless_options make_vless_options(const config::outbound_config& outbound);
+/// A hysteria2 outbound's options: server, server_ports expanded, hop_interval, password, obfs, up/down_mbps as
+/// bytes per second, TLS (always on), connect_timeout.
+[[nodiscard]] hysteria2_options make_hysteria2_options(const config::outbound_config& outbound);
+
 /// A socks outbound's options (server, credentials, connect_timeout).
 [[nodiscard]] socks_options make_socks_options(const config::outbound_config& outbound);
 /// An http outbound's options (server, credentials, tls, connect_timeout).
@@ -84,6 +126,7 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
 /// the configuration leaves unset.
 [[nodiscard]] urltest_options make_urltest_options(const config::outbound_config& outbound);
 
-/// The outbound tags `outbound` uses: its detour (socks, http) and its members (selector, urltest).
+/// The outbound tags `outbound` uses: its detour (socks, http, anytls, vless, hysteria2) and its members (selector,
+/// urltest).
 [[nodiscard]] std::vector<std::string> outbound_uses(const config::outbound_config& outbound);
 } // namespace tau::edge::node

@@ -36,7 +36,8 @@ constexpr std::string_view known_inbound_types[] = {
     "frps",
     "tun"
 };
-constexpr std::string_view known_outbound_types[] = {"direct", "block", "socks", "http", "selector", "urltest"};
+constexpr std::string_view known_outbound_types[] =
+    {"direct", "block", "socks", "http", "anytls", "vless", "hysteria2", "selector", "urltest"};
 constexpr std::string_view known_dns_modes[] = {"global", "split"};
 constexpr std::string_view known_managed[] = {"users", "limits", "routes"};
 constexpr std::string_view known_levels[] = {"debug", "info", "warn", "error"};
@@ -470,33 +471,7 @@ std::vector<problem> validate(const edge_config& config)
             }
         }
         detail::check_proxy_inbound(out, path, inbound);
-        if (inbound.reality && inbound.type != "vless")
-        {
-            out.push_back({path + ".reality", "REALITY is only available for vless inbounds"});
-        }
-        if (inbound.reality)
-        {
-            if (auto dest = tau::proxy::parse_destination(inbound.reality->dest); !dest || dest->port == 0)
-            {
-                out.push_back({path + ".reality.dest", "must be host:port"});
-            }
-            if (inbound.reality->server_names.empty())
-            {
-                out.push_back({path + ".reality.server_names", "at least one server name"});
-            }
-            if (inbound.reality->private_key_file.empty())
-            {
-                out.push_back({path + ".reality.private_key_file", "required"});
-            }
-        }
-        if (inbound.obfs && inbound.type != "hysteria2")
-        {
-            out.push_back({path + ".obfs", "obfuscation is only available for hysteria2 inbounds"});
-        }
-        if (inbound.obfs && inbound.obfs->type != "salamander")
-        {
-            out.push_back({path + ".obfs.type", "only \"salamander\" is supported"});
-        }
+        detail::check_protocol_inbound(out, path, inbound);
     }
     std::set<std::string_view> outbound_tags;
     const std::vector<outbound_config> no_outbounds;

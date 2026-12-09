@@ -1,11 +1,17 @@
+#include <pace/crypto/primitives.hpp>
 #include <pace/runtime.hpp>
 
+#include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <format>
 #include <memory>
 #include <optional>
 #include <print>
 #include <span>
+#include <string>
 #include <string_view>
 #include <system_error>
 
@@ -14,6 +20,8 @@
 #include <edge/core/log.hpp>
 #include <edge/core/version.hpp>
 #include <edge/node/node.hpp>
+#include <tau/proxy/reality/reality.hpp>
+#include <tau/proxy/uuid.hpp>
 
 namespace
 {
@@ -25,6 +33,9 @@ constexpr std::string_view usage = R"(usage:
   tauedge run -c <file>            run a node
   tauedge check -c <file> [--dump] validate a configuration with its conf.d/*.toml drop-ins (--dump prints the
                                    merged configuration as TOML)
+  tauedge generate reality-keypair a REALITY X25519 key pair and a short id (the server's reality.private_key and
+                                   short_id; clients configure the public key)
+  tauedge generate uuid            a random UUID (a vless user id)
   tauedge --version
 )";
 
@@ -245,6 +256,42 @@ int run(const options& opts)
 }
 } // namespace
 
+/// `tauedge generate <what>`: key material for configurations, printed to stdout.
+int generate(std::string_view what)
+{
+    if (what == "reality-keypair")
+    {
+        tau::proxy::reality::x25519_key key{};
+        pace::crypto::random_bytes(key);
+        // Clamped as X25519 does anyway (RFC 7748), and as Xray's x25519 command prints it.
+        key[0] &= std::byte{248};
+        key[31] &= std::byte{127};
+        key[31] |= std::byte{64};
+        std::array<std::byte, 8> short_id{};
+        pace::crypto::random_bytes(short_id);
+        std::string hex;
+        for (const auto value : short_id)
+        {
+            hex += std::format("{:02x}", std::to_integer<unsigned>(value));
+        }
+        std::println("PrivateKey: {}", tau::proxy::reality::format_key(key));
+        std::println("PublicKey: {}", tau::proxy::reality::format_key(tau::proxy::reality::public_key_of(key)));
+        std::println("ShortId: {}", hex);
+        return 0;
+    }
+    if (what == "uuid")
+    {
+        tau::proxy::uuid id;
+        pace::crypto::random_bytes(std::as_writable_bytes(std::span(id.bytes)));
+        id.bytes[6] = static_cast<std::uint8_t>((id.bytes[6] & 0x0f) | 0x40); // version 4
+        id.bytes[8] = static_cast<std::uint8_t>((id.bytes[8] & 0x3f) | 0x80); // RFC 4122 variant
+        std::println("{}", id.to_string());
+        return 0;
+    }
+    std::print(stderr, "{}", usage);
+    return 2;
+}
+
 int main(int argc, char** argv)
 {
     const std::span<char*> arguments(argv + 1, static_cast<std::size_t>(argc > 0 ? argc - 1 : 0));
@@ -253,6 +300,10 @@ int main(int argc, char** argv)
     {
         std::println("tauedge {}", tau::edge::version);
         return 0;
+    }
+    if (arguments.size() == 2 && std::string_view(arguments.front()) == "generate")
+    {
+        return generate(arguments[1]);
     }
     const auto opts = parse_arguments(arguments);
     if (!opts || (opts->command != "run" && opts->command != "check") || !opts->config_file)
