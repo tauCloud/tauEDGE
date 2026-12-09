@@ -9,24 +9,8 @@
 #include <edge/core/log.hpp>
 #include <edge/core/tun/packet_io.hpp>
 #include <edge/core/tun/tun_inbound.hpp>
+#include <edge/node/build.hpp>
 #include <edge/node/tun_client.hpp>
-
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <winsock2.h>
-#include <iphlpapi.h>
-#include <windows.h>
-
-#include <netioapi.h>
-#include <ws2ipdef.h>
-#else
-#include <net/if.h>
-#endif
 
 namespace tau::edge::node
 {
@@ -89,29 +73,6 @@ ip_prefix host_prefix(const ip_address& address)
     return ip_prefix{address, static_cast<std::uint8_t>(address.version == ip_version::v4 ? 32 : 128)};
 }
 
-/// The index of the interface called `name` (Windows: its alias, as tau::tun::egress_interface::name), or 0.
-unsigned interface_index(const std::string& name)
-{
-#ifdef _WIN32
-    const int length = ::MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, nullptr, 0);
-    if (length > 0)
-    {
-        std::wstring wide(static_cast<std::size_t>(length), L'\0');
-        ::MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, wide.data(), length);
-        NET_LUID luid{};
-        NET_IFINDEX index = 0;
-        if (::ConvertInterfaceAliasToLuid(wide.c_str(), &luid) == NO_ERROR
-            && ::ConvertInterfaceLuidToIndex(&luid, &index) == NO_ERROR)
-        {
-            return index;
-        }
-    }
-    return ::if_nametoindex(name.c_str());
-#else
-    return ::if_nametoindex(name.c_str());
-#endif
-}
-
 std::string describe_device_error(std::error_code error)
 {
     if (error == std::errc::operation_not_permitted || error == std::errc::permission_denied)
@@ -163,11 +124,30 @@ void add_statistics(tun_client_statistics& out, const tun::tun_inbound_statistic
 }
 } // namespace
 
-std::vector<ip_prefix> bypass_prefixes(const config::edge_config&)
+std::vector<ip_prefix> bypass_prefixes(const config::edge_config& config)
 {
-    // Proxy outbounds (M2/M5) add their servers' numeric addresses here; a server given as a name is resolved
-    // before the device is created.
-    return {};
+    std::vector<ip_prefix> result;
+    for (const auto& outbound : config.outbound.value_or(std::vector<config::outbound_config>{}))
+    {
+        if ((outbound.type != "socks" && outbound.type != "http") || !outbound.server || outbound.detour)
+        {
+            continue;
+        }
+        const auto server = config::parse_server(*outbound.server, outbound.server_port);
+        if (!server || server->is_domain)
+        {
+            continue;
+        }
+        if (const auto address = ip_address::parse(server->host))
+        {
+            const auto prefix = host_prefix(*address);
+            if (std::ranges::find(result, prefix) == result.end())
+            {
+                result.push_back(prefix);
+            }
+        }
+    }
+    return result;
 }
 
 std::expected<tun_plan, std::vector<config::problem>> plan_tun(const config::edge_config& config, std::size_t index)
@@ -343,13 +323,22 @@ std::expected<tun_plan, std::vector<config::problem>> plan_tun(const config::edg
     }
 #endif
     plan.stack = apply_stack_limits(inbound, tun::default_stack_config());
+    plan.hijacks_dns = inbound.dns_hijack && !inbound.dns_hijack->empty();
     try
     {
-        plan.direct = make_direct_settings(config, default_outbound(config));
+        plan.direct = make_direct_settings(config, primary_direct(config));
+        plan.follow_default = plan.direct.egress == egress_mode::follow_default;
+        for (const auto& outbound : config.outbound.value_or(std::vector<config::outbound_config>{}))
+        {
+            if (outbound.type == "direct")
+            {
+                plan.follow_default |= make_direct_settings(config, outbound).egress == egress_mode::follow_default;
+            }
+        }
     }
-    catch (const std::invalid_argument& error)
+    catch (const std::invalid_argument&)
     {
-        problems.push_back({config.outbound ? "outbound[0]" : "", error.what()});
+        // check_pipeline() reports it at the outbound's path.
     }
     if (!problems.empty())
     {
@@ -358,35 +347,9 @@ std::expected<tun_plan, std::vector<config::problem>> plan_tun(const config::edg
     return plan;
 }
 
-std::vector<config::problem> check(const config::edge_config& config)
-{
-    std::vector<config::problem> problems;
-#if !defined(__linux__)
-    if (config.outbound)
-    {
-        for (std::size_t i = 0; i < config.outbound->size(); ++i)
-        {
-            if ((*config.outbound)[i].routing_mark)
-            {
-                problems.push_back({std::format("outbound[{}].routing_mark", i), "Linux only"});
-            }
-        }
-    }
-#endif
-    if (const auto index = find_tun_inbound(config))
-    {
-        if (auto plan = plan_tun(config, *index); !plan)
-        {
-            problems.insert(problems.end(), plan.error().begin(), plan.error().end());
-        }
-    }
-    return problems;
-}
-
-tun_client::tun_client(tun_plan plan, tau::tun::device device, std::unique_ptr<pipeline> sessions)
+tun_client::tun_client(tun_plan plan, tau::tun::device device)
     : plan_(std::move(plan))
     , device_(std::move(device))
-    , pipeline_(std::move(sessions))
 {
 }
 
@@ -416,32 +379,6 @@ std::expected<std::unique_ptr<tun_client>, std::string> tun_client::create(const
     {
         log::warn("{}", note);
     }
-    std::optional<unsigned> fixed_interface;
-    if (plan->direct.egress == egress_mode::fixed)
-    {
-        const auto found = interface_index(plan->direct.interface_name);
-        if (found == 0)
-        {
-            return std::unexpected(
-                std::format(
-                    "outbound \"{}\": no interface named \"{}\" (bind_interface)",
-                    plan->direct.tag,
-                    plan->direct.interface_name
-                )
-            );
-        }
-        fixed_interface = found;
-    }
-    std::unique_ptr<pipeline> sessions;
-    try
-    {
-        sessions = std::make_unique<pipeline>(&config.inbound[*index], plan->direct);
-    }
-    catch (const std::exception& error)
-    {
-        return std::unexpected(std::format("inbound[{}]: {}", *index, error.what()));
-    }
-
     auto device = tau::tun::device::create(plan->device);
     if (!device)
     {
@@ -457,35 +394,28 @@ std::expected<std::unique_ptr<tun_client>, std::string> tun_client::create(const
         plan->device.excluded_routes.size(),
         plan->device.dns ? (plan->device.dns->match_domains.empty() ? ", system DNS: global" : ", system DNS: split")
                          : "",
-        sessions->hijacks_dns() ? ", DNS hijacked" : ""
+        plan->hijacks_dns ? ", DNS hijacked" : ""
     );
     for (const auto& route : device->installed_routes())
     {
         log::debug("{}: route {} -> {}", plan->tag, route.to_string(), device->name());
     }
 
-    std::unique_ptr<tun_client> client(new tun_client(std::move(*plan), std::move(*device), std::move(sessions)));
-    switch (client->plan_.direct.egress)
+    std::unique_ptr<tun_client> client(new tun_client(std::move(*plan), std::move(*device)));
+    if (client->plan_.follow_default)
     {
-        case egress_mode::follow_default:
-            client->refresh_egress(false);
-            break;
-        case egress_mode::fixed:
-            client->apply_egress(fixed_interface);
-            log::info("{}: direct sockets bound to {}", client->plan_.tag, client->plan_.direct.interface_name);
-            break;
-        case egress_mode::none:
-            break;
+        client->refresh_egress(false);
     }
     return client;
 }
 
-void tun_client::apply_egress(std::optional<unsigned> interface_index)
+std::optional<unsigned> tun_client::egress_interface() const noexcept
 {
-    egress_binding binding;
-    binding.interface_index = interface_index;
-    binding.mark = plan_.direct.options.egress.mark;
-    pipeline_->direct().set_egress(std::move(binding));
+    if (!egress_)
+    {
+        return std::nullopt;
+    }
+    return egress_->index;
 }
 
 void tun_client::refresh_egress(bool update_device)
@@ -510,6 +440,10 @@ void tun_client::refresh_egress(bool update_device)
         // Keep the old binding: unbound sockets would follow the device's routes back into it.
         log::warn("{}: no default route; direct connections fail until the network is back", plan_.tag);
         egress_.reset();
+        if (on_egress_)
+        {
+            on_egress_(std::nullopt);
+        }
         return;
     }
     if (egress_ && egress_->index == found->index && egress_->gateway == found->gateway)
@@ -530,7 +464,10 @@ void tun_client::refresh_egress(bool update_device)
         ++statistics_.egress_changes;
     }
     egress_ = *found;
-    apply_egress(found->index);
+    if (on_egress_)
+    {
+        on_egress_(found->index);
+    }
     log::info(
         "{}: direct sockets leave through {} (index {}{})",
         plan_.tag,
@@ -546,11 +483,15 @@ void tun_client::stop() noexcept
     stop_.request_cancellation();
 }
 
-pace::task<void> tun_client::run(pace::runtime& workers)
+pace::task<void> tun_client::run(pace::runtime& workers, session_handler& handler, egress_callback on_egress)
 {
+    on_egress_ = std::move(on_egress);
     try
     {
-        co_await pace::with_cancellation(stop_.token(), [this, &workers]() { return serve(workers); });
+        co_await pace::with_cancellation(
+            stop_.token(),
+            [this, &workers, &handler]() { return serve(workers, handler); }
+        );
     }
     catch (const std::system_error& error)
     {
@@ -569,24 +510,23 @@ pace::task<void> tun_client::run(pace::runtime& workers)
     );
 }
 
-pace::task<void> tun_client::serve(pace::runtime& workers)
+pace::task<void> tun_client::serve(pace::runtime& workers, session_handler& handler)
 {
     co_await pace::with_task_group(
-        [this, &workers](pace::task_group& group) -> pace::task<void>
+        [this, &workers, &handler](pace::task_group& group) -> pace::task<void>
         {
-            if (plan_.direct.egress == egress_mode::follow_default)
+            if (plan_.follow_default)
             {
                 (void)group.spawn(watch_network(workers.context(0)));
             }
-            co_await run_engines(workers);
+            co_await run_engines(workers, handler);
             group.cancel();
         }
     );
 }
 
-pace::task<void> tun_client::run_engines(pace::runtime& workers)
+pace::task<void> tun_client::run_engines(pace::runtime& workers, session_handler& handler)
 {
-    auto& handler = pipeline_->handler();
     std::exception_ptr failure;
 #if defined(__linux__)
     if (plan_.workers > 1 && workers.size() > 1)

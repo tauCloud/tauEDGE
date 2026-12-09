@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
+#include <edge/node/node.hpp>
 #include <edge/node/pipeline.hpp>
 #include <edge/node/tun_client.hpp>
 #include <edge/tests/tun_test_support.hpp>
@@ -188,13 +189,13 @@ tag = "out"
 type = "direct"
 connect_timeout = "3s"
 )");
-    auto settings = node::make_direct_settings(configuration, node::default_outbound(configuration));
+    auto settings = node::make_direct_settings(configuration, node::primary_direct(configuration));
     CHECK(settings.tag == "out");
     CHECK(settings.options.connect_timeout == std::chrono::seconds(3));
     CHECK(settings.egress == node::egress_mode::follow_default);
 
     // The system's VPN framework keeps sockets out of the tunnel on mobile.
-    settings = node::make_direct_settings(configuration, node::default_outbound(configuration), true);
+    settings = node::make_direct_settings(configuration, node::primary_direct(configuration), true);
     CHECK(settings.egress == node::egress_mode::none);
 
     (*configuration.outbound)[0].bind_interface = "none";
@@ -221,7 +222,7 @@ connect_timeout = "3s"
     // Without a TUN inbound nothing is bound by default.
     configuration.inbound.clear();
     configuration.outbound.reset();
-    settings = node::make_direct_settings(configuration, node::default_outbound(configuration));
+    settings = node::make_direct_settings(configuration, node::primary_direct(configuration));
     CHECK(settings.tag == "direct");
     CHECK(settings.egress == node::egress_mode::none);
     CHECK(node::check(configuration).empty());
@@ -325,13 +326,15 @@ TEST_CASE("node: the pipeline answers DNS sent into the device through the hijac
             inbound.tag = "tun-in";
             inbound.type = "tun";
             inbound.dns_hijack = std::vector<std::string>{std::format("127.0.0.1:{}", dns_port)};
-            node::pipeline sessions(&inbound, node::direct_settings{});
+            config::edge_config configuration;
+            configuration.inbound.push_back(inbound);
+            node::pipeline sessions(std::make_shared<const config::edge_config>(configuration));
             CHECK(sessions.hijacks_dns());
 
             tau::edge::tun::memory_link link(io);
             auto stack = tau::edge::tun::default_stack_config();
             stack.seed = 7;
-            tau::edge::tun::tun_inbound engine(link.first(), "tun-in", stack, sessions.handler());
+            tau::edge::tun::tun_inbound engine(link.first(), "tun-in", stack, sessions.tun_handler());
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
@@ -394,13 +397,13 @@ TEST_CASE("node: TCP through the engine and the pipeline reaches a real socket")
         {
             local_servers servers(io);
             const auto echo_port = servers.listener.local_endpoint().port;
-            node::pipeline sessions(nullptr, node::direct_settings{});
+            node::pipeline sessions(std::make_shared<const config::edge_config>());
             CHECK_FALSE(sessions.hijacks_dns());
 
             tau::edge::tun::memory_link link(io);
             auto stack = tau::edge::tun::default_stack_config();
             stack.seed = 8;
-            tau::edge::tun::tun_inbound engine(link.first(), "tun-in", stack, sessions.handler());
+            tau::edge::tun::tun_inbound engine(link.first(), "tun-in", stack, sessions.tun_handler());
             tau::tun::stack_config kernel_stack;
             kernel_stack.mtu = 9000;
             kernel_stack.seed = 9;

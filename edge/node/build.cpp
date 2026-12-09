@@ -1,0 +1,354 @@
+#include <format>
+#include <stdexcept>
+#include <utility>
+
+#include <edge/node/build.hpp>
+
+namespace tau::edge::node
+{
+namespace
+{
+std::vector<std::string> list_or_empty(const std::optional<std::vector<std::string>>& list)
+{
+    return list.value_or(std::vector<std::string>{});
+}
+
+edge::network parse_network(const std::string& text)
+{
+    if (text == "tcp")
+    {
+        return edge::network::tcp;
+    }
+    if (text == "udp")
+    {
+        return edge::network::udp;
+    }
+    throw std::invalid_argument(std::format("unknown network \"{}\"", text));
+}
+
+target make_target(const config::outbound_config& outbound)
+{
+    if (!outbound.server)
+    {
+        throw std::invalid_argument(std::format("outbound \"{}\": server is required", outbound.tag));
+    }
+    auto server = config::parse_server(*outbound.server, outbound.server_port);
+    if (!server)
+    {
+        throw std::invalid_argument(std::format("outbound \"{}\": {}", outbound.tag, server.error()));
+    }
+    return target{.host = std::move(server->host), .port = server->port};
+}
+
+std::chrono::milliseconds connect_timeout(const config::outbound_config& outbound)
+{
+    return duration_or(outbound.connect_timeout, std::chrono::seconds(10));
+}
+
+std::optional<query_strategy> strategy_of(const std::optional<std::string>& text)
+{
+    if (!text)
+    {
+        return std::nullopt;
+    }
+    auto strategy = parse_query_strategy(*text);
+    if (!strategy)
+    {
+        throw std::invalid_argument(std::format("unknown strategy \"{}\"", *text));
+    }
+    return strategy;
+}
+} // namespace
+
+bool is_proxy_inbound(const config::inbound_config& inbound) noexcept
+{
+    return inbound.type == "mixed" || inbound.type == "socks" || inbound.type == "http";
+}
+
+std::chrono::milliseconds duration_or(const std::optional<std::string>& text, std::chrono::milliseconds fallback)
+{
+    if (!text)
+    {
+        return fallback;
+    }
+    const auto parsed = config::parse_duration(*text);
+    if (!parsed)
+    {
+        throw std::invalid_argument(std::format("invalid duration \"{}\"", *text));
+    }
+    return *parsed;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): logical rules nest; glaze bounds the depth of what it reads.
+route::rule_condition make_rule_condition(const config::route_rule_config& rule)
+{
+    route::rule_condition condition;
+    condition.invert = rule.invert.value_or(false);
+    const std::string_view type = rule.type ? std::string_view(*rule.type) : "default";
+    if (type == "logical")
+    {
+        const std::string_view mode = rule.mode ? std::string_view(*rule.mode) : "";
+        if (mode == "and")
+        {
+            condition.logical = route::logical_mode::all;
+        }
+        else if (mode == "or")
+        {
+            condition.logical = route::logical_mode::any;
+        }
+        else
+        {
+            throw std::invalid_argument(std::format("unknown logical mode \"{}\"", mode));
+        }
+        for (const auto& nested : rule.rules.value_or(std::vector<config::route_rule_config>{}))
+        {
+            condition.rules.push_back(make_rule_condition(nested));
+        }
+        return condition;
+    }
+    if (type != "default")
+    {
+        throw std::invalid_argument(std::format("unknown rule type \"{}\"", type));
+    }
+    condition.inbound = list_or_empty(rule.inbound);
+    for (const auto& network : list_or_empty(rule.network))
+    {
+        condition.network.push_back(parse_network(network));
+    }
+    condition.domain = list_or_empty(rule.domain);
+    condition.domain_suffix = list_or_empty(rule.domain_suffix);
+    condition.domain_keyword = list_or_empty(rule.domain_keyword);
+    condition.domain_regex = list_or_empty(rule.domain_regex);
+    condition.ip_cidr = list_or_empty(rule.ip_cidr);
+    condition.ip_is_private = rule.ip_is_private.value_or(false);
+    condition.source_ip_cidr = list_or_empty(rule.source_ip_cidr);
+    condition.port = rule.port.value_or(std::vector<std::uint16_t>{});
+    condition.port_range = list_or_empty(rule.port_range);
+    condition.source_port = rule.source_port.value_or(std::vector<std::uint16_t>{});
+    condition.source_port_range = list_or_empty(rule.source_port_range);
+    condition.user = list_or_empty(rule.user);
+    condition.protocol = list_or_empty(rule.protocol);
+    return condition;
+}
+
+route::route_rule make_route_rule(const config::route_rule_config& rule)
+{
+    route::route_rule result{.condition = make_rule_condition(rule)};
+    const std::string_view action = rule.action ? std::string_view(*rule.action) : "route";
+    if (action == "route")
+    {
+        result.action.type = route::action_type::route;
+        result.action.outbound = rule.outbound.value_or("");
+    }
+    else if (action == "reject")
+    {
+        result.action.type = route::action_type::reject;
+    }
+    else if (action == "hijack-dns")
+    {
+        result.action.type = route::action_type::hijack_dns;
+    }
+    else
+    {
+        throw std::invalid_argument(std::format("unknown action \"{}\"", action));
+    }
+    return result;
+}
+
+route::sniff_options make_sniff_options(const config::edge_config& config, const config::inbound_config* inbound)
+{
+    const config::route_config defaults = config.route.value_or(config::route_config{});
+    const auto pick_bool = [&](const std::optional<bool>& own, const std::optional<bool>& shared)
+    { return own ? *own : shared.value_or(false); };
+    const auto& timeout = inbound && inbound->sniff_timeout ? inbound->sniff_timeout : defaults.sniff_timeout;
+    return route::sniff_options{
+        .enabled = pick_bool(inbound ? inbound->sniff : std::nullopt, defaults.sniff),
+        .timeout = duration_or(timeout, std::chrono::milliseconds(300)),
+        .override_destination = pick_bool(
+            inbound ? inbound->sniff_override_destination : std::nullopt,
+            defaults.sniff_override_destination
+        ),
+    };
+}
+
+route::router_options make_router_options(const config::edge_config& config)
+{
+    route::router_options options;
+    const config::route_config route = config.route.value_or(config::route_config{});
+    for (const auto& rule : route.rules.value_or(std::vector<config::route_rule_config>{}))
+    {
+        options.rules.push_back(make_route_rule(rule));
+    }
+    if (route.final)
+    {
+        options.final_outbound = *route.final;
+    }
+    else
+    {
+        options.final_outbound = config::outbound_tags(config).front();
+    }
+    options.sniff = make_sniff_options(config, nullptr);
+    for (const auto& inbound : config.inbound)
+    {
+        options.inbound_sniff.emplace(inbound.tag, make_sniff_options(config, &inbound));
+    }
+    if (route.resolve_strategy && *route.resolve_strategy != "never")
+    {
+        options.resolve_destination = true;
+        options.resolve_strategy = strategy_of(route.resolve_strategy);
+    }
+    return options;
+}
+
+route::dns_rule make_dns_rule(const config::dns_rule_config& rule)
+{
+    route::dns_rule result;
+    result.condition.inbound = list_or_empty(rule.inbound);
+    result.condition.domain = list_or_empty(rule.domain);
+    result.condition.domain_suffix = list_or_empty(rule.domain_suffix);
+    result.condition.domain_keyword = list_or_empty(rule.domain_keyword);
+    result.condition.domain_regex = list_or_empty(rule.domain_regex);
+    result.condition.invert = rule.invert.value_or(false);
+    const std::string_view action = rule.action ? std::string_view(*rule.action) : "route";
+    if (action == "reject")
+    {
+        result.reject = true;
+    }
+    else if (action == "route")
+    {
+        result.server = rule.server.value_or("");
+    }
+    else
+    {
+        throw std::invalid_argument(std::format("unknown action \"{}\"", action));
+    }
+    return result;
+}
+
+route::dns_server make_dns_server(
+    const config::dns_server_config& server,
+    const std::function<outbound*(std::string_view)>& detour
+)
+{
+    route::dns_server result{
+        .tag = server.tag,
+        .address = server.address,
+        .strategy = strategy_of(server.strategy),
+        .bootstrap = list_or_empty(server.bootstrap),
+    };
+    if (server.detour)
+    {
+        result.detour = detour(*server.detour);
+        if (!result.detour)
+        {
+            throw std::invalid_argument(std::format("unknown outbound \"{}\"", *server.detour));
+        }
+    }
+    return result;
+}
+
+std::optional<route::dns_client_options> make_dns_options(
+    const config::edge_config& config,
+    const std::function<outbound*(std::string_view)>& detour,
+    outbound* default_detour
+)
+{
+    if (!config.dns || !config.dns->servers || config.dns->servers->empty())
+    {
+        return std::nullopt;
+    }
+    const auto& dns = *config.dns;
+    route::dns_client_options options;
+    for (const auto& server : *dns.servers)
+    {
+        options.servers.push_back(make_dns_server(server, detour));
+    }
+    for (const auto& rule : dns.rules.value_or(std::vector<config::dns_rule_config>{}))
+    {
+        options.rules.push_back(make_dns_rule(rule));
+    }
+    options.final_server = dns.final.value_or("");
+    options.strategy = strategy_of(dns.strategy).value_or(query_strategy::prefer_ipv4);
+    options.default_detour = default_detour;
+    const config::dns_cache_config cache = dns.cache.value_or(config::dns_cache_config{});
+    options.disable_cache = !cache.enabled;
+    options.cache_capacity = cache.size;
+    return options;
+}
+
+proxy_inbound_options make_proxy_inbound_options(const config::inbound_config& inbound)
+{
+    auto listen = config::parse_listen(inbound.listen);
+    if (!listen)
+    {
+        throw std::invalid_argument(listen.error());
+    }
+    proxy_inbound_options options{
+        .tag = inbound.tag,
+        .listen = pace::tcp::endpoint{listen->host, listen->port},
+    };
+    for (const auto& user : inbound.users.value_or(std::vector<config::user_config>{}))
+    {
+        options.users.push_back(proxy_user{.username = user.username, .password = user.password});
+    }
+    options.handshake_timeout = duration_or(inbound.handshake_timeout, std::chrono::seconds(10));
+    options.udp = inbound.udp.value_or(true);
+    return options;
+}
+
+socks_options make_socks_options(const config::outbound_config& outbound)
+{
+    return socks_options{
+        .server = make_target(outbound),
+        .username = outbound.username.value_or(""),
+        .password = outbound.password.value_or(""),
+        .connect_timeout = connect_timeout(outbound),
+    };
+}
+
+http_options make_http_options(const config::outbound_config& outbound)
+{
+    http_options options{
+        .server = make_target(outbound),
+        .username = outbound.username.value_or(""),
+        .password = outbound.password.value_or(""),
+        .connect_timeout = connect_timeout(outbound),
+    };
+    if (outbound.tls)
+    {
+        options.tls.enabled = outbound.tls->enabled;
+        options.tls.server_name = outbound.tls->server_name.value_or("");
+        options.tls.insecure = outbound.tls->insecure.value_or(false);
+    }
+    return options;
+}
+
+urltest_options make_urltest_options(const config::outbound_config& outbound)
+{
+    urltest_options options;
+    if (outbound.url)
+    {
+        options.url = *outbound.url;
+    }
+    options.interval = duration_or(outbound.interval, options.interval);
+    if (outbound.tolerance)
+    {
+        options.tolerance = std::chrono::milliseconds(*outbound.tolerance);
+    }
+    return options;
+}
+
+std::vector<std::string> outbound_uses(const config::outbound_config& outbound)
+{
+    std::vector<std::string> uses;
+    if ((outbound.type == "socks" || outbound.type == "http") && outbound.detour)
+    {
+        uses.push_back(*outbound.detour);
+    }
+    if ((outbound.type == "selector" || outbound.type == "urltest") && outbound.outbounds)
+    {
+        uses.insert(uses.end(), outbound.outbounds->begin(), outbound.outbounds->end());
+    }
+    return uses;
+}
+} // namespace tau::edge::node

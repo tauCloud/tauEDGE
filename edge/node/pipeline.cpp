@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <exception>
 #include <format>
 #include <stdexcept>
 #include <utility>
@@ -5,11 +7,34 @@
 
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
+#include <edge/core/outbound/block.hpp>
+#include <edge/core/outbound/http.hpp>
+#include <edge/core/outbound/selector.hpp>
+#include <edge/core/outbound/socks.hpp>
+#include <edge/core/outbound/urltest.hpp>
+#include <edge/node/build.hpp>
 #include <edge/node/pipeline.hpp>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
+#include <iphlpapi.h>
+#include <windows.h>
+
+#include <netioapi.h>
+#include <ws2ipdef.h>
+#else
+#include <net/if.h>
+#endif
 
 namespace tau::edge::node
 {
-/// One debug line per session, so a node's log shows what entered the tunnel (the end-to-end tests rely on it).
+/// One debug line per session, so a node's log shows what entered it (the end-to-end tests rely on it).
 class pipeline::session_logger final : public session_handler
 {
 public:
@@ -45,6 +70,67 @@ private:
 
     session_handler& inner_;
 };
+
+/// Problems collected while building for check_pipeline(); without it the first one throws.
+struct pipeline::problems
+{
+    std::vector<config::problem> list;
+};
+
+namespace
+{
+/// Runs `work`. An exception becomes a problem at `path` when collecting, else std::invalid_argument
+/// "<path>: <reason>". Returns whether `work` succeeded.
+template <class Work>
+bool attempt(std::vector<config::problem>* found, const std::string& path, Work&& work)
+{
+    try
+    {
+        std::forward<Work>(work)();
+        return true;
+    }
+    catch (const std::exception& error)
+    {
+        if (found)
+        {
+            found->push_back({path, error.what()});
+            return false;
+        }
+        throw std::invalid_argument(
+            path.empty() ? std::string(error.what()) : std::format("{}: {}", path, error.what())
+        );
+    }
+}
+
+/// Every protocol named by a rule's `protocol`, nested rules included, with its path.
+// NOLINTNEXTLINE(misc-no-recursion): logical rules nest; glaze bounds the depth of what it reads.
+void collect_protocols(
+    const config::route_rule_config& rule,
+    const std::string& path,
+    std::vector<std::pair<std::string, std::string>>& out
+)
+{
+    if (rule.protocol)
+    {
+        for (std::size_t i = 0; i < rule.protocol->size(); ++i)
+        {
+            out.emplace_back(std::format("{}.protocol[{}]", path, i), (*rule.protocol)[i]);
+        }
+    }
+    if (rule.rules)
+    {
+        for (std::size_t i = 0; i < rule.rules->size(); ++i)
+        {
+            collect_protocols((*rule.rules)[i], std::format("{}.rules[{}]", path, i), out);
+        }
+    }
+}
+
+bool has_dns_servers(const config::edge_config& config)
+{
+    return config.dns && config.dns->servers && !config.dns->servers->empty();
+}
+} // namespace
 
 std::optional<std::size_t> find_tun_inbound(const config::edge_config& config) noexcept
 {
@@ -88,13 +174,19 @@ tau::tun::stack_config apply_stack_limits(const config::inbound_config& inbound,
     return base;
 }
 
-config::outbound_config default_outbound(const config::edge_config& config)
+config::outbound_config primary_direct(const config::edge_config& config)
 {
-    if (config.outbound && !config.outbound->empty())
+    if (config.outbound)
     {
-        return config.outbound->front();
+        for (const auto& outbound : *config.outbound)
+        {
+            if (outbound.type == "direct")
+            {
+                return outbound;
+            }
+        }
     }
-    return config::outbound_config{.tag = "direct", .type = "direct"};
+    return config::outbound_config{.tag = std::string(config::implicit_outbound_tag), .type = "direct"};
 }
 
 direct_settings make_direct_settings(
@@ -159,39 +251,484 @@ direct_settings make_direct_settings(
     return settings;
 }
 
-pipeline::pipeline(const config::inbound_config* tun, direct_settings direct)
-    : direct_(std::make_unique<direct_outbound>(std::move(direct.tag), std::move(direct.options)))
-    , relay_(std::make_unique<relay_handler>(*direct_))
+std::optional<unsigned> find_interface_index(const std::string& name)
 {
-    session_handler* inner = relay_.get();
-    if (tun && tun->dns_hijack && !tun->dns_hijack->empty())
+    unsigned index = 0;
+#ifdef _WIN32
+    const int length = ::MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, nullptr, 0);
+    if (length > 0)
     {
-        dns_forwarder_options options;
-        for (const auto& upstream : *tun->dns_hijack)
+        std::wstring wide(static_cast<std::size_t>(length), L'\0');
+        ::MultiByteToWideChar(CP_UTF8, 0, name.c_str(), -1, wide.data(), length);
+        NET_LUID luid{};
+        NET_IFINDEX found = 0;
+        if (::ConvertInterfaceAliasToLuid(wide.c_str(), &luid) == NO_ERROR
+            && ::ConvertInterfaceLuidToIndex(&luid, &found) == NO_ERROR)
         {
-            options.upstreams.push_back(parse_dns_upstream(upstream));
+            index = found;
         }
-        forwarder_ = std::make_unique<dns_forwarder>(*direct_, std::move(options));
-        hijack_ = std::make_unique<dns_hijack>(*relay_, *forwarder_);
-        inner = hijack_.get();
     }
-    logger_ = std::make_unique<session_logger>(*inner);
+    if (index == 0)
+    {
+        index = ::if_nametoindex(name.c_str());
+    }
+#else
+    index = ::if_nametoindex(name.c_str());
+#endif
+    if (index == 0)
+    {
+        return std::nullopt;
+    }
+    return index;
+}
+
+pipeline::pipeline(std::shared_ptr<const config::edge_config> config, pipeline_options options)
+    : pipeline(std::move(config), std::move(options), nullptr)
+{
+}
+
+pipeline::pipeline(std::shared_ptr<const config::edge_config> config, pipeline_options options, problems* found)
+    : config_(std::move(config))
+    , options_(std::move(options))
+{
+    if (!config_)
+    {
+        throw std::invalid_argument("pipeline: no configuration");
+    }
+    build(found);
+    options_.previous = nullptr; // only read while building
 }
 
 pipeline::~pipeline() = default;
+
+void pipeline::build(problems* found)
+{
+    auto* list = found ? &found->list : nullptr;
+    const auto& config = *config_;
+    const auto primary = primary_direct(config);
+
+    // ---- outbounds, in dependency order ------------------------------------------------------------------------
+    const std::vector<config::outbound_config> implicit{primary};
+    const auto& outbounds = config.outbound && !config.outbound->empty() ? *config.outbound : implicit;
+    const bool primary_listed =
+        std::ranges::any_of(outbounds, [](const config::outbound_config& entry) { return entry.type == "direct"; });
+    const auto path_of = [&](std::size_t index)
+    { return config.outbound && !config.outbound->empty() ? std::format("outbound[{}]", index) : std::string(); };
+
+    const auto make_direct = [&](const config::outbound_config& entry) -> std::unique_ptr<direct_outbound>
+    {
+        auto settings = make_direct_settings(config, entry, options_.system_vpn);
+        settings.options.egress.protect = options_.protect;
+        if (settings.egress == egress_mode::fixed)
+        {
+            const auto index = find_interface_index(settings.interface_name);
+            if (!index && options_.require_interfaces)
+            {
+                throw std::invalid_argument(
+                    std::format("no interface named \"{}\" (bind_interface)", settings.interface_name)
+                );
+            }
+            settings.options.egress.interface_index = index;
+        }
+        auto options = settings.options;
+        if (settings.egress == egress_mode::follow_default)
+        {
+            options.egress.interface_index = options_.default_interface;
+        }
+        auto made = std::make_unique<direct_outbound>(settings.tag, std::move(options));
+        direct_entry entry_info{.outbound = made.get(), .settings = std::move(settings)};
+        if (entry.tag == primary.tag)
+        {
+            directs_.insert(directs_.begin(), std::move(entry_info));
+        }
+        else
+        {
+            directs_.push_back(std::move(entry_info));
+        }
+        return made;
+    };
+
+    // Checking: when the primary direct outbound cannot be built, a default one stands in for the others to use.
+    const auto fallback_direct = [&]
+    {
+        if (directs_.empty())
+        {
+            implicit_direct_ = std::make_unique<direct_outbound>(primary.tag);
+            directs_.push_back({.outbound = implicit_direct_.get(), .settings = {}});
+        }
+    };
+    if (!primary_listed)
+    {
+        attempt(list, "", [&] { implicit_direct_ = make_direct(primary); });
+        fallback_direct();
+    }
+
+    std::vector<outbound_dependencies> dependencies;
+    for (const auto& entry : outbounds)
+    {
+        auto uses = outbound_uses(entry);
+        // Proxies without a detour dial through the primary direct outbound: build it first.
+        if ((entry.type == "socks" || entry.type == "http") && !entry.detour && primary_listed)
+        {
+            uses.push_back(primary.tag);
+        }
+        dependencies.push_back({.tag = entry.tag, .uses = std::move(uses)});
+    }
+    std::vector<std::size_t> order;
+    if (!attempt(list, "outbound", [&] { order = build_order(dependencies); }))
+    {
+        return; // validate() reports duplicate tags and cycles
+    }
+
+    const auto member_list = [&](const config::outbound_config& entry)
+    {
+        std::vector<outbound*> members;
+        for (const auto& tag : entry.outbounds.value_or(std::vector<std::string>{}))
+        {
+            members.push_back(&outbounds_.at(tag));
+        }
+        return members;
+    };
+    const auto detour_of = [&](const config::outbound_config& entry) -> outbound*
+    { return entry.detour ? &outbounds_.at(*entry.detour) : &direct(); };
+
+    for (const auto index : order)
+    {
+        const auto& entry = outbounds[index];
+        const bool built = attempt(
+            list,
+            path_of(index),
+            [&]
+            {
+                if (entry.type == "direct")
+                {
+                    outbounds_.add(make_direct(entry));
+                }
+                else if (entry.type == "block")
+                {
+                    outbounds_.emplace<block_outbound>(entry.tag);
+                }
+                else if (entry.type == "socks")
+                {
+                    outbounds_.emplace<socks_outbound>(entry.tag, make_socks_options(entry), detour_of(entry));
+                }
+                else if (entry.type == "http")
+                {
+                    outbounds_.emplace<http_outbound>(entry.tag, make_http_options(entry), detour_of(entry));
+                }
+                else if (entry.type == "selector")
+                {
+                    auto& made = outbounds_.emplace<selector_outbound>(
+                        entry.tag,
+                        member_list(entry),
+                        entry.default_.value_or("")
+                    );
+                    // The previous generation's choice survives when the selector itself did not change.
+                    if (const auto* previous = options_.previous)
+                    {
+                        const auto& before = previous->configuration().outbound;
+                        const bool same = before
+                                          && std::ranges::any_of(
+                                              *before,
+                                              [&](const config::outbound_config& old) { return old == entry; }
+                                          );
+                        auto* old = dynamic_cast<selector_outbound*>(previous->outbounds_.find(entry.tag));
+                        if (same && old)
+                        {
+                            made.select(old->selected_tag());
+                        }
+                    }
+                }
+                else if (entry.type == "urltest")
+                {
+                    outbounds_.emplace<urltest_outbound>(entry.tag, member_list(entry), make_urltest_options(entry));
+                }
+                else
+                {
+                    throw std::invalid_argument(std::format("unsupported outbound type \"{}\"", entry.type));
+                }
+            }
+        );
+        if (!built)
+        {
+            // Checking: a stand-in keeps the outbounds that reference this one buildable.
+            if (entry.type == "direct" && entry.tag == primary.tag)
+            {
+                fallback_direct();
+            }
+            if (!outbounds_.find(entry.tag))
+            {
+                outbounds_.emplace<block_outbound>(entry.tag);
+            }
+        }
+    }
+
+    // ---- DNS ---------------------------------------------------------------------------------------------------
+    const auto lookup = [this](std::string_view tag) -> outbound* { return outbounds_.find(tag); };
+    if (has_dns_servers(config))
+    {
+        const auto& dns = *config.dns;
+        bool parts_ok = true;
+        if (list)
+        {
+            // Locate what the client would reject: each server alone, each rule's condition.
+            for (std::size_t i = 0; i < dns.servers->size(); ++i)
+            {
+                parts_ok &= attempt(
+                    list,
+                    std::format("dns.servers[{}]", i),
+                    [&]
+                    {
+                        route::dns_client_options single;
+                        single.servers.push_back(make_dns_server((*dns.servers)[i], lookup));
+                        single.default_detour = &direct();
+                        route::dns_client probe(std::move(single));
+                    }
+                );
+            }
+            const auto rules = dns.rules.value_or(std::vector<config::dns_rule_config>{});
+            for (std::size_t i = 0; i < rules.size(); ++i)
+            {
+                parts_ok &= attempt(
+                    list,
+                    std::format("dns.rules[{}]", i),
+                    [&] { route::rule_matcher probe(make_dns_rule(rules[i]).condition); }
+                );
+            }
+        }
+        if (parts_ok)
+        {
+            attempt(
+                list,
+                "dns",
+                [&]
+                {
+                    auto options = make_dns_options(config, lookup, &direct());
+                    dns_ = std::make_unique<route::dns_client>(std::move(*options));
+                }
+            );
+        }
+        for (auto& entry : directs_)
+        {
+            entry.outbound->set_name_resolver(dns_.get());
+        }
+    }
+
+    // ---- the TUN inbound's dns_hijack upstreams ----------------------------------------------------------------
+    if (const auto tun = find_tun_inbound(config))
+    {
+        const auto& inbound = config.inbound[*tun];
+        if (inbound.dns_hijack && !inbound.dns_hijack->empty())
+        {
+            attempt(
+                list,
+                std::format("inbound[{}].dns_hijack", *tun),
+                [&]
+                {
+                    dns_forwarder_options forward;
+                    for (const auto& upstream : *inbound.dns_hijack)
+                    {
+                        forward.upstreams.push_back(parse_dns_upstream(upstream));
+                    }
+                    tun_forwarder_ = std::make_unique<dns_forwarder>(direct(), std::move(forward));
+                }
+            );
+        }
+    }
+
+    // ---- router ------------------------------------------------------------------------------------------------
+    route::router_options routing;
+    if (!attempt(list, "route", [&] { routing = make_router_options(config); }))
+    {
+        return;
+    }
+    bool rules_ok = true;
+    if (list)
+    {
+        for (std::size_t i = 0; i < routing.rules.size(); ++i)
+        {
+            rules_ok &= attempt(
+                list,
+                std::format("route.rules[{}]", i),
+                [&] { route::rule_matcher probe(routing.rules[i].condition); }
+            );
+        }
+    }
+    if (!rules_ok)
+    {
+        return;
+    }
+    dns_query_handler* answers = dns_ ? static_cast<dns_query_handler*>(dns_.get()) : tun_forwarder_.get();
+    if (!attempt(
+            list,
+            "route",
+            [&] { router_ = std::make_unique<route::router>(std::move(routing), lookup, dns_.get(), answers); }
+        ))
+    {
+        return;
+    }
+
+    // ---- handler chains ----------------------------------------------------------------------------------------
+    session_handler* tun_inner = router_.get();
+    if (tun_forwarder_)
+    {
+        tun_hijack_ = std::make_unique<dns_hijack>(*router_, *tun_forwarder_);
+        tun_inner = tun_hijack_.get();
+    }
+    logger_ = std::make_unique<session_logger>(*router_);
+    tun_logger_ = std::make_unique<session_logger>(*tun_inner);
+}
 
 session_handler& pipeline::handler() noexcept
 {
     return *logger_;
 }
 
+session_handler& pipeline::tun_handler() noexcept
+{
+    return *tun_logger_;
+}
+
 direct_outbound& pipeline::direct() noexcept
 {
-    return *direct_;
+    return *directs_.front().outbound;
+}
+
+std::span<const direct_entry> pipeline::directs() const noexcept
+{
+    return directs_;
+}
+
+void pipeline::set_default_interface(std::optional<unsigned> index)
+{
+    for (const auto& entry : directs_)
+    {
+        if (entry.settings.egress == egress_mode::follow_default)
+        {
+            auto egress = entry.settings.options.egress;
+            egress.interface_index = index;
+            entry.outbound->set_egress(std::move(egress));
+        }
+    }
+}
+
+outbound_registry& pipeline::outbounds() noexcept
+{
+    return outbounds_;
+}
+
+route::router& pipeline::router() noexcept
+{
+    return *router_;
+}
+
+route::dns_client* pipeline::dns() noexcept
+{
+    return dns_.get();
 }
 
 bool pipeline::hijacks_dns() const noexcept
 {
-    return hijack_ != nullptr;
+    return tun_hijack_ != nullptr;
+}
+
+const config::edge_config& pipeline::configuration() const noexcept
+{
+    return *config_;
+}
+
+const std::shared_ptr<const config::edge_config>& pipeline::configuration_ptr() const noexcept
+{
+    return config_;
+}
+
+std::vector<config::problem> check_pipeline(const config::edge_config& config)
+{
+    pipeline::problems found;
+    auto& list = found.list;
+    const auto tun = find_tun_inbound(config);
+
+    // What the schema accepts but the node does not do (yet).
+    if (config.dns && config.dns->servers)
+    {
+        const auto& servers = *config.dns->servers;
+        for (std::size_t i = 0; i < servers.size(); ++i)
+        {
+            const auto& server = servers[i];
+            const auto path = std::format("dns.servers[{}]", i);
+            if (server.address_resolver && !server.bootstrap)
+            {
+                list.push_back(
+                    {path + ".address_resolver",
+                     "not supported by the DNS client yet: list the server's numeric addresses in bootstrap"}
+                );
+            }
+            const auto address = config::parse_dns_address(server.address);
+            if (address && address->is_domain && !server.bootstrap && tun
+                && (address->scheme == config::dns_scheme::https || address->scheme == config::dns_scheme::h3))
+            {
+                list.push_back(
+                    {path + ".bootstrap",
+                     std::format(
+                         "required with a tun inbound: {} would be resolved by the system, whose DNS goes into the "
+                         "device (a loop); list its numeric addresses",
+                         address->host
+                     )}
+                );
+            }
+        }
+    }
+    if (config.route)
+    {
+        const auto& route = *config.route;
+        if (route.resolve_strategy && *route.resolve_strategy != "never" && !has_dns_servers(config))
+        {
+            list.push_back({"route.resolve_strategy", "needs [dns] servers to resolve with (or set it to \"never\")"});
+        }
+        const bool tun_hijack = tun && config.inbound[*tun].dns_hijack && !config.inbound[*tun].dns_hijack->empty();
+        const auto rules = route.rules.value_or(std::vector<config::route_rule_config>{});
+        for (std::size_t i = 0; i < rules.size(); ++i)
+        {
+            const auto path = std::format("route.rules[{}]", i);
+            if (rules[i].action == "hijack-dns" && !has_dns_servers(config) && !tun_hijack)
+            {
+                list.push_back({path + ".action", "hijack-dns needs [dns] servers (or a tun inbound's dns_hijack)"});
+            }
+            std::vector<std::pair<std::string, std::string>> protocols;
+            collect_protocols(rules[i], path, protocols);
+            for (const auto& [at, protocol] : protocols)
+            {
+                if (std::ranges::find(sniffed_protocols, protocol) == std::end(sniffed_protocols))
+                {
+                    list.push_back({at, std::format("\"{}\" is not detected yet (tls, http, quic, dns)", protocol)});
+                }
+            }
+        }
+    }
+    for (std::size_t i = 0; i < config.inbound.size(); ++i)
+    {
+        const auto& inbound = config.inbound[i];
+        if (!is_proxy_inbound(inbound) || !inbound.users)
+        {
+            continue;
+        }
+        for (std::size_t j = 0; j < inbound.users->size(); ++j)
+        {
+            if ((*inbound.users)[j].username.find(':') != std::string::npos)
+            {
+                list.push_back(
+                    {std::format("inbound[{}].users[{}].username", i, j), "must not contain ':' (HTTP Basic)"}
+                );
+            }
+        }
+    }
+
+    // What the constructors reject.
+    const pipeline built(
+        std::make_shared<const config::edge_config>(config),
+        pipeline_options{.require_interfaces = false},
+        &found
+    );
+    return std::move(found.list);
 }
 } // namespace tau::edge::node

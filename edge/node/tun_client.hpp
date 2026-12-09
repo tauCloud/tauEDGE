@@ -1,16 +1,17 @@
 #pragma once
 
 // The desktop TUN client ("global mode", PLAN §14 M4): creates the device from the [[inbound]] type = "tun" section,
-// runs the TUN inbound engine(s) with the session pipeline, keeps the direct outbound's sockets on the physical
-// interface as the network changes, and on the way out closes the device, which removes its routes and restores
-// the system's DNS settings. Linux, macOS, Windows and FreeBSD; Android and iOS get their device from the system
-// and use apps/libtauedge instead.
+// runs the TUN inbound engine(s) with the node's session handler, tracks the physical interface the direct
+// outbounds' sockets must leave through as the network changes, and on the way out closes the device, which removes
+// its routes and restores the system's DNS settings. Linux, macOS, Windows and FreeBSD; Android and iOS get their
+// device from the system and use apps/libtauedge instead.
 
 #include <pace/runtime.hpp>
 
 #include <atomic>
 #include <cstddef>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -27,8 +28,9 @@ namespace tau::edge::node
 {
 /// Destinations that must keep the system's routes whatever the TUN routes say: the server addresses of proxy
 /// outbounds, whose own connections would otherwise loop into the device on platforms without per-socket interface
-/// binding (FreeBSD) or before the binding is known. They land in device_config::excluded_routes. Only the direct
-/// outbound exists so far, which has no server, so this is empty: the hook for M2/M5's proxy outbounds.
+/// binding (FreeBSD) or before the binding is known. They land in device_config::excluded_routes: the numeric
+/// servers of socks/http outbounds (a server given by name is not resolved here: the direct outbound's binding keeps
+/// it off the tunnel where the platform binds sockets).
 [[nodiscard]] std::vector<tau::tun::ip_prefix> bypass_prefixes(const config::edge_config& config);
 
 /// What the node does with a TUN inbound on this platform.
@@ -43,7 +45,12 @@ struct tun_plan
     tau::tun::stack_config stack;
     /// Engines: inbound.workers on Linux, 1 elsewhere.
     std::size_t workers = 1;
+    /// The node's direct outbound (primary_direct()).
     direct_settings direct;
+    /// Some direct outbound follows the default interface: track it (egress_mode::follow_default).
+    bool follow_default = false;
+    /// The inbound answers DNS itself (dns_hijack upstreams).
+    bool hijacks_dns = false;
     /// Things the user should know that do not stop the node (logged as warnings by tun_client::create()).
     std::vector<std::string> notes;
 };
@@ -53,11 +60,6 @@ struct tun_plan
     const config::edge_config& config,
     std::size_t index
 );
-
-/// Checks beyond config::validate() that depend on running as a desktop node on this platform: a TUN device needs
-/// an address, policy routing and routing marks are Linux-only, split DNS is unavailable on FreeBSD, and so on.
-/// `tauedge check` and `tauedge run` report them.
-[[nodiscard]] std::vector<config::problem> check(const config::edge_config& config);
 
 /// Engine and session counters summed over the engines, for logs and tests.
 struct tun_client_statistics
@@ -72,9 +74,13 @@ struct tun_client_statistics
 class tun_client
 {
 public:
-    /// Creates the device (root/administrator; Linux: CAP_NET_ADMIN) and the session pipeline and binds the direct
-    /// outbound to its egress interface. The error is a message for the user: permission problems and a missing
-    /// wintun.dll say so.
+    /// Called on context 0 with the interface direct sockets must leave through now (nothing: none is up), when
+    /// it changes.
+    using egress_callback = std::function<void(std::optional<unsigned> interface_index)>;
+
+    /// Creates the device (root/administrator; Linux: CAP_NET_ADMIN) and, when a direct outbound follows the default
+    /// interface, looks it up (egress_interface()). The error is a message for the user: permission problems and a
+    /// missing wintun.dll say so.
     [[nodiscard]] static std::expected<std::unique_ptr<tun_client>, std::string> create(
         const config::edge_config& config
     );
@@ -91,10 +97,14 @@ public:
         return plan_.workers;
     }
 
-    /// Runs the engines (one per context of `workers` on a Linux multi-queue device, else one on context 0) and the
-    /// network monitor until stop() or the caller's cancellation, or until a fatal device error, which it throws.
-    /// Returns normally after stop(). Call on workers.context(0); runs once.
-    pace::task<void> run(pace::runtime& workers);
+    /// The default interface direct sockets leave through now (follow_default), as last reported.
+    [[nodiscard]] std::optional<unsigned> egress_interface() const noexcept;
+
+    /// Runs the engines (one per context of `workers` on a Linux multi-queue device, else one on context 0), each
+    /// handing its sessions to `handler`, and the network monitor, which reports egress changes to `on_egress`, until
+    /// stop() or the caller's cancellation, or until a fatal device error, which it throws. Returns normally after
+    /// stop(). Call on workers.context(0); runs once. `handler` must outlive run().
+    pace::task<void> run(pace::runtime& workers, session_handler& handler, egress_callback on_egress = {});
     /// Ends run(). Thread-safe.
     void stop() noexcept;
 
@@ -108,11 +118,6 @@ public:
         return plan_;
     }
 
-    [[nodiscard]] pipeline& sessions() noexcept
-    {
-        return *pipeline_;
-    }
-
     /// Filled in when run() returns.
     [[nodiscard]] const tun_client_statistics& statistics() const noexcept
     {
@@ -120,21 +125,20 @@ public:
     }
 
 private:
-    tun_client(tun_plan plan, tau::tun::device device, std::unique_ptr<pipeline> sessions);
+    tun_client(tun_plan plan, tau::tun::device device);
 
-    pace::task<void> serve(pace::runtime& workers);
-    pace::task<void> run_engines(pace::runtime& workers);
+    pace::task<void> serve(pace::runtime& workers, session_handler& handler);
+    pace::task<void> run_engines(pace::runtime& workers, session_handler& handler);
     pace::task<void> watch_network(pace::io_context& io);
-    /// follow_default: binds the direct outbound to the current default interface if it changed. Context 0 only.
+    /// follow_default: records the current default interface if it changed and reports it. Context 0 only.
     void refresh_egress(bool update_device);
-    void apply_egress(std::optional<unsigned> interface_index);
 
     tun_plan plan_;
     tau::tun::device device_;
-    std::unique_ptr<pipeline> pipeline_;
     pace::cancellation_source stop_;
     std::atomic<bool> stopping_{false};
     std::optional<tau::tun::egress_interface> egress_; ///< follow_default: the interface bound now.
+    egress_callback on_egress_;
     tun_client_statistics statistics_;
 #if defined(__linux__)
     /// Destroyed with the client, after the runtime whose contexts they are bound to has returned.

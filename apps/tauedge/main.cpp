@@ -2,15 +2,18 @@
 
 #include <cstdio>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <print>
 #include <span>
 #include <string_view>
+#include <system_error>
 
 #include <edge/config/config.hpp>
+#include <edge/config/reload.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/version.hpp>
-#include <edge/node/tun_client.hpp>
+#include <edge/node/node.hpp>
 
 namespace
 {
@@ -133,9 +136,9 @@ void apply_log_level(const config::edge_config& configuration)
     log::set_level(level);
 }
 
-/// Returns at SIGINT or SIGTERM (Ctrl-C, closing the console on Windows). SIGHUP reloads the configuration, of which
-/// only the log level applies to a running node.
-pace::task<void> wait_for_stop(const std::filesystem::path& file, config::edge_config& loaded)
+/// Returns at SIGINT or SIGTERM (Ctrl-C, closing the console on Windows). SIGHUP reloads the configuration (Windows
+/// has none: saving the files reloads it there, as everywhere).
+pace::task<void> wait_for_stop(config::config_source& source)
 {
     using pace::process_signal;
     pace::signal_set signals(
@@ -150,67 +153,57 @@ pace::task<void> wait_for_stop(const std::filesystem::path& file, config::edge_c
             log::info("received {}, stopping", pace::to_string(signal));
             co_return;
         }
-        log::info("received SIGHUP, reloading {}", file.string());
-        auto reloaded = config::load(file);
-        if (!reloaded)
-        {
-            for (const auto& problem : reloaded.error())
-            {
-                log::error("reload rejected: {} {}", problem.path, problem.message);
-            }
-            continue;
-        }
-        loaded = std::move(*reloaded);
-        apply_log_level(loaded);
-        log::info("configuration reloaded: {} inbound(s); TUN settings apply at the next start", loaded.inbound.size());
+        log::info("received SIGHUP, reloading {}", source.file().string());
+        (void)source.reload(); // logs the outcome; the node applies it through follow()
     }
 }
 
-/// Context 0 of the runtime: the TUN client until a stop signal or a fatal error, then the runtime's stop.
-pace::task<void> serve_tun(
-    node::tun_client& client,
-    pace::runtime& workers,
-    const std::filesystem::path& file,
-    config::edge_config& loaded,
-    int& status
-)
+/// Watches the configuration files; a failure only ends the watching (SIGHUP still reloads).
+pace::task<void> watch_files(config::config_source& source)
+{
+    try
+    {
+        co_await source.watch();
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() != std::errc::operation_canceled)
+        {
+            log::warn("watching {} failed, reload with SIGHUP: {}", source.file().string(), error.what());
+        }
+    }
+    catch (const std::exception& error)
+    {
+        log::warn("watching {} failed, reload with SIGHUP: {}", source.file().string(), error.what());
+    }
+}
+
+/// Context 0 of the runtime: the node, reloads and the stop signal; then the runtime's stop.
+pace::task<void> serve(node::edge_node& running, config::config_source& source, pace::runtime& workers, int& status)
 {
     try
     {
         co_await pace::with_task_group(
             [&](pace::task_group& group) -> pace::task<void>
             {
-                (void)group.spawn(client.run(workers)); // a fatal device error cancels the signal wait below
-                co_await wait_for_stop(file, loaded);
-                client.stop();
+                // The files may have changed since the node was built from them.
+                (void)co_await running.apply(source.current());
+                (void)group.spawn(running.run(workers)); // a failure cancels the signal wait below
+                (void)group.spawn(running.follow(source));
+                (void)group.spawn(watch_files(source));
+                co_await wait_for_stop(source);
+                running.stop();
+                source.stop();
             }
         );
     }
     catch (const std::exception& error)
     {
-        log::error("TUN client failed: {}", error.what());
+        log::error("node failed: {}", error.what());
         status = 1;
     }
+    source.stop();
     workers.stop();
-}
-
-int run_tun(const std::filesystem::path& file, config::edge_config& loaded)
-{
-    auto client = node::tun_client::create(loaded);
-    if (!client)
-    {
-        log::error("{}", client.error());
-        return 1;
-    }
-    int status = 0;
-    {
-        pace::runtime workers((*client)->workers());
-        workers.context(0).spawn(serve_tun(**client, workers, file, loaded, status));
-        workers.run_on_current_thread();
-        client->reset(); // closes the device, removing its routes and DNS settings, while the contexts exist
-    }
-    log::info("tauedge stopped");
-    return status;
 }
 
 int run(const options& opts)
@@ -228,21 +221,27 @@ int run(const options& opts)
         loaded->node.id,
         loaded->inbound.size()
     );
-    if (node::find_tun_inbound(*loaded))
+    auto created = node::edge_node::create(std::make_shared<const config::edge_config>(std::move(*loaded)));
+    if (!created)
     {
-        return run_tun(file, *loaded);
+        log::error("{}", created.error());
+        return 1;
     }
-    log::warn(
-        "no inbound of this configuration runs in this build yet (only type = \"tun\" does); idle until "
-        "stopped"
-    );
-    return pace::run(
-        [&]() -> pace::task<int>
+    int status = 0;
+    {
+        pace::runtime workers((*created)->workers());
+        auto source = config::config_source::open(file, workers, config::source_options{.extra = node::check});
+        if (!source)
         {
-            co_await wait_for_stop(file, *loaded);
-            co_return 0;
+            print_problems(file, source.error());
+            return 1;
         }
-    );
+        workers.context(0).spawn(serve(**created, **source, workers, status));
+        workers.run_on_current_thread();
+        created->reset(); // closes the TUN device, removing its routes and DNS settings, while the contexts exist
+    }
+    log::info("tauedge stopped");
+    return status;
 }
 } // namespace
 

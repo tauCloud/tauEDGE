@@ -153,10 +153,10 @@ pace::task<void> run_tun_engine(engine_context& context, tau::tun::device& devic
 
     // The system's VPN framework routes; the node only keeps its own sockets out of the tunnel: Android through
     // VpnService.protect(), iOS by the Network Extension itself.
-    auto direct = node::make_direct_settings(context.config, node::default_outbound(context.config), true);
+    node::pipeline_options settings{.system_vpn = true};
     if (context.protect_socket)
     {
-        direct.options.egress.protect = [protect = context.protect_socket](pace::native_socket_type socket)
+        settings.protect = [protect = context.protect_socket](pace::native_socket_type socket)
         {
             if (!protect(socket))
             {
@@ -167,38 +167,35 @@ pace::task<void> run_tun_engine(engine_context& context, tau::tun::device& devic
             }
         };
     }
-    if (direct.egress == node::egress_mode::fixed)
+    // A missing bind_interface is a warning here, not an error: the phone's interfaces come and go.
+    for (const auto& outbound : context.config.outbound.value_or(std::vector<config::outbound_config>{}))
     {
-        direct.options.egress.interface_index = interface_index(direct.interface_name);
-        if (!direct.options.egress.interface_index)
+        const auto bind = outbound.bind_interface.value_or("");
+        if (outbound.type == "direct" && !bind.empty() && bind != "auto" && bind != "none" && !interface_index(bind))
         {
-            log::warn(
-                "{}: bind_interface \"{}\" does not exist; direct sockets are not bound",
-                tag,
-                direct.interface_name
-            );
+            log::warn("{}: bind_interface \"{}\" does not exist; direct sockets are not bound", tag, bind);
+            settings.require_interfaces = false;
         }
     }
-    const egress_binding base_egress = direct.options.egress;
-    const bool fixed_interface = direct.egress == node::egress_mode::fixed;
-    node::pipeline sessions(tun, std::move(direct));
+    node::pipeline sessions(std::make_shared<const config::edge_config>(context.config), std::move(settings));
 
     // tauedge_notify_network_change(): new connections pick up the new network. On Apple platforms the app names
     // the new interface and direct sockets are pinned to it with IP_BOUND_IF (no privileges needed); elsewhere
     // binding needs privileges the app lacks, so only the rest of the binding is renewed.
     network_change_hook hook{context};
-    context.on_network_change = [&sessions, &tag, base_egress, fixed_interface](std::string_view name)
+    context.on_network_change = [&sessions, &tag](std::string_view name)
     {
-        auto egress = base_egress;
-#if defined(__APPLE__)
-        if (!fixed_interface && !name.empty())
+        for (const auto& entry : sessions.directs())
         {
-            egress.interface_index = interface_index(name);
-        }
-#else
-        static_cast<void>(fixed_interface);
+            auto egress = entry.settings.options.egress;
+#if defined(__APPLE__)
+            if (entry.settings.egress != node::egress_mode::fixed && !name.empty())
+            {
+                egress.interface_index = interface_index(name);
+            }
 #endif
-        sessions.direct().set_egress(std::move(egress));
+            entry.outbound->set_egress(std::move(egress));
+        }
         log::info("{}: network changed{}{}; new connections use it", tag, name.empty() ? "" : " to ", name);
     };
 
@@ -206,7 +203,7 @@ pace::task<void> run_tun_engine(engine_context& context, tau::tun::device& devic
     counting_packet_io counted(device_io, context.counters);
     auto stack = context.stack;
     stack.mtu = device.mtu();
-    tun::tun_inbound engine(counted, tag, stack, sessions.handler());
+    tun::tun_inbound engine(counted, tag, stack, sessions.tun_handler());
     log::info("{}: TUN engine running, MTU {}{}", tag, device.mtu(), sessions.hijacks_dns() ? ", DNS hijacked" : "");
     std::exception_ptr failure;
     try
