@@ -13,6 +13,7 @@
 
 #include <edge/config/config.hpp>
 #include <edge/config/detail/checks.hpp>
+#include <tau/tun/address.hpp>
 
 namespace tau::edge::config::detail
 {
@@ -604,6 +605,13 @@ void check_proxy_inbound(std::vector<problem>& out, const std::string& path, con
     {
         check_duration(out, path + ".sniff_timeout", *inbound.sniff_timeout);
     }
+    if (proxy)
+    {
+        if (auto listen = parse_listen(inbound.listen); listen && listen->transport == transport::udp)
+        {
+            out.push_back({path + ".listen", std::format("{} inbounds listen on TCP (remove \"/udp\")", inbound.type)});
+        }
+    }
 }
 
 void check_outbounds(std::vector<problem>& out, const edge_config& config)
@@ -696,14 +704,34 @@ void check_dns(std::vector<problem>& out, const edge_config& config)
         {
             out.push_back({path + ".address", address.error()});
         }
-        else if (address->is_domain && !server.address_resolver)
+        else if (address->is_domain && !server.address_resolver && !server.bootstrap)
         {
             out.push_back(
-                {path + ".address_resolver",
+                {path + ".bootstrap",
                  std::format(
-                     "required: the address names a domain ({}); give the tag of a server resolving it",
+                     "required: the address names a domain ({}); give its numeric addresses (or address_resolver)",
                      address->host
                  )}
+            );
+        }
+        else if (address && !address->is_domain && server.bootstrap)
+        {
+            out.push_back({path + ".bootstrap", "only used when the address names a domain"});
+        }
+        if (server.bootstrap)
+        {
+            check_strings(
+                out,
+                path + ".bootstrap",
+                server.bootstrap,
+                [](const std::string& value) -> std::optional<std::string>
+                {
+                    if (tau::tun::ip_address::parse(value))
+                    {
+                        return std::nullopt;
+                    }
+                    return std::format("\"{}\" is not an IP address", value);
+                }
             );
         }
         if (server.address_resolver)

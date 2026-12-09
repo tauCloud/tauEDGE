@@ -355,9 +355,9 @@ std::expected<listen_address, std::string> parse_listen(std::string_view text)
     {
         return std::unexpected("listen host must be an IP address");
     }
-    if (parsed->port == 0)
+    if (parsed->port == 0 && !text.ends_with(":0"))
     {
-        return std::unexpected("listen address needs a non-zero port");
+        return std::unexpected("listen address needs a port (0 picks a free one)");
     }
     result.host = tau::proxy::format_host(parsed->host);
     result.port = parsed->port;

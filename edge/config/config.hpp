@@ -117,7 +117,8 @@ struct inbound_config
     std::string tag;
     /// Protocol name, e.g. "mixed", "socks", "http", "vless", "anytls", "hysteria2", "wireguard", "tun".
     std::string type;
-    /// "host:port", "[v6]:port", optionally suffixed with "/tcp" or "/udp". Not used by "tun".
+    /// "host:port", "[v6]:port", optionally suffixed with "/tcp" or "/udp". Port 0 lets the system pick a free port
+    /// (the node logs it; for tests). Not used by "tun". mixed, socks and http listen on TCP only.
     std::string listen;
     std::optional<std::string> flow;
     std::optional<reality_config> reality;
@@ -309,8 +310,13 @@ struct dns_server_config
     /// "local" (the system resolver), "1.1.1.1" or "udp://1.1.1.1[:53]", "tcp://", "tls://" (DoT), "https://host/path"
     /// (DoH), "h3://" (DoH over HTTP/3), "quic://" (DoQ). See parse_dns_address().
     std::string address;
-    /// A server tag resolving this server's host when it is a domain name. Required then.
+    /// A server tag resolving this server's host when it is a domain name (sing-box). Not supported by the DNS
+    /// client yet: edge/node's check() asks for `bootstrap` instead.
     std::optional<std::string> address_resolver;
+    /// The numeric addresses of this server's host when it is a domain name, e.g. ["8.8.8.8", "2001:4860:4860::8888"]
+    /// for "tls://dns.google". A domain name needs this or address_resolver. With a TUN inbound a DoH server named by
+    /// domain needs it too: otherwise its name would be resolved by the system, whose DNS goes into the device.
+    std::optional<std::vector<std::string>> bootstrap;
     /// Reach the server through this outbound (by tag). Default: direct.
     std::optional<std::string> detour;
     /// Address families asked for: "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only". Default: dns.strategy.
@@ -468,7 +474,7 @@ struct listen_address
     std::optional<config::transport> transport; ///< Unset means the protocol's default.
 };
 
-/// Parse an inbound listen string. The host must be an IP literal (no DNS at bind time).
+/// Parse an inbound listen string. The host must be an IP literal (no DNS at bind time); the port may be 0.
 [[nodiscard]] std::expected<listen_address, std::string> parse_listen(std::string_view text);
 
 /// A proxy server address (socks/http outbounds).

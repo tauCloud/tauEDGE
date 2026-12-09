@@ -444,6 +444,16 @@ address_resolver = "self"
 tag = "path"
 address = "udp://1.1.1.1/dns-query"
 
+[[dns.servers]]
+tag = "boot"
+address = "tls://dns.example"
+bootstrap = ["192.0.2.1", "dns.example"]
+
+[[dns.servers]]
+tag = "numeric"
+address = "tls://192.0.2.1"
+bootstrap = ["192.0.2.1"]
+
 [[dns.rules]]
 domain_suffix = ["example.com"]
 server = "ghost"
@@ -465,13 +475,15 @@ action = "forward"
         {"dns.final",
          "dns.strategy",
          "dns.cache.size",
-         "dns.servers[0].address_resolver",
+         "dns.servers[0].bootstrap",
          "dns.servers[1].tag",
          "dns.servers[1].address",
          "dns.servers[1].detour",
          "dns.servers[1].strategy",
          "dns.servers[4].address_resolver",
          "dns.servers[5].address",
+         "dns.servers[6].bootstrap[1]",
+         "dns.servers[7].bootstrap",
          "dns.rules[0].server",
          "dns.rules[1]",
          "dns.rules[2].domain_regex[0]",

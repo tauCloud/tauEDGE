@@ -129,6 +129,9 @@ TEST_CASE("listen addresses")
     CHECK_FALSE(v4->transport);
     CHECK_FALSE(parse_listen("localhost:80"));
     CHECK_FALSE(parse_listen("0.0.0.0"));
+    auto any_port = parse_listen("127.0.0.1:0");
+    REQUIRE(any_port);
+    CHECK(any_port->port == 0);
     CHECK_FALSE(parse_listen("0.0.0.0:53/icmp"));
 }
 
