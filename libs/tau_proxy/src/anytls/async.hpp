@@ -2,6 +2,8 @@
 
 // Single-context coroutine primitives for the AnyTLS session. Protocol-agnostic; candidates for a shared tau_proxy
 // detail header (the same event exists in edge/core/tun/wakeup.hpp, which a shared library cannot include).
+// PACE 1.0.0 has no async mutex or event; both are built on pace::scheduler_access, which PACE documents as
+// implementation support only. Replace them once PACE provides these (TabNahida/PACE#53).
 
 #include <pace/runtime/cancellation.hpp>
 #include <pace/runtime/io_context.hpp>

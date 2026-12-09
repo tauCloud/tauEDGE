@@ -81,6 +81,8 @@ struct server_options
 ///
 /// Thread safety: accept()/serve_session() may run on several io_contexts at once; update_users() and
 /// update_padding_scheme() may be called from any thread. Each session runs on the context of its transport.
+/// Lifetime: running sessions keep the server's state alive after the server object is gone, but `handler` is
+/// borrowed: it must outlive every session (stop the contexts, or let the sessions end, before destroying it).
 class server
 {
 public:

@@ -749,7 +749,8 @@ pace::task<void> session::handle_synack(std::uint32_t id, std::size_t length)
         co_await reader_.discard(length);
         co_return;
     }
-    const auto message = text_of(co_await read_data(length));
+    const auto message_data = co_await read_data(length);
+    const auto message = text_of(message_data);
     const auto found = streams_.find(id);
     if (found != streams_.end())
     {
@@ -779,7 +780,8 @@ pace::task<void> session::handle_settings(std::size_t length)
         co_await reader_.discard(length);
         co_return;
     }
-    const auto values = parse_settings(co_await read_data(length));
+    const auto values_data = co_await read_data(length);
+    const auto values = parse_settings(values_data);
     settings_received_ = true;
     const auto scheme = config_.padding->load();
     const auto md5 = values.find("padding-md5");
@@ -805,7 +807,8 @@ pace::task<void> session::handle_server_settings(std::size_t length)
         co_await reader_.discard(length);
         co_return;
     }
-    const auto values = parse_settings(co_await read_data(length));
+    const auto values_data = co_await read_data(length);
+    const auto values = parse_settings(values_data);
     const auto version_entry = values.find("v");
     const auto version = version_entry == values.end() ? std::nullopt : parse_go_int(version_entry->second);
     if (version && *version > 0)
@@ -821,7 +824,8 @@ pace::task<void> session::handle_update_padding(std::size_t length)
         co_await reader_.discard(length);
         co_return;
     }
-    const auto raw = text_of(co_await read_data(length));
+    const auto raw_data = co_await read_data(length);
+    const auto raw = text_of(raw_data);
     if (auto scheme = padding_scheme::parse(raw))
     {
         config_.padding->store(std::make_shared<const padding_scheme>(std::move(*scheme)));
@@ -834,7 +838,8 @@ pace::task<bool> session::handle_alert(std::size_t length)
     {
         co_return false;
     }
-    const auto message = text_of(co_await read_data(length));
+    const auto message_data = co_await read_data(length);
+    const auto message = text_of(message_data);
     // Both references end the session on an alert; the client surfaces its text.
     for (auto& [id, state] : streams_)
     {

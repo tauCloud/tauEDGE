@@ -27,12 +27,14 @@ pace::task<std::unique_ptr<stream>> dial_tcp(destination server)
 {
     if (const auto* name = std::get_if<std::string>(&server.host))
     {
-        co_return make_stream(co_await pace::tcp::connect(*name, server.port));
+        auto connection = co_await pace::tcp::connect(*name, server.port);
+        co_return make_stream(std::move(connection));
     }
     pace::tcp::endpoint endpoint;
     endpoint.address = format_host(server.host);
     endpoint.port = server.port;
-    co_return make_stream(co_await pace::tcp::connect(endpoint));
+    auto connection = co_await pace::tcp::connect(endpoint);
+    co_return make_stream(std::move(connection));
 }
 } // namespace
 
@@ -76,13 +78,13 @@ struct client::pool
                 tls.certificate_pin = options.tls.certificate_pin;
             }
             peer_name = options.tls.server_name;
-            if (peer_name.empty())
+            if (peer_name.empty() && options.server.port != 0)
             {
                 peer_name = format_host(options.server.host);
             }
             if (peer_name.empty())
             {
-                throw std::invalid_argument("anytls: TLS needs a server name");
+                throw std::invalid_argument("anytls: TLS needs a server name (tls.server_name or server)");
             }
         }
     }

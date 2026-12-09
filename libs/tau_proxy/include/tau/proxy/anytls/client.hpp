@@ -77,8 +77,8 @@ struct client_options
 class client
 {
 public:
-    /// Throws std::invalid_argument when TLS is enabled and no server name is known, or neither `dial` nor a
-    /// server port is given.
+    /// Throws std::invalid_argument when TLS is enabled and neither tls.server_name nor `server` is set, or neither
+    /// `dial` nor a server port is given.
     client(pace::io_context& io, client_options options);
     /// Closes every session.
     ~client();
