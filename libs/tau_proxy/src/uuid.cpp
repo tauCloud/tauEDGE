@@ -1,6 +1,9 @@
-#include <tau/proxy/uuid.hpp>
+#include <pace/crypto/primitives.hpp>
 
 #include <format>
+#include <vector>
+
+#include <tau/proxy/uuid.hpp>
 
 namespace tau::proxy
 {
@@ -53,6 +56,31 @@ std::optional<uuid> uuid::parse(std::string_view text) noexcept
         result.bytes[out++] = static_cast<std::uint8_t>(high << 4 | low);
         i += 2;
     }
+    return result;
+}
+
+std::optional<uuid> uuid::parse_id(std::string_view text)
+{
+    if (auto parsed = parse(text))
+    {
+        return parsed;
+    }
+    if (text.empty() || text.size() > 30)
+    {
+        return std::nullopt;
+    }
+    // UUIDv5 (RFC 9562) with the nil namespace: SHA-1 over the 16 namespace bytes and the name.
+    std::vector<std::byte> message(16);
+    const auto name = std::as_bytes(std::span(text.data(), text.size()));
+    message.insert(message.end(), name.begin(), name.end());
+    const auto digest = pace::crypto::legacy::sha1(message);
+    uuid result;
+    for (std::size_t i = 0; i < 16; ++i)
+    {
+        result.bytes[i] = std::to_integer<std::uint8_t>(digest[i]);
+    }
+    result.bytes[6] = static_cast<std::uint8_t>((result.bytes[6] & 0x0f) | 0x50);
+    result.bytes[8] = static_cast<std::uint8_t>((result.bytes[8] & 0x3f) | 0x80);
     return result;
 }
 

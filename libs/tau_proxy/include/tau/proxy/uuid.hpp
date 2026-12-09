@@ -15,8 +15,10 @@ struct uuid
 
     /// Parse the canonical 8-4-4-4-12 hexadecimal form (case-insensitive), or the 32-digit form without dashes.
     [[nodiscard]] static std::optional<uuid> parse(std::string_view text) noexcept;
-    // Mapping a non-UUID VLESS id to UUIDv5 (as Xray/sing-box do) needs SHA-1; it waits for
-    // pace::crypto SHA-1 (TabNahida/PACE#40).
+    /// Parse a user id as Xray and sing-box do for VLESS, VMess and TUIC: a UUID as parse() accepts it, or any other
+    /// string of 1 to 30 bytes mapped to its UUIDv5 under the nil namespace (SHA-1 of 16 zero bytes and the string).
+    /// std::nullopt for an empty string or a longer non-UUID string.
+    [[nodiscard]] static std::optional<uuid> parse_id(std::string_view text);
     /// Lowercase canonical form.
     [[nodiscard]] std::string to_string() const;
 
