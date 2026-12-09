@@ -24,6 +24,7 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime.hpp>
 
+#include <atomic>
 #include <cstdint>
 #include <expected>
 #include <memory>
