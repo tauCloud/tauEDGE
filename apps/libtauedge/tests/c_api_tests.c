@@ -1,8 +1,9 @@
 /* The C API from a C program: lifecycle, configuration errors, log callback, TUN descriptor errors, and on POSIX
  * a socket pair standing in for a TUN descriptor. */
-/* Strict C11 hides POSIX declarations such as nanosleep() on glibc. */
-#if !defined(_WIN32) && !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
+/* Strict C11 hides POSIX and BSD declarations such as nanosleep() and MSG_DONTWAIT on glibc. (On macOS,
+ * _POSIX_C_SOURCE would hide them instead, so only glibc gets the macro.) */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
 #endif
 #include <stdio.h>
 #include <stdlib.h>
