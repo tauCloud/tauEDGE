@@ -15,6 +15,9 @@ namespace tau::proxy::vless
 /// The stream members carry TLS plaintext. read_some() must not decrypt beyond the record it is returning bytes
 /// from: when Vision sees its "direct" command at the end of a record, the bytes after that record on the wire are
 /// no longer TLS.
+///
+/// reality::connection implements it. A pace::tls::stream cannot yet (it leaves TLS in both directions at once:
+/// TabNahida/PACE#56), so VLESS + TLS + Vision without REALITY is not served for now.
 class xtls_connection : public tau::proxy::stream
 {
 public:
