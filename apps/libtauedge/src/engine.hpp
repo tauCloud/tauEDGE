@@ -46,7 +46,9 @@ struct engine_context
     std::function<void(std::string_view interface_name)> on_network_change;
 };
 
-/// TODO(lead): hook up the TUN inbound engine here.
+/// The TUN inbound engine (edge/core/tun) on `device`, with edge/node's session pipeline: DNS hijacking when the
+/// configuration's tun inbound has dns_hijack upstreams, then everything to the default (direct) outbound, whose
+/// sockets go through protect_socket. It sets on_network_change while it runs and counts into `counters`.
 ///
 /// Called on the runtime thread for each attached descriptor while the node runs. Run until cancelled: the
 /// node cancels the task (operation_canceled) when the descriptor is detached or replaced and when the node

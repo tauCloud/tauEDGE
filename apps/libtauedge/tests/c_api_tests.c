@@ -243,12 +243,67 @@ static void make_packet(unsigned char packet[20])
     packet[11] = (unsigned char)(~sum & 0xff);
 }
 
+static unsigned checksum(const unsigned char* data, int length)
+{
+    unsigned long sum = 0;
+    int i;
+    for (i = 0; i + 1 < length; i += 2)
+    {
+        sum += (unsigned long)(data[i] << 8 | data[i + 1]);
+    }
+    while (sum >> 16)
+    {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    return (unsigned)(~sum & 0xffff);
+}
+
+/* An ICMP echo request from 10.0.0.2 to 10.0.0.1 (id 0x7461, sequence 1); the engine's stack answers every echo. */
+static void make_echo_request(unsigned char packet[28])
+{
+    unsigned sum;
+    make_packet(packet);
+    packet[3] = 28;
+    packet[9] = 1; /* ICMP */
+    packet[10] = 0;
+    packet[11] = 0;
+    sum = checksum(packet, 20);
+    packet[10] = (unsigned char)(sum >> 8);
+    packet[11] = (unsigned char)(sum & 0xff);
+    memset(packet + 20, 0, 8);
+    packet[20] = 8; /* echo request */
+    packet[24] = 0x74;
+    packet[25] = 0x61;
+    packet[27] = 1;
+    sum = checksum(packet + 20, 8);
+    packet[22] = (unsigned char)(sum >> 8);
+    packet[23] = (unsigned char)(sum & 0xff);
+}
+
+/* Reads one packet from `fd` within two seconds; returns its size, or -1. */
+static int read_packet(int fd, unsigned char* buffer, int size)
+{
+    int attempt;
+    for (attempt = 0; attempt < 200; ++attempt)
+    {
+        const ssize_t got = recv(fd, buffer, (size_t)size, MSG_DONTWAIT);
+        if (got >= 0)
+        {
+            return (int)got;
+        }
+        sleep_ms(10);
+    }
+    return -1;
+}
+
 /* A datagram socket pair keeps packet boundaries like a TUN descriptor (Android framing). */
 static void test_attach_socket_pair(void)
 {
     tauedge_node* node = NULL;
     tauedge_stats stats;
     unsigned char packet[20];
+    unsigned char echo[28];
+    unsigned char reply[64];
     int pair[2];
     int other[2];
 
@@ -269,22 +324,33 @@ static void test_attach_socket_pair(void)
     CHECK(write(pair[1], packet, sizeof(packet)) == (ssize_t)sizeof(packet));
     CHECK(wait_for_packets(node, 2));
 
+    /* The engine's stack answers an echo request: packets flow both ways. */
+    make_echo_request(echo);
+    CHECK(write(pair[1], echo, sizeof(echo)) == (ssize_t)sizeof(echo));
+    CHECK(read_packet(pair[1], reply, sizeof(reply)) == (int)sizeof(echo));
+    CHECK(reply[9] == 1 && reply[20] == 0);        /* ICMP echo reply */
+    CHECK(reply[12] == 10 && reply[15] == 1);      /* from 10.0.0.1 */
+    CHECK(reply[24] == 0x74 && reply[25] == 0x61); /* same identifier */
+    CHECK(wait_for_packets(node, 3));
+
     /* Replaced while running: the caller keeps other[0]. */
     CHECK(tauedge_attach_tun(node, other[0], 1500, TAUEDGE_FRAMING_NONE, 0) == TAUEDGE_OK);
     CHECK(write(other[1], packet, sizeof(packet)) == (ssize_t)sizeof(packet));
-    CHECK(wait_for_packets(node, 3));
+    CHECK(wait_for_packets(node, 4));
 
     memset(&stats, 0, sizeof(stats));
     stats.size = sizeof(stats);
     CHECK(tauedge_get_stats(node, &stats) == TAUEDGE_OK);
     CHECK(stats.tun_attached == 1);
-    CHECK(stats.tun_bytes_in == 3 * sizeof(packet));
+    CHECK(stats.tun_bytes_in == 3 * sizeof(packet) + sizeof(echo));
+    CHECK(stats.tun_packets_out == 1);
+    CHECK(stats.tun_bytes_out == sizeof(echo));
 
     /* Stop and start keep the descriptor attached. */
     CHECK(tauedge_stop(node) == TAUEDGE_OK);
     CHECK(tauedge_start(node) == TAUEDGE_OK);
     CHECK(write(other[1], packet, sizeof(packet)) == (ssize_t)sizeof(packet));
-    CHECK(wait_for_packets(node, 4));
+    CHECK(wait_for_packets(node, 5));
 
     CHECK(tauedge_detach_tun(node) == TAUEDGE_OK);
     stats.size = sizeof(stats);
