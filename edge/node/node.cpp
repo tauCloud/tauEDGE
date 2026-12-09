@@ -187,7 +187,7 @@ std::optional<pace::tcp::endpoint> edge_node::listening(std::string_view tag) co
 {
     for (const auto& entry : listeners_)
     {
-        if (entry->config.tag == tag && entry->inbound->running())
+        if (entry->config.tag == tag)
         {
             return entry->inbound->local_endpoint();
         }

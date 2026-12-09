@@ -103,7 +103,7 @@ public:
     [[nodiscard]] std::shared_ptr<pipeline> current() const;
     /// How many generations were built (1 after create()).
     [[nodiscard]] std::uint64_t generation() const noexcept;
-    /// The address an inbound listens on, while it runs. Context 0 only.
+    /// The address an inbound's listener is bound to (from its start until it stops). Context 0 only.
     [[nodiscard]] std::optional<pace::tcp::endpoint> listening(std::string_view tag) const;
 
     /// The TUN client, if any.

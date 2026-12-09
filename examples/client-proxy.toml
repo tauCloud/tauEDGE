@@ -108,10 +108,11 @@ final = "remote"
 strategy = "prefer_ipv4"
 cache = { enabled = true, size = 4096 }
 
+# Plain DNS over TCP through the proxy: only udp:// and tcp:// servers take a detour so far (TabNahida/PACE#52).
+# An encrypted server goes straight out, e.g. address = "tls://dns.google" with bootstrap = ["8.8.8.8", "8.8.4.4"].
 [[dns.servers]]
 tag = "remote"
-address = "https://dns.google/dns-query"
-address_resolver = "local"
+address = "tcp://8.8.8.8"
 detour = "proxy"
 
 [[dns.servers]]

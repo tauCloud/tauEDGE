@@ -497,3 +497,41 @@ TEST_CASE("resolver seams: direct outbound and resolver_query_handler use any re
         }
     );
 }
+
+TEST_CASE("dns client: a reject rule refuses names without asking a server")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            fake_dns_server server(io, sample_zone());
+            auto options = one_server(server);
+            tau::edge::route::dns_rule refuse;
+            refuse.condition.domain_suffix = {"dual.test"};
+            refuse.reject = true;
+            options.rules.push_back(std::move(refuse));
+            dns_client client(std::move(options));
+            CHECK(client.server_for("dual.test", wire::type::a).empty());
+            CHECK(client.server_for("v4only.test", wire::type::a) == "main");
+
+            std::error_code failure;
+            try
+            {
+                (void)co_await client.resolve("www.dual.test", std::nullopt);
+            }
+            catch (const std::system_error& error)
+            {
+                failure = error.code();
+            }
+            CHECK(failure == pace::dns::errc::refused);
+
+            const auto reply = co_await client.answer(hijacked(), wire::make_query(0x0404, "dual.test", wire::type::a));
+            REQUIRE(reply);
+            CHECK(wire::parse_address_response(*reply)->code == wire::rcode::refused);
+            CHECK(server.log().udp == 0);
+
+            // Other names still resolve.
+            const auto found = co_await client.resolve("v4only.test", query_strategy::ipv4_only);
+            CHECK(found.addresses == std::vector<std::string>{"192.0.2.4"});
+        }
+    );
+}
