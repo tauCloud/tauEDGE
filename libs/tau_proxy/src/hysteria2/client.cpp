@@ -347,7 +347,11 @@ struct client::impl : std::enable_shared_from_this<impl>
                 }
                 catch (const std::system_error& error)
                 {
-                    // A failed probe leaves the previous path in use; try again at the next interval.
+                    // A failed probe leaves the previous path in use; try again at the next interval. The official
+                    // server and sing-box never answer PATH_CHALLENGE (quic-go with DisablePathManager: the reference
+                    // client switches sockets below QUIC instead), so against them every hop ends here and the
+                    // connection stays on its first port; PACE 1.0.0 cannot move without validation
+                    // (TabNahida/PACE#58).
                     if (error.code() == std::errc::operation_canceled)
                     {
                         throw;
