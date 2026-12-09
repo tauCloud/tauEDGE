@@ -153,11 +153,13 @@ struct server::impl : std::enable_shared_from_this<impl>
         pace::http::response response;
         response.status = auth_ok_status;
         response.content_type.clear();
-        response.headers.push_back({"hysteria-udp", options.disable_udp ? "false" : "true"});
+        response.headers.push_back({"hysteria-udp", options.disable_udp ? "false" : "true", false});
         response.headers.push_back(
-            {"hysteria-cc-rx", options.ignore_client_bandwidth ? "auto" : std::to_string(options.down)}
+            {"hysteria-cc-rx", options.ignore_client_bandwidth ? "auto" : std::to_string(options.down), false}
         );
-        response.headers.push_back({"hysteria-padding", detail::random_padding(detail::random_length(256, 2048))});
+        response.headers.push_back(
+            {"hysteria-padding", detail::random_padding(detail::random_length(256, 2048)), false}
+        );
         return response;
     }
 
@@ -175,7 +177,7 @@ struct server::impl : std::enable_shared_from_this<impl>
         }
         // What Go's http.NotFound answers.
         auto response = pace::http::text("404 page not found\n", 404);
-        response.headers.push_back({"x-content-type-options", "nosniff"});
+        response.headers.push_back({"x-content-type-options", "nosniff", false});
         co_return response;
     }
 

@@ -143,9 +143,11 @@ struct client::impl : std::enable_shared_from_this<impl>
         pace::http::request request;
         request.method = "POST";
         request.target = std::string(auth_path);
-        request.headers.push_back({"hysteria-auth", options.auth});
-        request.headers.push_back({"hysteria-cc-rx", std::to_string(options.down)});
-        request.headers.push_back({"hysteria-padding", detail::random_padding(detail::random_length(256, 2048))});
+        request.headers.push_back({"hysteria-auth", options.auth, false});
+        request.headers.push_back({"hysteria-cc-rx", std::to_string(options.down), false});
+        request.headers.push_back(
+            {"hysteria-padding", detail::random_padding(detail::random_length(256, 2048)), false}
+        );
         auto exchange = co_await pace::http3::exchange_for_handoff(
             std::move(connection),
             std::string(auth_authority),

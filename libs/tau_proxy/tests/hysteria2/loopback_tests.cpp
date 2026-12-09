@@ -6,11 +6,14 @@
 #include <array>
 #include <chrono>
 #include <cstddef>
+#include <cstring>
+#include <set>
 #include <string>
 #include <vector>
 
 #include <doctest/doctest.h>
 #include <tau/proxy/hysteria2/client.hpp>
+#include <tau/proxy/hysteria2/protocol.hpp>
 #include <tau/proxy/hysteria2/server.hpp>
 
 namespace hy2 = tau::proxy::hysteria2;
@@ -76,6 +79,14 @@ struct echo_handler final : tau::proxy::server_handler
     }
 };
 
+pace::udp::endpoint loopback(std::uint16_t port)
+{
+    pace::udp::endpoint endpoint;
+    endpoint.address = "127.0.0.1";
+    endpoint.port = port;
+    return endpoint;
+}
+
 std::shared_ptr<const pace::crypto::trust_store> test_trust()
 {
     auto store = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none);
@@ -95,7 +106,7 @@ hy2::server_options server_settings()
 hy2::client_options client_settings(std::uint16_t port)
 {
     hy2::client_options options;
-    options.server = {"127.0.0.1", port};
+    options.server = loopback(port);
     options.server_name = "localhost";
     options.trust = test_trust();
     options.auth = "alice-secret";
@@ -152,7 +163,7 @@ void with_server(
         [&](pace::io_context& io) -> pace::task<void>
         {
             hy2::server server(std::move(server_options), handler);
-            auto listener = server.listen(io, {"127.0.0.1", 0});
+            auto listener = server.listen(io, loopback(0));
             auto options = client_settings(listener->local_endpoint().port);
             if (adjust)
             {
@@ -395,4 +406,305 @@ TEST_CASE("hysteria2 Salamander mismatch fails the handshake")
             CHECK(error.has_value());
         }
     );
+}
+
+TEST_CASE("hysteria2 UDP disabled by the server")
+{
+    echo_handler handler;
+    auto options = server_settings();
+    options.disable_udp = true;
+    with_server(
+        handler,
+        std::move(options),
+        {},
+        [&](hy2::client& client, hy2::quic_listener&) -> pace::task<void>
+        {
+            const auto info = co_await client.handshake();
+            CHECK_FALSE(info.udp_enabled);
+            const auto error = co_await failure_of(client.open_datagram());
+            REQUIRE(error.has_value());
+            CHECK(*error == std::errc::operation_not_supported);
+        }
+    );
+}
+
+TEST_CASE("hysteria2 certificate pinning")
+{
+    std::array<std::byte, 32> pin{};
+    const std::string_view digest = hysteria2_test::localhost_sha256;
+    for (std::size_t i = 0; i < pin.size(); ++i)
+    {
+        pin[i] = static_cast<std::byte>(std::stoi(std::string(digest.substr(2 * i, 2)), nullptr, 16));
+    }
+    echo_handler handler;
+    SUBCASE("insecure with the right pin")
+    {
+        with_server(
+            handler,
+            server_settings(),
+            [&](hy2::client_options& options)
+            {
+                options.trust = nullptr;
+                options.insecure = true;
+                options.server_name = "not-the-certificate-name.example";
+                options.pin_sha256 = pin;
+            },
+            [&](hy2::client& client, hy2::quic_listener&) -> pace::task<void>
+            {
+                const auto error = co_await failure_of(client.handshake());
+                CHECK_FALSE(error.has_value());
+            }
+        );
+    }
+    SUBCASE("a wrong pin fails before the password is sent")
+    {
+        pin[0] ^= std::byte{1};
+        with_server(
+            handler,
+            server_settings(),
+            [&](hy2::client_options& options) { options.pin_sha256 = pin; },
+            [&](hy2::client& client, hy2::quic_listener&) -> pace::task<void>
+            {
+                const auto error = co_await failure_of(client.handshake());
+                REQUIRE(error.has_value());
+                CHECK(*error == std::errc::protocol_error);
+            }
+        );
+    }
+    SUBCASE("an untrusted certificate fails without insecure")
+    {
+        with_server(
+            handler,
+            server_settings(),
+            [&](hy2::client_options& options)
+            { options.trust = std::make_shared<pace::crypto::trust_store>(pace::crypto::trust_roots::none); },
+            [&](hy2::client& client, hy2::quic_listener&) -> pace::task<void>
+            {
+                const auto error = co_await failure_of(client.handshake());
+                CHECK(error.has_value());
+            }
+        );
+    }
+}
+
+TEST_CASE("hysteria2 client reconnects after the connection is lost; keep-alive prevents it")
+{
+    echo_handler handler;
+    SUBCASE("idle timeout, then reconnect")
+    {
+        with_server(
+            handler,
+            server_settings(),
+            [](hy2::client_options& options)
+            {
+                options.keep_alive = {};
+                options.transport.idle_timeout = 500ms;
+            },
+            [&](hy2::client& client, hy2::quic_listener&) -> pace::task<void>
+            {
+                (void)co_await client.handshake();
+                CHECK(client.connections() == 1);
+                co_await pace::sleep_for(1500ms);
+                CHECK_FALSE(client.info().has_value());
+                auto stream = co_await client.connect({std::string("example.com"), 80});
+                const auto echoed = co_await echo(*stream, "again");
+                CHECK(echoed == "again");
+                CHECK(client.connections() == 2);
+            }
+        );
+    }
+    SUBCASE("keep-alive")
+    {
+        with_server(
+            handler,
+            server_settings(),
+            [](hy2::client_options& options)
+            {
+                options.keep_alive = 150ms;
+                options.transport.idle_timeout = 500ms;
+            },
+            [&](hy2::client& client, hy2::quic_listener&) -> pace::task<void>
+            {
+                (void)co_await client.handshake();
+                co_await pace::sleep_for(1500ms);
+                CHECK(client.info().has_value());
+                auto stream = co_await client.connect({std::string("example.com"), 80});
+                const auto echoed = co_await echo(*stream, "same connection");
+                CHECK(echoed == "same connection");
+                CHECK(client.connections() == 1);
+            }
+        );
+    }
+}
+
+namespace
+{
+// Forwards what arrives on `front` to `target` and the answers back to the last sender, as the DNAT rule of a port
+// hopping deployment would (here the server sees the relay's address, which QUIC handles as a NAT rebinding).
+pace::task<void> relay_udp(pace::udp::socket& front, pace::udp::socket& back, pace::udp::endpoint target)
+{
+    std::optional<pace::udp::endpoint> sender;
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            (void)group.spawn(
+                [&]() -> pace::task<void>
+                {
+                    std::vector<std::byte> buffer(65536);
+                    for (;;)
+                    {
+                        const auto answer = co_await back.receive_from(buffer);
+                        if (sender)
+                        {
+                            (void)co_await front.send_to(std::span(buffer).first(answer.size), *sender);
+                        }
+                    }
+                }
+            );
+            std::vector<std::byte> buffer(65536);
+            for (;;)
+            {
+                const auto request = co_await front.receive_from(buffer);
+                sender = request.sender;
+                (void)co_await back.send_to(std::span(buffer).first(request.size), target);
+            }
+        }
+    );
+}
+} // namespace
+
+TEST_CASE("hysteria2 port hopping")
+{
+    echo_handler handler;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            hy2::server server(server_settings(), handler);
+            auto listener = server.listen(io, loopback(0));
+            const auto first_port = listener->local_endpoint().port;
+            // A relayed second port stands in for the DNAT'd port range of a real deployment.
+            pace::udp::socket front(io, loopback(0));
+            pace::udp::socket back(io, loopback(0));
+            const auto second_port = front.local_endpoint().port;
+            auto options = client_settings(first_port);
+            options.hop_ports = {first_port, second_port};
+            options.hop_interval = 100ms;
+            co_await pace::with_deadline(
+                pace::deadline::after(30s),
+                pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(server.serve(*listener));
+                        (void)group.spawn(relay_udp(front, back, listener->local_endpoint()));
+                        hy2::client client(io, options);
+                        (void)co_await client.handshake();
+                        const auto first_local = client.local_endpoint();
+                        REQUIRE(first_local);
+                        auto stream = co_await client.connect({std::string("example.com"), 80});
+                        co_await stream->write_all(bytes("before "));
+                        // Several hops while the stream stays open; both server ports get used.
+                        std::set<std::uint16_t> remote_ports;
+                        for (int i = 0; i < 15; ++i)
+                        {
+                            co_await pace::sleep_for(100ms);
+                            if (const auto remote = client.remote_endpoint())
+                            {
+                                remote_ports.insert(remote->port);
+                            }
+                        }
+                        CHECK(remote_ports.contains(second_port));
+                        const auto later_local = client.local_endpoint();
+                        REQUIRE(later_local);
+                        CHECK(later_local->port != first_local->port);
+                        CHECK(client.connections() == 1);
+                        const auto echoed = co_await echo(*stream, "after");
+                        CHECK(echoed == "before after");
+                        client.close();
+                        listener->close();
+                        group.cancel();
+                    }
+                )
+            );
+        }
+    );
+}
+
+namespace
+{
+pace::task<std::string> read_quic_to_end(pace::quic::stream& stream)
+{
+    std::string received;
+    std::array<std::byte, 4096> buffer{};
+    for (;;)
+    {
+        const auto count = co_await stream.read_some(buffer);
+        if (count == 0)
+        {
+            co_return received;
+        }
+        received += text(std::span(buffer).first(count));
+    }
+}
+} // namespace
+
+TEST_CASE("hysteria2 server survives malformed requests")
+{
+    echo_handler handler;
+    with_server(
+        handler,
+        server_settings(),
+        {},
+        [&](hy2::client&, hy2::quic_listener& listener) -> pace::task<void>
+        {
+            // Authenticate by hand, then send junk on some streams and valid requests on others.
+            pace::tls::config tls;
+            tls.trust = test_trust();
+            tls.alpn = {"h3"};
+            auto connection = co_await pace::quic::connect(tls, listener.local_endpoint(), "localhost");
+            pace::http::request request;
+            request.method = "POST";
+            request.target = "/auth";
+            request.headers.push_back({"hysteria-auth", "alice-secret", false});
+            auto exchange =
+                co_await pace::http3::exchange_for_handoff(std::move(connection), "hysteria", std::move(request));
+            REQUIRE(exchange.first.status == 233);
+            REQUIRE(exchange.second);
+            auto& transport = exchange.second->transport();
+            using namespace std::string_view_literals;
+            for (const auto junk :
+                 {"\x44\x02\x01x\x00"sv, "\x44\x01\x00\x00"sv, "\x44\x01\x48\x01\x00"sv, "\x01\x00"sv})
+            {
+                auto bad = co_await transport.open_stream();
+                co_await bad.write_all(bytes(junk));
+                bad.finish_write();
+                const auto outcome = co_await failure_of(read_quic_to_end(bad));
+                (void)outcome; // a reset: no crash and no handler call
+            }
+            // An address without a port gets an error response.
+            auto unparsable = co_await transport.open_stream();
+            std::vector<std::byte> wire;
+            hy2::encode_tcp_request(wire, "no-port", 0);
+            co_await unparsable.write_all(wire);
+            unparsable.finish_write();
+            const auto refusal = co_await read_quic_to_end(unparsable);
+            const auto refused = hy2::parse_tcp_response(bytes(refusal));
+            REQUIRE(refused);
+            CHECK_FALSE(refused->ok);
+            // A valid request with payload in the same write.
+            auto good = co_await transport.open_stream();
+            wire.clear();
+            hy2::encode_tcp_request(wire, "example.com:80", 10);
+            const auto raw = bytes("raw");
+            wire.insert(wire.end(), raw.begin(), raw.end());
+            co_await good.write_all(wire);
+            good.finish_write();
+            const auto received = co_await read_quic_to_end(good);
+            const auto parsed = hy2::parse_tcp_response(bytes(received));
+            REQUIRE(parsed);
+            CHECK(parsed->ok);
+            CHECK(received.substr(parsed->consumed) == "raw");
+            transport.close(0x100);
+        }
+    );
+    CHECK(handler.targets.size() == 1);
 }
