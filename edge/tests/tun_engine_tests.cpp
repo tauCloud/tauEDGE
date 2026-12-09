@@ -1,11 +1,15 @@
 // The TUN engine over an in-memory link. A second engine plays the kernel: its stack opens connections towards the
 // engine under test with tcp_connect(), as a kernel socket would through a TUN device.
 #include <algorithm>
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <set>
+#include <thread>
 
 #include <doctest/doctest.h>
 #include <edge/core/tun/tun_inbound.hpp>
+#include <edge/core/tun/tun_workers.hpp>
 #include <edge/tests/tun_test_support.hpp>
 #include <tau/tun/packet.hpp>
 
@@ -557,4 +561,137 @@ TEST_CASE("tun engine: UDP round trip, one session per client endpoint, idle clo
             CHECK(handler.datagram_errors.size() == 3);
         }
     );
+}
+
+namespace
+{
+/// Echo for handlers running on several threads.
+class threaded_echo_handler final : public tau::edge::session_handler
+{
+public:
+    std::atomic<int> finished{0};
+    std::mutex mutex;
+    std::set<std::thread::id> threads;
+
+    pace::task<void> handle_stream(tau::edge::session_meta, std::unique_ptr<tau::edge::stream> client) override
+    {
+        {
+            std::lock_guard lock(mutex);
+            threads.insert(std::this_thread::get_id());
+        }
+        std::vector<std::byte> buffer(64 * 1024);
+        while (const auto count = co_await client->read_some(buffer))
+        {
+            co_await client->write_all(std::span(buffer).first(count));
+        }
+        co_await client->shutdown_write();
+        ++finished;
+    }
+
+    pace::task<void> handle_datagram(tau::edge::session_meta, std::unique_ptr<tau::edge::datagram_session>) override
+    {
+        co_return;
+    }
+};
+
+pace::task<void> echo_through(
+    tun_inbound& kernel,
+    tun_inbound& engine,
+    std::uint16_t client_port,
+    std::atomic<int>& good
+)
+{
+    while (!kernel.running() || !engine.running())
+    {
+        co_await pace::yield();
+    }
+    auto client = co_await open(kernel, client_port, port::echo);
+    bool ok = false;
+    co_await echo_transfer(*client, 2 << 20, 32 * 1024, ok);
+    good += ok ? 1 : 0;
+}
+
+pace::task<void> drive_workers(
+    pace::runtime& workers,
+    tau::edge::tun::tun_inbound_group& engines,
+    std::vector<std::unique_ptr<tun_inbound>>& kernels,
+    std::atomic<int>& good,
+    std::exception_ptr& failure
+)
+{
+    try
+    {
+        co_await pace::with_deadline(
+            pace::deadline::after(60s),
+            pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(engines.run());
+                    for (std::size_t i = 0; i < kernels.size(); ++i)
+                    {
+                        (void)group.spawn(pace::on(workers.context(i), kernels[i]->run()));
+                    }
+                    co_await pace::with_task_group(
+                        [&](pace::task_group& clients) -> pace::task<void>
+                        {
+                            for (std::size_t i = 0; i < kernels.size(); ++i)
+                            {
+                                for (std::uint16_t c = 0; c < 4; ++c)
+                                {
+                                    const auto client_port = static_cast<std::uint16_t>(43000 + c);
+                                    (void)clients.spawn(
+                                        pace::on(
+                                            workers.context(i),
+                                            echo_through(*kernels[i], engines.engine(i), client_port, good)
+                                        )
+                                    );
+                                }
+                            }
+                            co_return;
+                        }
+                    );
+                    engines.stop();
+                    for (auto& kernel : kernels)
+                    {
+                        kernel->stop();
+                    }
+                }
+            )
+        );
+    }
+    catch (...)
+    {
+        failure = std::current_exception();
+    }
+    workers.stop();
+}
+} // namespace
+
+TEST_CASE("tun engine group: one engine per worker context")
+{
+    constexpr std::size_t worker_count = 3;
+    pace::runtime workers(worker_count);
+    threaded_echo_handler handler;
+    refusing_handler refuse;
+    tau::edge::tun::tun_inbound_group engines("tun-mq", engine_config(), handler);
+    std::vector<std::unique_ptr<memory_link>> links;
+    std::vector<std::unique_ptr<tun_inbound>> kernels;
+    for (std::size_t i = 0; i < worker_count; ++i)
+    {
+        links.push_back(std::make_unique<memory_link>(workers.context(i)));
+        engines.add(links.back()->first());
+        kernels.push_back(std::make_unique<tun_inbound>(links.back()->second(), "kernel", kernel_config(), refuse));
+    }
+    std::atomic<int> good{0};
+    std::exception_ptr failure;
+    workers.context(0).spawn(drive_workers(workers, engines, kernels, good, failure));
+    workers.run_on_current_thread();
+    if (failure)
+    {
+        FAIL("worker failure: " << read_error(failure).message());
+    }
+    CHECK(good == static_cast<int>(worker_count * 4));
+    CHECK(handler.finished == static_cast<int>(worker_count * 4));
+    CHECK(handler.threads.size() == worker_count);
+    CHECK(refuse.calls == 0);
 }

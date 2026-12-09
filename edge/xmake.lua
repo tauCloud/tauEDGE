@@ -27,3 +27,11 @@ if has_config("tests") then
         add_tests("default")
     target_end()
 end
+
+-- TUN inbound engine throughput (see bench/tun_bench.cpp): device mode needs root/administrator; `memory` does not.
+target("tauedge_tun_bench")
+    set_kind("binary")
+    set_default(false)
+    add_files("bench/tun_bench.cpp")
+    add_deps("tauedge_core")
+target_end()

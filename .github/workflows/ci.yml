@@ -54,6 +54,13 @@ jobs:
         run: xmake build -a -y
       - name: Test
         run: xmake test -v
+      # The TUN inbound engine on a real device at MTU 9000: kernel TCP/UDP echoed by an in-process handler.
+      - name: TUN engine device test (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          binary=$(find build -type f -name tauedge_core_tests | head -1)
+          test -n "$binary"
+          sudo TAUEDGE_PRIVILEGED=1 perl -e 'alarm 300; exec @ARGV' "$binary" -tc='*real device*'
 
       - name: Build tau_tun standalone
         run: |
