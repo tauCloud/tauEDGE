@@ -808,6 +808,39 @@ auth:
     end
 }
 
+case_hy2_idle_tauedge_client() {
+    begin "$1"
+    # The client's keep-alive (a DATAGRAM every 10 s) must not end the connection: an empty one made the official
+    # server close it (H3_DATAGRAM_ERROR) while its HTTP/3 layer reads DATAGRAMs (TabNahida/PACE#54, item 6).
+    server_port=$(free_port udp)
+    hysteria_run server server "listen: 127.0.0.1:$server_port
+tls:
+  cert: $cert
+  key: $key
+auth:
+  type: password
+  password: $password"
+    if wait_log "$case_dir/server.log" 'server up and running' "$spawned_pid"; then
+        if tauedge_client client "$(hy2_client_toml "$server_port" "$password" no "")"; then
+            check_tcp "$socks_port"
+            sleep 25
+            check_tcp "$socks_port"
+            local connected disconnected
+            connected=$(grep -c 'client connected' "$case_dir/server.log")
+            disconnected=$(grep -c 'client disconnected' "$case_dir/server.log")
+            if [ "$connected" != 1 ] || [ "$disconnected" != 0 ]; then
+                fail_kind keepalive "over 25 s idle the server saw $connected connection(s), $disconnected closed: $(
+                    sed -n 's/.*client disconnected.*"error": "\([^"]*\)".*/\1/p' "$case_dir/server.log" | head -1)"
+            else
+                echo "  one connection kept over 25 s idle"
+            fi
+        fi
+    else
+        fail "the hysteria server did not come up"
+    fi
+    end
+}
+
 case_hy2_sing_box_client() {
     begin "$1"
     if tauedge_server server "$(hy2_server_toml yes 100)" hy2-in \
@@ -1051,6 +1084,7 @@ run "hysteria2: hysteria client without the Chrome parrot (no max_datagram_frame
     case_hy2_hysteria_client "$password" no "" "quic:
   disableChromeParrot: true"
 run "hysteria2: wrong password, both directions" case_hy2_wrong_password
+run "hysteria2: tauedge client idle 25 s on the hysteria server (keep-alive)" case_hy2_idle_tauedge_client
 run "hysteria2: sing-box client -> tauedge server (salamander, 100 Mbps)" case_hy2_sing_box_client
 run "hysteria2: tauedge client -> sing-box server (salamander, 100 Mbps)" case_hy2_tauedge_client_sing_box
 run "hysteria2: HTTP/3 request to the tauedge server gets 404 (masquerade)" case_hy2_masquerade
