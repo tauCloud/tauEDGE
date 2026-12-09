@@ -10,8 +10,10 @@
 #include <chrono>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
 
 namespace tau::edge
@@ -27,7 +29,8 @@ struct proxy_user
     friend bool operator==(const proxy_user&, const proxy_user&) = default;
 };
 
-/// Settings shared by the socks, http and mixed inbounds (sing-box's fields of the same names).
+/// Settings shared by the TCP inbounds (sing-box's fields of the same names): socks, http and mixed, and the protocol
+/// servers on TCP (anytls, vless), which leave `users` and `udp` alone.
 struct proxy_inbound_options
 {
     /// session_meta::inbound_tag of every session.
@@ -46,17 +49,18 @@ struct proxy_inbound_options
     bool udp = true;
 };
 
-/// What the socks, http and mixed inbounds share: a TCP listener that serves every accepted connection in a task
-/// group and hands each session to a session_handler, awaiting it in the connection's task (so max_connections
-/// counts sessions too, and stop() ends them).
+/// What the TCP inbounds share: a TCP listener that serves every accepted connection in a task group and hands each
+/// session to a session_handler. The socks, http and mixed inbounds await their session in the connection's task (so
+/// max_connections counts sessions too, and stop() ends them); a protocol server that spawns sessions on its own
+/// (one connection carrying many streams) runs them in the same group with spawn_session().
 ///
 /// The listener is bound by the constructor, so local_endpoint() is known (and clients may connect) before run()
 /// starts; connections wait in the backlog until it does. Everything runs on the context given to the constructor.
 /// The handler must outlive run().
-class proxy_inbound
+class proxy_inbound : public inbound
 {
 public:
-    virtual ~proxy_inbound();
+    ~proxy_inbound() override;
     proxy_inbound(const proxy_inbound&) = delete;
     proxy_inbound& operator=(const proxy_inbound&) = delete;
 
@@ -64,24 +68,31 @@ public:
     /// the listener closes and every connection and session is cancelled and joined. Returns normally after stop();
     /// throws operation_canceled for the caller's cancellation, and the listener's error if accepting fails. Runs
     /// once (std::logic_error otherwise).
-    pace::task<void> run();
+    pace::task<void> run() override;
     /// Ends run(); before run(), makes it return at once. Thread-safe.
-    void stop() noexcept;
+    void stop() noexcept override;
 
     /// The bound address and actual port. Throws std::system_error once the listener is closed (after run()).
     [[nodiscard]] pace::tcp::endpoint local_endpoint() const;
+    /// local_endpoint() as a target.
+    [[nodiscard]] target bound_address() const override;
     /// Whether run() is accepting connections.
     [[nodiscard]] bool running() const noexcept;
     /// Connections being served now (handshakes and sessions).
     [[nodiscard]] std::size_t connections() const noexcept;
-    [[nodiscard]] const std::string& tag() const noexcept;
+    /// Sessions running through spawn_session() now.
+    [[nodiscard]] std::size_t spawned_sessions() const noexcept;
+    [[nodiscard]] const std::string& tag() const noexcept override;
+    /// The protocol name given by the derived inbound ("mixed", "anytls", ...): session_meta::inbound_type.
+    [[nodiscard]] std::string_view type() const noexcept;
     [[nodiscard]] const proxy_inbound_options& options() const noexcept;
     [[nodiscard]] pace::io_context& context() const noexcept;
 
 protected:
-    /// Validates `options` and binds the listener. Throws std::invalid_argument for a zero max_connections, a
-    /// non-positive handshake_timeout or an invalid account, and std::system_error when binding fails.
-    proxy_inbound(pace::io_context& io, proxy_inbound_options options, session_handler& handler);
+    /// Validates `options` and binds the listener. `type` names the protocol (a string literal). Throws
+    /// std::invalid_argument for a zero max_connections, a non-positive handshake_timeout or an invalid account, and
+    /// std::system_error when binding fails.
+    proxy_inbound(pace::io_context& io, proxy_inbound_options options, session_handler& handler, std::string_view type);
 
     /// Serves one accepted connection: the handshake within `handshake` (see pace::with_deadline), then the
     /// session. Exceptions end only this connection (logged at debug level).
@@ -92,12 +103,19 @@ protected:
         return handler_;
     }
 
+    /// Runs `session` in run()'s task group, next to the connections: stop() cancels it and run() waits for it. On
+    /// this inbound's context only. Returns false (and drops the task unstarted) when run() is not accepting. The
+    /// task must not throw: a failing child would cancel the group.
+    bool spawn_session(pace::task<void> session);
+
 private:
     pace::task<void> accept_loop(pace::task_group& group);
     pace::task<void> connection(pace::tcp::stream client);
+    pace::task<void> spawned(pace::task<void> session);
 
     pace::io_context& io_;
     proxy_inbound_options options_;
+    std::string_view type_;
     session_handler& handler_;
     pace::tcp::listener listener_;
     pace::cancellation_source stop_source_;
@@ -105,5 +123,7 @@ private:
     bool ran_ = false;
     bool running_ = false;
     std::size_t active_ = 0;
+    std::size_t sessions_ = 0;
+    pace::task_group* group_ = nullptr; ///< run()'s group while it accepts.
 };
 } // namespace tau::edge

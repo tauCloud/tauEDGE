@@ -218,6 +218,7 @@ pace::task<void> handle_request(
     const auto& inbound = connection.inbound;
     session_meta meta{
         .inbound_tag = inbound.options.tag,
+        .inbound_type = std::string(inbound.type),
         .transport = network::tcp,
         .source = connection.source,
         .user = connection.user,
@@ -304,13 +305,13 @@ pace::task<void> serve_http(
 } // namespace detail
 
 http_inbound::http_inbound(pace::io_context& io, proxy_inbound_options options, session_handler& handler)
-    : proxy_inbound(io, std::move(options), handler)
+    : proxy_inbound(io, std::move(options), handler, "http")
 {
 }
 
 pace::task<void> http_inbound::serve(pace::tcp::stream client, pace::deadline handshake)
 {
-    const detail::inbound_context inbound{options(), handler()};
+    const detail::inbound_context inbound{options(), handler(), type()};
     co_await detail::serve_http(inbound, std::move(client), {}, handshake);
 }
 } // namespace tau::edge

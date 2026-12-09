@@ -583,6 +583,7 @@ struct engine final
         session_meta meta{
             .id = next_session_id(),
             .inbound_tag = tag,
+            .inbound_type = "tun",
             .transport = network::tcp,
             .source = to_target(event.source),
             .destination = to_target(event.destination),
@@ -631,6 +632,7 @@ struct engine final
             session_meta meta{
                 .id = next_session_id(),
                 .inbound_tag = tag,
+                .inbound_type = "tun",
                 .transport = network::udp,
                 .source = to_target(event.source),
                 .destination = to_target(event.destination),

@@ -10,7 +10,7 @@
 namespace tau::edge
 {
 mixed_inbound::mixed_inbound(pace::io_context& io, proxy_inbound_options options, session_handler& handler)
-    : proxy_inbound(io, std::move(options), handler)
+    : proxy_inbound(io, std::move(options), handler, "mixed")
 {
 }
 
@@ -18,7 +18,7 @@ pace::task<void> mixed_inbound::serve(pace::tcp::stream client, pace::deadline h
 {
     std::array<std::byte, 1> first{};
     co_await pace::with_deadline(handshake, pace::read_exact(client, std::span<std::byte>(first)));
-    const detail::inbound_context inbound{options(), handler()};
+    const detail::inbound_context inbound{options(), handler(), type()};
     if (first[0] == std::byte{5} || first[0] == std::byte{4})
     {
         co_await detail::serve_socks(inbound, std::move(client), first[0], handshake);

@@ -29,6 +29,8 @@ struct session_meta
     std::uint64_t id = 0;
     /// The inbound's tag from the configuration.
     std::string inbound_tag;
+    /// The inbound's protocol: "mixed", "socks", "http", "tun", "anytls", "vless", "hysteria2", ...
+    std::string inbound_type;
     network transport = network::tcp;
     /// The client as the inbound sees it.
     target source;

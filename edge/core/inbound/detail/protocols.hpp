@@ -24,6 +24,8 @@ struct inbound_context
 {
     const proxy_inbound_options& options;
     session_handler& handler;
+    /// The inbound's protocol (session_meta::inbound_type).
+    std::string_view type;
 };
 
 /// Serves a SOCKS connection whose version byte (4 or 5) was already read: `version` is replayed to the handshake.

@@ -23,7 +23,16 @@ struct outbound_tls_options
     std::vector<std::string> alpn;
     /// A PEM file of CA certificates to trust instead of the system roots. Empty: the system roots.
     std::string certificate_path;
+    /// PEM CA certificates to trust instead of the system roots, in memory (with certificate_path: both).
+    std::string certificate_pem;
 };
+
+namespace detail
+{
+/// The PEM CA certificates of `options` (the file, then the inline ones), or empty for the system roots. Throws
+/// std::system_error for an unreadable file.
+[[nodiscard]] std::string trusted_pem(const outbound_tls_options& options);
+} // namespace detail
 
 namespace detail
 {

@@ -353,6 +353,7 @@ pace::task<void> serve_udp_associate(
             session_meta meta{
                 .id = next_session_id(),
                 .inbound_tag = inbound.options.tag,
+                .inbound_type = std::string(inbound.type),
                 .transport = network::udp,
                 .source = {.host = detail::unmap_ipv4(relay->client->address), .port = relay->client->port},
                 .destination = first.destination,
@@ -426,6 +427,7 @@ pace::task<void> serve_socks5(
     session_meta meta{
         .id = next_session_id(),
         .inbound_tag = options.tag,
+        .inbound_type = std::string(inbound.type),
         .transport = network::tcp,
         .source = to_target(control.remote_endpoint()),
         .destination = {.host = std::move(request.target.host), .port = request.target.port},
@@ -507,6 +509,7 @@ pace::task<void> serve_socks4(
     session_meta meta{
         .id = next_session_id(),
         .inbound_tag = inbound.options.tag,
+        .inbound_type = std::string(inbound.type),
         .transport = network::tcp,
         .source = to_target(control.remote_endpoint()),
         .destination = {.host = std::move(host), .port = port},
@@ -542,7 +545,7 @@ pace::task<void> serve_socks(
 } // namespace detail
 
 socks_inbound::socks_inbound(pace::io_context& io, proxy_inbound_options options, session_handler& handler)
-    : proxy_inbound(io, std::move(options), handler)
+    : proxy_inbound(io, std::move(options), handler, "socks")
 {
 }
 
@@ -550,7 +553,7 @@ pace::task<void> socks_inbound::serve(pace::tcp::stream client, pace::deadline h
 {
     std::array<std::byte, 1> version{};
     co_await pace::with_deadline(handshake, pace::read_exact(client, std::span<std::byte>(version)));
-    const detail::inbound_context inbound{options(), handler()};
+    const detail::inbound_context inbound{options(), handler(), type()};
     co_await detail::serve_socks(inbound, std::move(client), version[0], handshake);
 }
 } // namespace tau::edge

@@ -50,9 +50,15 @@ struct connection_count
 };
 } // namespace
 
-proxy_inbound::proxy_inbound(pace::io_context& io, proxy_inbound_options options, session_handler& handler)
+proxy_inbound::proxy_inbound(
+    pace::io_context& io,
+    proxy_inbound_options options,
+    session_handler& handler,
+    std::string_view type
+)
     : io_(io)
     , options_((validate(options), std::move(options)))
+    , type_(type)
     , handler_(handler)
     , listener_(io, options_.listen)
 {
@@ -107,6 +113,17 @@ void proxy_inbound::stop() noexcept
 
 pace::task<void> proxy_inbound::accept_loop(pace::task_group& group)
 {
+    struct publish
+    {
+        pace::task_group*& slot;
+
+        ~publish()
+        {
+            slot = nullptr;
+        }
+    } published{group_};
+
+    group_ = &group;
     log::debug(
         "{}: listening on {}",
         options_.tag,
@@ -158,9 +175,68 @@ pace::task<void> proxy_inbound::connection(pace::tcp::stream client)
     }
 }
 
+bool proxy_inbound::spawn_session(pace::task<void> session)
+{
+    if (!group_)
+    {
+        return false;
+    }
+    ++sessions_;
+    try
+    {
+        (void)group_->spawn(spawned(std::move(session)));
+    }
+    catch (...)
+    {
+        --sessions_;
+        return false;
+    }
+    return true;
+}
+
+pace::task<void> proxy_inbound::spawned(pace::task<void> session)
+{
+    struct count
+    {
+        std::size_t& sessions;
+
+        ~count()
+        {
+            --sessions;
+        }
+    } counted{sessions_};
+
+    try
+    {
+        co_await std::move(session);
+    }
+    catch (const std::system_error& error)
+    {
+        if (!detail::is_cancellation(error.code()))
+        {
+            log::debug("{}: session ended: {}", options_.tag, error.what());
+        }
+    }
+    catch (const std::exception& error)
+    {
+        log::debug("{}: session ended: {}", options_.tag, error.what());
+    }
+}
+
 pace::tcp::endpoint proxy_inbound::local_endpoint() const
 {
     return listener_.local_endpoint();
+}
+
+target proxy_inbound::bound_address() const
+{
+    auto endpoint = listener_.local_endpoint();
+    return target{.host = detail::unmap_ipv4(std::move(endpoint.address)), .port = endpoint.port};
+}
+
+std::size_t proxy_inbound::spawned_sessions() const noexcept
+{
+    return sessions_;
 }
 
 bool proxy_inbound::running() const noexcept
@@ -176,6 +252,11 @@ std::size_t proxy_inbound::connections() const noexcept
 const std::string& proxy_inbound::tag() const noexcept
 {
     return options_.tag;
+}
+
+std::string_view proxy_inbound::type() const noexcept
+{
+    return type_;
 }
 
 const proxy_inbound_options& proxy_inbound::options() const noexcept
