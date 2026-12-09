@@ -46,7 +46,7 @@ v3 的变化：
 
 ---
 
-## 2. PACE 能力核对（1.0.0-beta.1）
+## 2. PACE 能力核对（1.0.0）
 
 ### 2.1 已提 issue 的状态
 
@@ -303,6 +303,22 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
       2. 发给 192.0.2.53 的 DNS 查询由劫持经上游应答；
       3. SIGTERM / Ctrl-C 后进程以 0 退出，设备和路由都已删除。
     - CI 还在三个桌面平台上跑引擎的真实设备测试，以及 `tauedge_tun_bench`（release，1 GiB，MTU 1500 和 9000）。
+  - TUN 引擎（`edge/core/tun`）：
+    - 用 PACE 等待设备可读，每批最多读 256 个包送进协议栈，再统一分发事件、批量写出、按 `next_deadline` 重设定时器。
+    - 应用侧的写和关闭只置一个标志，每轮 context 只 flush 一次，避免每次小写都发一次系统调用。
+    - 设备写满时保留剩下的包重试，不依赖可写就绪：Linux tun 总是可写，Wintun 没有可写事件。
+    - TCP 连接包装成 `stream`，UDP 会话包装成 `datagram_session`。可以推迟 accept，留给以后的路由先连上游、失败时回 ICMP 不可达。
+    - 多 worker 只在 Linux 上做（每个设备队列一个引擎）。其他平台的瓶颈在单读线程或 Wintun 内核侧，分发到多个线程只会增加拷贝，没有做。
+  - 首次 CI（PACE 1.0.0，release）：三个桌面平台的端到端测试全部通过。引擎吞吐如下，单位 Gbit/s，括号里是同平台 `tau_tun_device_bench` 的原始数值：
+
+    | 平台 | 上传，MTU 1500 | 下载，MTU 1500 | 上传，MTU 9000 | 下载，MTU 9000 |
+    |---|---|---|---|---|
+    | Linux，offload 开 | 4.0（4–8.7） | 11.3（11.6–17） | 12.7（19.3） | 20.0（24.5） |
+    | macOS | 3.2（3.5–5.1） | 6.9（7–7.6） | 11.4（13.3） | 8.4（25.6） |
+    | Windows | 5.8（5.6–11） | 2.6（1.8–3.7） | 16.4（10–15） | 12.6（5.3–18） |
+
+    MTU 1500 时与原始设备路径基本持平。MTU 9000 时 Linux 上传的引擎线程 CPU 已满，开销约三成；macOS 下载只有原始的三分之一，引擎线程 CPU 只有 70%，原因待查。只跑了一次，共享 runner 波动很大。
+  - 构建：Windows 上 xmake 默认用 `-MDd -O2` 编译 debug 构建的依赖包，MSVC 14.52 在这种组合下编译 PACE 1.0.0 的 gateway 会报 C4737。现在 Windows 上各模式都用 release CRT（`set_runtimes("MD")`）。
 - **未做**：
   - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
@@ -570,7 +586,7 @@ add_requires("glaze")
 | M1 | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换 | 可用的本地代理 |
 | M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端、Hysteria2（Brutal、Salamander、端口跳跃） | 服务端可以替换现有 VPS 上的三种协议 |
 | M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
-| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。剩下：CI 端到端测试在三个桌面平台跑通，移动端真机验证 | 客户端可用，含移动端 |
+| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试、macOS MTU 9000 下载吞吐 | 客户端可用，含移动端 |
 | M5 | `tau_proxy`：REALITY 客户端与 uTLS（随 #38）、Vision（随 #39） | VLESS 客户端完整 |
 | M6 | `tau_vpn` 的 WireGuard + `edge/vnet` + `edge/tau` | headscale 类能力 |
 | M7 | `edge/gateway` + `tau_proxy` 的 frp | frp 能力和端口复用 |
@@ -587,5 +603,5 @@ add_requires("glaze")
 2. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 3. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 4. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。M0 实测；如果卡住，edge 层的配置解析可以单独换库，共享库不受影响。
-5. **PACE 仍是 beta**：要锁定版本，并跟进迁移指南。
+5. **PACE 版本**：已锁定 1.0.0（1.x 内源码 API 不变）。升级时跟进 release notes。
 6. **范围大**：按里程碑推进，P2 协议按需求驱动。
