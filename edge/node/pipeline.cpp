@@ -420,8 +420,8 @@ void pipeline::build(problems* found)
     {
         auto uses = outbound_uses(entry);
         // Proxies without a detour dial through the primary direct outbound: build it first.
-        const bool dials =
-            entry.type == "socks" || entry.type == "http" || entry.type == "anytls" || entry.type == "vless";
+        const bool dials = entry.type == "socks" || entry.type == "http" || entry.type == "anytls"
+                           || entry.type == "vless" || (entry.type == "hysteria2" && options_.protect);
         if (dials && !entry.detour && primary_listed)
         {
             uses.push_back(primary.tag);
@@ -480,12 +480,15 @@ void pipeline::build(problems* found)
                 }
                 else if (entry.type == "hysteria2")
                 {
-                    // Without a detour Hysteria 2 keeps its own UDP socket (port hopping, path MTU).
-                    outbounds_.emplace<hysteria2_outbound>(
-                        entry.tag,
-                        make_hysteria2_options(entry),
-                        entry.detour ? &outbounds_.at(*entry.detour) : nullptr
-                    );
+                    // Without a detour Hysteria 2 keeps its own UDP socket (port hopping, path MTU). Where sockets
+                    // must be protected from the system's VPN (Android), that socket would not be: its QUIC then
+                    // goes through the direct outbound, unless port hopping needs the own socket.
+                    outbound* detour = entry.detour ? &outbounds_.at(*entry.detour) : nullptr;
+                    if (!detour && options_.protect && !entry.server_ports)
+                    {
+                        detour = &direct();
+                    }
+                    outbounds_.emplace<hysteria2_outbound>(entry.tag, make_hysteria2_options(entry), detour);
                 }
                 else if (entry.type == "selector")
                 {

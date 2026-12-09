@@ -18,9 +18,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <tau/proxy/reality/reality.hpp>
+#include <tau/proxy/vless/xtls.hpp>
 
 namespace tau::edge::testing
 {
@@ -174,4 +176,56 @@ struct reality_client
         return !chain.empty() && tau::proxy::reality::verify_certificate(chain.front(), *key);
     }
 };
+
+/// The secret of `label` in NSS key log lines ("LABEL client_random secret", hex).
+inline std::vector<std::byte> secret_from_log(const std::vector<std::string>& lines, std::string_view label)
+{
+    for (const auto& line : lines)
+    {
+        if (!line.starts_with(label))
+        {
+            continue;
+        }
+        const auto hex = std::string_view(line).substr(line.rfind(' ') + 1);
+        std::vector<std::byte> secret;
+        for (std::size_t i = 0; i + 1 < hex.size(); i += 2)
+        {
+            secret.push_back(static_cast<std::byte>(std::stoi(std::string(hex.substr(i, 2)), nullptr, 16)));
+        }
+        return secret;
+    }
+    return {};
+}
+
+/// A REALITY connection XTLS Vision can leave per direction: the handshake with PACE's TLS client, then the
+/// connection resumed on tau_proxy's record layer (what M5's client will do). Null when the server did not prove
+/// REALITY.
+inline pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> reality_vision_connect(
+    pace::tcp::endpoint server,
+    reality_client_options options
+)
+{
+    reality_client client;
+    auto config = client.config(options);
+    auto lines = std::make_shared<std::vector<std::string>>();
+    config.key_log = [lines](std::string_view line) { lines->emplace_back(line); };
+    config.tls13_ciphers = {pace::crypto::cipher::aes_128_gcm};
+    auto transport = co_await pace::tcp::connect(server);
+    pace::tls::stream tls(std::move(transport), std::move(config), pace::tls::role::client);
+    co_await tls.handshake(options.server_name);
+    if (!client.verified(tls))
+    {
+        co_return nullptr;
+    }
+    auto detached = co_await tls.detach();
+    const auto read_secret = secret_from_log(*lines, "SERVER_TRAFFIC_SECRET_0");
+    const auto write_secret = secret_from_log(*lines, "CLIENT_TRAFFIC_SECRET_0");
+    co_return tau::proxy::reality::connection::resume(
+        std::move(detached.transport),
+        detached.unread,
+        0x1301,
+        read_secret,
+        write_secret
+    );
+}
 } // namespace tau::edge::testing

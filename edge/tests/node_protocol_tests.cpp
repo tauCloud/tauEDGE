@@ -21,12 +21,14 @@
 
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
+#include <edge/core/detail/proxy_types.hpp>
 #include <edge/core/inbound/anytls.hpp>
 #include <edge/core/inbound/hysteria2.hpp>
 #include <edge/core/inbound/vless.hpp>
 #include <edge/core/outbound/anytls.hpp>
 #include <edge/core/outbound/direct.hpp>
 #include <edge/core/outbound/hysteria2.hpp>
+#include <edge/core/outbound/proxy_io.hpp>
 #include <edge/core/outbound/socks.hpp>
 #include <edge/core/outbound/vless.hpp>
 #include <edge/node/node.hpp>
@@ -636,6 +638,100 @@ TEST_CASE("node: a reload that changes only the users keeps the listener and its
                     const auto restart = co_await server->apply(edited);
                     CHECK(restart.restarted == std::vector<std::string>{"anytls-in"});
                     CHECK(restart.updated.empty());
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: VLESS + REALITY + XTLS Vision through a server node to a TLS 1.3 destination")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto site = start_tls_site(io);        // what REALITY borrows
+            const auto destination = start_tls_site(io); // what the client's inner TLS talks to, through the node
+            tau::proxy::reality::x25519_key private_key{};
+            pace::crypto::random_bytes(private_key);
+            const auto id = *tau::proxy::uuid::parse("b831381d-6324-4d53-ad4f-8cda48b30811");
+            auto server = make_node(parse_valid(server_config(
+                std::format(
+                    R"(
+[[inbound]]
+tag = "vision-in"
+type = "vless"
+listen = "127.0.0.1:0"
+users = [{{ name = "erin", uuid = "{}", flow = "xtls-rprx-vision" }}]
+
+[inbound.reality]
+dest = "127.0.0.1:{}"
+server_names = ["www.example.com"]
+private_key = "{}"
+short_id = [""]
+)",
+                    id.to_string(),
+                    site.port,
+                    tau::proxy::reality::format_key(private_key)
+                )
+            )));
+            co_await with_node(
+                *server,
+                "vision-in",
+                [&]() -> pace::task<void>
+                {
+                    reality_client_options settings{
+                        .server_name = "www.example.com",
+                        .server_public = tau::proxy::reality::public_key_of(private_key),
+                        .short_id = {},
+                    };
+                    auto outer =
+                        co_await reality_vision_connect({"127.0.0.1", port_of(*server, "vision-in")}, settings);
+                    REQUIRE(outer);
+                    const tau::proxy::vless::client vless({
+                        .id = id,
+                        .flow = std::string(tau::proxy::vless::flow_vision),
+                        .packet_encoding = tau::proxy::vless::packet_encoding::xudp,
+                    });
+                    auto to = *tau::proxy::parse_destination(std::format("127.0.0.1:{}", destination.port));
+                    auto tunnel = co_await vless.connect(std::move(outer), std::move(to));
+
+                    // TLS 1.3 inside: Vision pads its handshake, then both directions leave the outer TLS.
+                    pace::tls::config inner_config;
+                    inner_config.insecure_skip_verify = true;
+                    pace::tls::stream inner(
+                        tau::edge::detail::owned_stream(
+                            std::make_unique<tau::edge::detail::from_proxy_stream>(std::move(tunnel))
+                        ),
+                        inner_config,
+                        pace::tls::role::client
+                    );
+                    co_await inner.handshake("www.example.net");
+                    for (const std::size_t size : {5, 3000, 100000})
+                    {
+                        std::string payload(size, '\0');
+                        for (std::size_t i = 0; i < size; ++i)
+                        {
+                            payload[i] = static_cast<char>('A' + (i * 7 + size) % 26);
+                        }
+                        std::string echoed;
+                        co_await pace::with_task_group(
+                            [&](pace::task_group& group) -> pace::task<void>
+                            {
+                                auto writer = group.spawn(inner.write_all(pace::as_bytes(payload)));
+                                while (echoed.size() < payload.size())
+                                {
+                                    std::array<std::byte, 16384> buffer{};
+                                    const auto count = co_await inner.read_some(buffer);
+                                    REQUIRE(count > 0);
+                                    echoed += to_text(std::span(buffer).first(count));
+                                }
+                                co_await std::move(writer);
+                            }
+                        );
+                        CHECK(echoed == payload);
+                    }
+                    CHECK(*destination.handshakes == 1);
+                    CHECK(*site.handshakes == 0);
                 }
             );
         }

@@ -29,8 +29,8 @@ namespace tau::edge::node
 /// Destinations that must keep the system's routes whatever the TUN routes say: the server addresses of proxy
 /// outbounds, whose own connections would otherwise loop into the device on platforms without per-socket interface
 /// binding (FreeBSD) or before the binding is known. They land in device_config::excluded_routes: the numeric
-/// servers of socks/http outbounds (a server given by name is not resolved here: the direct outbound's binding keeps
-/// it off the tunnel where the platform binds sockets).
+/// servers of socks/http/anytls/vless/hysteria2 outbounds without detour (a server given by name is not resolved here:
+/// the direct outbound's binding keeps it off the tunnel where the platform binds sockets).
 [[nodiscard]] std::vector<tau::tun::ip_prefix> bypass_prefixes(const config::edge_config& config);
 
 /// What the node does with a TUN inbound on this platform.
