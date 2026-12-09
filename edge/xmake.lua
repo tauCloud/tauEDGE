@@ -4,6 +4,7 @@ target("tauedge_core")
     set_kind("static")
     add_files("core/*.cpp", "config/*.cpp")
     add_files("core/outbound/*.cpp")
+    add_files("core/inbound/*.cpp") -- local proxy inbounds: socks, http, mixed
     add_files("core/tun/*.cpp") -- TUN inbound engine: tau_tun driven by PACE
     add_files("node/*.cpp") -- a running node assembled from edge_config (TUN client)
     -- Headers are included as <edge/<module>/<file>.hpp>.
