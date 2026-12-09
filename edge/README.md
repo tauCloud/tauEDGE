@@ -92,6 +92,11 @@ sing-box, Xray, mihomo and the official clients, and speaks them as `[[outbound]
   QUIC packets go through the detour's UDP (no hopping, 1200-byte packets). A TUN client routes the numeric servers of
   those without detour around the device. Where the system's VPN needs every socket protected (Android), a
   hysteria2 outbound without detour or server_ports sends through the direct outbound, whose sockets are.
+- Interop with the reference implementations (`scripts/interop.sh`, below): AnyTLS and VLESS work both ways with
+  sing-box and Xray. Hysteria 2 TCP works both ways with the official hysteria and sing-box, but their UDP loses
+  about every other datagram (PACE's HTTP/3 handoff offers HTTP Datagrams, so quic-go's HTTP/3 layer reads them
+  too: TabNahida/PACE#54), and the hysteria2 outbound's port hopping only takes effect against tauEDGE servers: the
+  reference servers never answer its path validation, so it stays on its first port (TabNahida/PACE#58).
 - tau_proxy's clients belong to one context, so these outbounds keep one client per context they are used on. A
   retired generation keeps its clients until the node stops: an idle Hysteria 2 connection stays up (keep-alives)
   until then.
@@ -169,6 +174,12 @@ named interface.
   direct), curl through the client to `https://1.1.1.1/cdn-cgi/trace` and `https://www.cloudflare.com/cdn-cgi/trace`,
   check the server's session log, pass a plain TLS client through a REALITY inbound to `www.cloudflare.com`, and stop
   both nodes cleanly.
+- `scripts/interop.sh path/to/tauedge <directory with sing-box, xray, hysteria>` (Linux, macOS) runs anytls, vless
+  and hysteria2 against sing-box, Xray and the official hysteria, both directions where both ends exist, on
+  127.0.0.1: curl (a small file and 6 MB) and UDP datagrams (a 3000-byte answer among them) through the client's
+  SOCKS5 inbound, REALITY with Vision, XUDP, the udp command and Mux, REALITY probes reaching the dest, wrong
+  passwords, Hysteria 2 port hopping (`INTEROP_PORT_HOPPING=1` adds a DNAT'ed range on Linux). Known failures are
+  reported as XFAIL with their issue. CI's `interop` job runs it with pinned, checksummed releases.
 - With root/administrator:
   - `TAUEDGE_PRIVILEGED=1 tauedge_core_tests -tc='*real device*'` runs the engine on a real device;
   - `scripts/e2e_tun.sh` (Linux, macOS) and `scripts/e2e_tun.ps1` (Windows) run `tauedge run` end to end. They

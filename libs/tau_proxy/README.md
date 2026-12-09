@@ -43,7 +43,10 @@ or the caller's masquerade `pace::http::handler`. TCP streams (frame 0x401) go t
 QUIC DATAGRAMs (fragmented and reassembled as the reference does) to `handle_datagram`. The client keeps one
 connection per server, reopened after loss, with fast open, keep-alive, certificate pinning, port hopping and
 chaining over a `datagram_session`. Both ends support Salamander obfuscation (a PACE packet transform) and bandwidth
-negotiation: Brutal (a PACE congestion controller) at the negotiated rate, BBR otherwise.
+negotiation: Brutal (a PACE congestion controller) at the negotiated rate, BBR otherwise. Against quic-go peers (the
+official hysteria, sing-box), UDP loses about every other datagram because PACE's HTTP/3 handoff offers HTTP
+Datagrams (TabNahida/PACE#54), and the client's port hopping, which moves with QUIC path validation, never completes
+because those servers do not answer it (TabNahida/PACE#58); see `scripts/interop.sh`.
 
 Every parser that faces the Internet is a pure function over byte spans, covered by byte vectors in `tests/` and by
 the libFuzzer entries in `fuzz/` (`xmake f --fuzz=y` with clang).

@@ -583,6 +583,9 @@ add_requires("glaze")
 ## 13. 测试与质量
 
 - **互通矩阵**：sing-box、Xray（REALITY/Vision）、官方 hysteria、官方 frp（双向）、wireguard-go/内核 WG、strongSwan 与各系统自带 IKEv2 客户端；Linux CI 用 netns 和容器。
+  - M2 已接入：`scripts/interop.sh`（Linux、macOS，全部在 127.0.0.1 上，目标是本地 HTTP 服务、UDP 回显和作为 REALITY dest 的本地 TLS 1.3 服务）和 CI 的 `interop` job（固定 sing-box 1.14.8、Xray 26.11.9、hysteria 2.14.0，校验 SHA-256；放开 53 端口；用 iptables DNAT 测端口跳跃）。每个用例检查 TCP（6 MB 逐字节比对）和 UDP（含 3000 字节回包，回环上不允许丢包）。
+  - 通过：AnyTLS 双向（含 UoT、自定义 padding_scheme、错误密码）；VLESS：Xray 客户端（REALITY、chrome 指纹，Vision 与无 flow，XUDP、udp 命令、Mux）、sing-box 客户端（REALITY、uTLS chrome、Vision，xudp 与无 packet_encoding）、REALITY 探测（无认证、错误 SNI）拿到 dest 的证书、普通 TLS 下双向；Hysteria2：双向 TCP（密码与 user:password、Salamander、Brutal 与 BBR）、错误密码得到 404、官方客户端跳端口到我们的服务端。
+  - 已知失败（脚本里记为 XFAIL）：与 quic-go 对端（官方 hysteria、sing-box）之间的 Hysteria2 UDP 约一半丢失、分片几乎全丢——PACE 的 HTTP/3 移交会通告 SETTINGS_H3_DATAGRAM，quic-go 的 HTTP/3 层随即也读 QUIC DATAGRAM，和应用抢数据（PACE #54 第 6 项）；关掉 Chrome 伪装的官方客户端不发 max_datagram_frame_size，我们的服务端发不了 UDP 回包（#54 第 5 项）；我们的客户端用 `migrate()` 跳端口，而 quic-go 服务端（DisablePathManager）不回 PATH_CHALLENGE，每次跳都被放弃、连接一直留在第一个端口（PACE #58）。
 - **`tau_tun`**：与内核协议栈对测，跑脚本化的 TCP 行为测试，在丢包、乱序、限速条件下验证。
 - **抗探测**：REALITY 认证失败时的行为要和直连目标站一致。
 - **Fuzz**：所有面向公网的解析器，以及 IP/TCP 包解析。
@@ -598,7 +601,7 @@ add_requires("glaze")
 |---|---|---|
 | M0 ✅ | 脚手架：C++23 工具链实测、`tau_proxy`/`tau_vpn` 与 `edge/` 骨架、PACE/glaze 包接入、doctest、依赖越界检查、CI、CLA 草案（`tau_tun` 推迟到 M4；互通 harness 随 M2 第一个协议一起做） | 骨架能编译、能跑测试 |
 | M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、加密 DNS 的 detour（PACE #52）、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
-| M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端（含 Vision、XUDP）、Hysteria2（Brutal、Salamander、端口跳跃）。已完成：`tau_proxy` 三种协议；`edge/core` 的入站（anytls、vless 走 TCP/TLS/REALITY 并支持 fallback、hysteria2 走 QUIC）与出站（anytls、无 REALITY 的 vless、hysteria2 含端口跳跃与 detour）；配置（sing-box 字段名）、校验、仅改用户时热更新不断连；`tauedge generate reality-keypair`；回环测试与 CI 端到端测试 `scripts/e2e_protocols.*`。未做：与 sing-box、Xray、官方 hysteria 的互通 CI；Vision 走普通 TLS（PACE #56） | 服务端可以替换现有 VPS 上的三种协议 |
+| M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端（含 Vision、XUDP）、Hysteria2（Brutal、Salamander、端口跳跃）。已完成：`tau_proxy` 三种协议；`edge/core` 的入站（anytls、vless 走 TCP/TLS/REALITY 并支持 fallback、hysteria2 走 QUIC）与出站（anytls、无 REALITY 的 vless、hysteria2 含端口跳跃与 detour）；配置（sing-box 字段名）、校验、仅改用户时热更新不断连；`tauedge generate reality-keypair`；回环测试与 CI 端到端测试 `scripts/e2e_protocols.*`；与 sing-box、Xray、官方 hysteria 的互通测试 `scripts/interop.sh` 与 CI `interop` job（§13）：AnyTLS、VLESS 全部通过，Hysteria2 的 TCP、认证、Salamander、Brutal 通过。未做：Hysteria2 与 quic-go 对端的 UDP（PACE #54）、客户端对官方服务端的端口跳跃（PACE #58）；Vision 走普通 TLS（PACE #56） | 服务端可以替换现有 VPS 上的三种协议 |
 | M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
 | M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试 | 客户端可用，含移动端 |
 | M5 | `tau_proxy`：REALITY 客户端与 uTLS、Vision 客户端（#38/#39 已在 1.0.0） | VLESS 客户端完整 |
