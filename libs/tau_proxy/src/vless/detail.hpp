@@ -16,7 +16,8 @@
 namespace tau::proxy::vless::detail
 {
 /// An edge-triggered wake-up for one waiter on one io_context: notify() before wait() is remembered once.
-/// Built on pace::channel so that a waiting task stays cancellable.
+/// Built on pace::channel so that a waiting task stays cancellable. Replace with the auto-reset event proposed in
+/// TabNahida/PACE#53 once a release has it.
 class event
 {
 public:
@@ -63,6 +64,12 @@ public:
     }
 
     [[nodiscard]] std::span<const std::byte> data() const noexcept
+    {
+        return std::span(storage_).subspan(begin_, end_ - begin_);
+    }
+
+    /// The unread bytes, writable (for in-place decryption).
+    [[nodiscard]] std::span<std::byte> mutable_data() noexcept
     {
         return std::span(storage_).subspan(begin_, end_ - begin_);
     }

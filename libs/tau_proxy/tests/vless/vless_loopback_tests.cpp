@@ -25,42 +25,16 @@ vless::server_options two_users()
     return options;
 }
 
-/// Accepts on `listener` and serves each connection; rejected connections are kept for inspection.
-struct vless_fixture
+/// Serves each connection; rejected connections are kept for inspection.
+struct vless_fixture : loopback_service
 {
     explicit vless_fixture(pace::io_context& io)
-        : server(two_users(), handler)
-        , listener(pace::tcp::listen(io, {"127.0.0.1", 0}))
+        : loopback_service(io)
+        , server(two_users(), handler)
     {
-        io.spawn(accept_loop());
     }
 
-    ~vless_fixture()
-    {
-        listener.close();
-    }
-
-    [[nodiscard]] pace::tcp::endpoint endpoint() const
-    {
-        return {"127.0.0.1", listener.local_endpoint().port};
-    }
-
-    pace::task<void> accept_loop()
-    {
-        try
-        {
-            for (;;)
-            {
-                auto connection = co_await listener.accept();
-                listener.context().spawn(serve_one(std::move(connection)));
-            }
-        }
-        catch (const std::exception&)
-        {
-        }
-    }
-
-    pace::task<void> serve_one(pace::tcp::stream connection)
+    pace::task<void> serve(pace::tcp::stream connection)
     {
         try
         {
@@ -78,7 +52,6 @@ struct vless_fixture
 
     echo_handler handler;
     vless::server server;
-    pace::tcp::listener listener;
     std::vector<vless::rejected_connection> rejected;
     std::vector<std::string> failures;
 };
@@ -95,7 +68,8 @@ TEST_CASE("vless: TCP client and server over loopback")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            vless_fixture fixture(io);
+            auto service = start<vless_fixture>(io);
+            auto& fixture = *service;
             vless::client client({alice_id, "", vless::packet_encoding::xudp});
             auto stream = co_await client.connect(fixture.endpoint(), dest("example.com:443"));
             co_await stream->write_all(bytes("hello"));
@@ -121,7 +95,8 @@ TEST_CASE("vless: UDP with the udp command and with XUDP over loopback")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            vless_fixture fixture(io);
+            auto service = start<vless_fixture>(io);
+            auto& fixture = *service;
             fixture.handler.prefix = "re:";
             std::array<std::byte, 2048> buffer{};
 
@@ -163,7 +138,8 @@ TEST_CASE("vless: unknown users and non-VLESS bytes are returned for fallback")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            vless_fixture fixture(io);
+            auto service = start<vless_fixture>(io);
+            auto& fixture = *service;
             const auto stranger = *uuid::parse("00000000-0000-0000-0000-000000000001");
             vless::client client({stranger, "", vless::packet_encoding::none});
             auto stream = co_await client.connect(fixture.endpoint(), dest("example.com:80"));
@@ -199,7 +175,8 @@ TEST_CASE("vless: a Vision user without the flow is refused, as by Xray")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            vless_fixture fixture(io);
+            auto service = start<vless_fixture>(io);
+            auto& fixture = *service;
             vless::client client({bob_id, "", vless::packet_encoding::none});
             auto stream = co_await client.connect(fixture.endpoint(), dest("example.com:443"));
             co_await stream->write_all(bytes("x"));
@@ -223,7 +200,8 @@ TEST_CASE("vless: XUDP GlobalID rebinding and Mux.Cool TCP sessions")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            vless_fixture fixture(io);
+            auto service = start<vless_fixture>(io);
+            auto& fixture = *service;
             fixture.handler.prefix = ">";
             vless::request_header header;
             header.id = alice_id;

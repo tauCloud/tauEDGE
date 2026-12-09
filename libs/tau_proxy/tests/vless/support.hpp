@@ -3,7 +3,9 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/run.hpp>
 #include <pace/runtime/task_group.hpp>
+#include <pace/runtime/this_context.hpp>
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -98,6 +100,72 @@ pace::task<std::vector<std::byte>> read_n(Stream& stream, std::size_t size)
         have += count;
     }
     co_return out;
+}
+
+/// A loopback service base: a listener on 127.0.0.1 with a free port. Services are shared with the tasks that accept
+/// and serve, so that nothing they use goes away under a pending operation.
+struct loopback_service
+{
+    explicit loopback_service(pace::io_context& io)
+        : listener(pace::tcp::listen(io, {"127.0.0.1", 0}))
+    {
+    }
+
+    [[nodiscard]] pace::tcp::endpoint endpoint() const
+    {
+        return {"127.0.0.1", listener.local_endpoint().port};
+    }
+
+    pace::tcp::listener listener;
+};
+
+template <class Service>
+pace::task<void> serve_connection(std::shared_ptr<Service> service, pace::tcp::stream connection)
+{
+    try
+    {
+        co_await service->serve(std::move(connection));
+    }
+    catch (...)
+    {
+    }
+}
+
+template <class Service>
+pace::task<void> accept_connections(std::shared_ptr<Service> service)
+{
+    try
+    {
+        for (;;)
+        {
+            auto connection = co_await service->listener.accept();
+            service->listener.context().spawn(serve_connection(service, std::move(connection)));
+        }
+    }
+    catch (...)
+    {
+    }
+}
+
+/// Creates a service and starts accepting: Service(io, args...) must derive from loopback_service and have
+/// task<void> serve(pace::tcp::stream).
+template <class Service, class... Args>
+std::shared_ptr<Service> start(pace::io_context& io, Args&&... args)
+{
+    auto service = std::make_shared<Service>(io, std::forward<Args>(args)...);
+    io.spawn(accept_connections(service));
+    return service;
+}
+
+/// Waits (up to about two seconds) until `condition()` holds: for counters the server updates after the client is done.
+template <class Condition>
+pace::task<bool> eventually(Condition condition)
+{
+    for (int i = 0; i < 400 && !condition(); ++i)
+    {
+        co_await pace::this_context().sleep_for(std::chrono::milliseconds(5));
+    }
+    co_return condition();
 }
 
 /// An echo handler: streams are echoed back until end of stream; datagrams are sent back to their peer with

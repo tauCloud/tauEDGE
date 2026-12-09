@@ -190,4 +190,3 @@ TEST_CASE("vless: Mux.Cool and XUDP frame byte vectors")
         == vless::parse_error::invalid_address
     );
 }
-
