@@ -238,7 +238,7 @@ struct server::impl : std::enable_shared_from_this<impl>
     {
         auto self = shared_from_this();
         // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
-        // offers congestion() only on the typed connection (TabNahida/PACE#53). Path 0 keeps its controller
+        // offers congestion() only on the typed connection (TabNahida/PACE#54). Path 0 keeps its controller
         // while the handoff runs, and select::reset_path() keeps it across later client migrations.
         auto* congestion = &connection.congestion();
         authentication result;
@@ -254,6 +254,9 @@ struct server::impl : std::enable_shared_from_this<impl>
             }
             co_return co_await self->masquerade(std::move(request));
         };
+        // PACE 1.0.0 serves one request and then switches or closes (TabNahida/PACE#54): a masquerading server
+        // closes the connection after each page, and UDP datagrams the client sends while the 233 response awaits
+        // its acknowledgement are dropped by the HTTP/3 layer, as if lost on the way.
         auto handoff = co_await pace::http3::serve_for_handoff(std::move(connection), std::move(respond));
         if (!handoff)
         {

@@ -31,8 +31,8 @@ salamander::salamander(std::string_view password)
 
 std::array<std::byte, salamander::key_size> salamander::key(std::span<const std::byte, salt_size> salt) const
 {
-    // One BLAKE2b-256 per packet over password || salt. PACE 1.0.0 returns digests as vectors; a fixed-size output
-    // would avoid that allocation on the hot path.
+    // One BLAKE2b-256 per packet over password || salt. PACE 1.0.0 allocates a hash context and returns digests as
+    // vectors; an output-span digest would keep the packet path allocation-free (TabNahida/PACE#54).
     pace::crypto::hash_context hash(pace::crypto::hash::blake2b_256);
     hash.update(password_);
     hash.update(salt);

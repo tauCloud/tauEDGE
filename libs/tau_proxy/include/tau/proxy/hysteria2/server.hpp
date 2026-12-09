@@ -53,7 +53,7 @@ struct server_options
     std::chrono::milliseconds udp_idle_timeout = std::chrono::seconds(60);
     /// Answers every HTTP/3 request that is not a successful authentication (masquerade). Empty: 404 Not Found.
     /// PACE 1.0.0 serves one request per connection before the protocol switch, so the connection closes after
-    /// the answer; see TabNahida/PACE#53.
+    /// the answer; see TabNahida/PACE#54.
     pace::http::handler masquerade{};
     /// QUIC settings. max_datagram_frame_size defaults to 1200 as in the reference.
     pace::quic::transport_options transport = default_transport();

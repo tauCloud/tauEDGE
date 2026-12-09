@@ -125,6 +125,9 @@ struct client::impl : std::enable_shared_from_this<impl>
         return options.hop_interval + std::chrono::milliseconds(detail::random_length(0, span + 1));
     }
 
+    // The reference's pinSHA256: any certificate of the chain may match. Checked after the handshake because PACE
+    // 1.0.0's QUIC connect needs a name to verify, so "pin only" cannot be expressed in tls::config
+    // (TabNahida/PACE#54); nothing has been sent yet at this point.
     void check_pin(const pace::quic::connection_base& connection) const
     {
         if (!options.pin_sha256)
@@ -208,7 +211,7 @@ struct client::impl : std::enable_shared_from_this<impl>
         co_await connection.connect(peer, name);
         check_pin(connection);
         // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
-        // offers congestion() only on the typed connection (TabNahida/PACE#53). Nothing moves path 0 before the
+        // offers congestion() only on the typed connection (TabNahida/PACE#54). Nothing moves path 0 before the
         // controller is chosen below.
         congestion_controller* congestion = &connection.congestion();
 
@@ -312,6 +315,8 @@ struct client::impl : std::enable_shared_from_this<impl>
             if (keep_alive.count() > 0 && now >= next_ping)
             {
                 next_ping = now + keep_alive;
+                // PACE 1.0.0 has no QUIC keep-alive (TabNahida/PACE#54). An empty DATAGRAM is ack-eliciting and
+                // every Hysteria 2 server drops it as a malformed UDP message.
                 try
                 {
                     if (transport.max_datagram_size() > 0)

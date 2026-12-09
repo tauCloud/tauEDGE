@@ -4,7 +4,7 @@
 // run over another outbound (a detour). PACE constructs ports itself from (io_context&, local endpoint); the session
 // reaches the constructor through a per-thread slot that the client fills right before it creates the connection.
 // PACE 1.0.0's io::injected cannot be used instead: the HTTP/3 exchange takes the connection by value, after which
-// inject() is out of reach (TabNahida/PACE#53).
+// inject() is out of reach (TabNahida/PACE#54).
 
 #include <pace/net/udp.hpp>
 #include <pace/quic.hpp>
