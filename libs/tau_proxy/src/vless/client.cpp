@@ -1,4 +1,5 @@
 #include "detail.hpp"
+#include "vision_stream.hpp"
 
 #include <algorithm>
 #include <cstring>
@@ -361,10 +362,27 @@ std::vector<std::byte> request_bytes(const client_options& options, command cmd,
 client::client(client_options options)
     : options_(std::move(options))
 {
-    if (!options_.flow.empty())
+    if (!options_.flow.empty() && options_.flow != flow_vision)
     {
-        throw std::invalid_argument("VLESS client: only the empty flow is supported");
+        throw std::invalid_argument("VLESS client: unknown flow");
     }
+}
+
+pace::task<std::unique_ptr<tau::proxy::stream>> client::connect(
+    std::unique_ptr<xtls_connection> transport,
+    destination target
+) const
+{
+    if (options_.flow != flow_vision)
+    {
+        co_return co_await connect(std::unique_ptr<tau::proxy::stream>(std::move(transport)), std::move(target));
+    }
+    if (!transport->is_tls13())
+    {
+        throw std::invalid_argument("VLESS client: xtls-rprx-vision needs TLS 1.3");
+    }
+    auto request = request_bytes(options_, command::tcp, target);
+    co_return detail::make_vision_client_stream(std::move(transport), std::move(request), options_.id);
 }
 
 pace::task<std::unique_ptr<tau::proxy::stream>> client::connect(
@@ -372,6 +390,10 @@ pace::task<std::unique_ptr<tau::proxy::stream>> client::connect(
     destination target
 ) const
 {
+    if (!options_.flow.empty())
+    {
+        throw std::invalid_argument("VLESS client: xtls-rprx-vision needs an xtls_connection");
+    }
     auto request = request_bytes(options_, command::tcp, target);
     co_return std::make_unique<client_stream>(std::move(transport), std::move(request));
 }
@@ -388,6 +410,10 @@ pace::task<std::unique_ptr<datagram_session>> client::open_datagram(
     destination target
 ) const
 {
+    if (!options_.flow.empty())
+    {
+        throw std::invalid_argument("VLESS client: UDP with xtls-rprx-vision is not supported yet");
+    }
     if (options_.packet_encoding == packet_encoding::xudp)
     {
         auto request = request_bytes(options_, command::mux, {});

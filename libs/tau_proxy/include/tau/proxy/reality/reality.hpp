@@ -99,6 +99,20 @@ public:
     /// The authenticated client.
     [[nodiscard]] const client_info& client() const noexcept;
 
+    /// A TLS 1.3 connection whose handshake ran elsewhere: for example a PACE TLS client detached after its
+    /// handshake (tls::stream::detach()), with the application traffic secrets from config::key_log. That gives a
+    /// client the same record layer, which XTLS Vision can leave per direction (PACE's own stream cannot leave TLS
+    /// for reading while still writing). `cipher_suite` is the TLS 1.3 suite id (0x1301-0x1303); `unread` holds the
+    /// transport bytes TLS read but did not process. Throws std::invalid_argument for an unknown suite or a secret of
+    /// the wrong size.
+    [[nodiscard]] static std::unique_ptr<connection> resume(
+        pace::tcp::stream transport,
+        std::span<const std::byte> unread,
+        std::uint16_t cipher_suite,
+        std::span<const std::byte> read_secret,
+        std::span<const std::byte> write_secret
+    );
+
     struct state;
     explicit connection(std::unique_ptr<state> impl);
 

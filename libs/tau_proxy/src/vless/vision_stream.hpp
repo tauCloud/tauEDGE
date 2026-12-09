@@ -17,4 +17,11 @@ std::unique_ptr<tau::proxy::stream> make_vision_server_stream(
     read_buffer leftover,
     const tau::proxy::uuid& sent_id
 );
+/// The client side: pads what the client sends, unpads what it reads after the response header. `request` (the VLESS
+/// request header) goes out with the first write.
+std::unique_ptr<tau::proxy::stream> make_vision_client_stream(
+    std::unique_ptr<xtls_connection> connection,
+    std::vector<std::byte> request,
+    const tau::proxy::uuid& id
+);
 } // namespace tau::proxy::vless::detail

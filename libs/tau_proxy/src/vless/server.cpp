@@ -156,6 +156,9 @@ private:
 
 /// The largest request header: version, id, addons (length byte and up to 255 bytes), command, port, type and a
 /// 255-byte domain.
+/// Room for the first read, as Xray reads its first buffer (8 KiB): Vision then sees the same first chunk.
+constexpr std::size_t vless_first_read = 8192;
+
 constexpr std::size_t max_request_size = 1 + 16 + 1 + 255 + 1 + 2 + 1 + 1 + 255;
 
 struct authenticated
@@ -208,7 +211,7 @@ pace::task<std::optional<authenticated>> read_request(
             reject("VLESS: request header too long");
             co_return std::nullopt;
         }
-        if (co_await buffer.fill(connection, 1024) == 0)
+        if (co_await buffer.fill(connection, vless_first_read) == 0)
         {
             reject("VLESS: connection closed inside the request header");
             co_return std::nullopt;

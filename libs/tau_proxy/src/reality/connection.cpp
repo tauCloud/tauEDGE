@@ -1,6 +1,7 @@
 #include "internal.hpp"
 
 #include <cstring>
+#include <stdexcept>
 
 namespace tau::proxy::reality
 {
@@ -64,6 +65,32 @@ connection::connection(std::unique_ptr<state> impl)
 }
 
 connection::~connection() = default;
+
+std::unique_ptr<connection> connection::resume(
+    pace::tcp::stream transport,
+    std::span<const std::byte> unread,
+    std::uint16_t cipher_suite,
+    std::span<const std::byte> read_secret,
+    std::span<const std::byte> write_secret
+)
+{
+    const auto suite = tls13::find_suite(cipher_suite);
+    if (!suite || read_secret.size() != suite->hash_size() || write_secret.size() != suite->hash_size())
+    {
+        throw std::invalid_argument("REALITY: unknown TLS 1.3 suite or wrong secret size");
+    }
+    read_buffer rx(8192);
+    rx.append(unread);
+    auto impl = std::make_unique<state>(
+        std::move(transport),
+        std::move(rx),
+        tls13::traffic_keys(*suite, read_secret, pace::crypto::direction::decrypt),
+        tls13::traffic_keys(*suite, write_secret, pace::crypto::direction::encrypt),
+        client_info{},
+        0
+    );
+    return std::make_unique<connection>(std::move(impl));
+}
 
 const client_info& connection::client() const noexcept
 {
@@ -143,7 +170,13 @@ pace::task<std::size_t> connection::read_some(std::span<std::byte> buffer)
         }
         if (inner == tls13::record_handshake)
         {
-            // Post-handshake messages: only KeyUpdate is expected from a client.
+            // Post-handshake messages: KeyUpdate, and NewSessionTicket on a resumed client connection (ignored: no
+            // resumption here).
+            if (!content.empty() && content[0] == std::byte{4})
+            {
+                s.rx.consume(size);
+                continue;
+            }
             if (content.size() == 5 && content[0] == std::byte{24} && content[1] == std::byte{0}
                 && content[2] == std::byte{0} && content[3] == std::byte{1})
             {
