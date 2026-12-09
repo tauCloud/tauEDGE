@@ -3,6 +3,7 @@
 
 #include <edge/core/inbound/anytls.hpp>
 #include <edge/core/inbound/detail/proxy_bridge.hpp>
+#include <edge/core/log.hpp>
 
 namespace tau::edge
 {
@@ -30,9 +31,11 @@ tau::proxy::anytls::server_options server_options_of(
     server.handshake_timeout = options.listener.handshake_timeout;
     // The server keeps this function, and with it the bridge, for as long as it has sessions: those may dispatch a
     // stream after the inbound is gone, which then reaches the detached bridge instead of a destroyed one.
-    server.fallback = [bridge](std::unique_ptr<tau::proxy::stream> transport)
+    // A failed login (wrong password, malformed authentication) is logged as the vless inbound logs its refusals.
+    server.fallback = [bridge, tag = options.listener.tag](std::unique_ptr<tau::proxy::stream> transport)
     {
         static_cast<void>(bridge);
+        log::debug("{}: connection refused: authentication failed", tag);
         return close_politely(std::move(transport));
     };
     return server;
