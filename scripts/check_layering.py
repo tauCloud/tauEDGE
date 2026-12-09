@@ -6,8 +6,11 @@ Rules:
                     no other tau_* library, no edge/ code, no glaze.
   edge/core/        may not include other edge modules (dependency direction is module -> core).
   edge/config/      may include edge/core only.
-  edge/node/        may include edge/config and edge/core: it assembles a running node from a configuration, so
-                    configuration flows config -> node -> core and nothing below includes the node.
+  edge/route/       may include edge/core only: rules, the router, sniffing and the DNS client sit on the core
+                    contracts (core sees the DNS client only through edge/core/resolver.hpp).
+  edge/node/        may include edge/config, edge/route and edge/core: it assembles a running node from a
+                    configuration, so configuration flows config -> node -> route/core and nothing below includes
+                    the node.
 Exit status 1 lists every violation.
 """
 import pathlib
@@ -43,7 +46,8 @@ def check_library(library: pathlib.Path, violations: list[str]) -> None:
 EDGE_ALLOWED = {
     "core": (),
     "config": ("core",),
-    "node": ("config", "core"),
+    "route": ("core",),
+    "node": ("config", "route", "core"),
 }
 
 
