@@ -1,4 +1,3 @@
-#include "detail.hpp"
 #include "vision_stream.hpp"
 
 #include <algorithm>
@@ -6,6 +5,7 @@
 #include <stdexcept>
 
 #include <tau/proxy/vless/client.hpp>
+#include <tau/proxy/vless/detail/io.hpp>
 #include <tau/proxy/vless/mux.hpp>
 
 namespace tau::proxy::vless

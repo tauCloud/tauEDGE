@@ -16,16 +16,20 @@
 #include <set>
 #include <stdexcept>
 
+#include <tau/proxy/reality/detail/flight.hpp>
+
 namespace tau::proxy::reality
 {
 namespace
 {
 namespace crypto = pace::crypto;
+using detail::hello_status;
+using detail::mirror;
+using detail::mirror_status;
+using detail::parse_site_flight;
+using detail::reassemble_hello;
 using vless::detail::event;
 using vless::detail::throw_protocol_error;
-
-/// The reference's bound on bytes buffered from the site while mirroring (`size`).
-constexpr std::size_t mirror_limit = 17 * 1024;
 
 std::size_t u16_at(std::span<const std::byte> in, std::size_t at)
 {
@@ -104,225 +108,6 @@ private:
     std::chrono::steady_clock::time_point last_;
 };
 
-/// The result of reading the ClientHello records seen so far.
-enum class hello_status
-{
-    need_more,
-    complete,
-    invalid
-};
-
-/// Reassembles the first handshake message from TLS records at the start of `in` (as Go's readClientHello).
-hello_status reassemble_hello(std::span<const std::byte> in, std::vector<std::byte>& message, std::size_t& records_end)
-{
-    message.clear();
-    std::size_t pos = 0;
-    for (;;)
-    {
-        if (in.size() - pos < tls13::record_header_size)
-        {
-            return hello_status::need_more;
-        }
-        const auto type = std::to_integer<std::uint8_t>(in[pos]);
-        const auto length = u16_at(in, pos + 3);
-        if (type != tls13::record_handshake || in[pos + 1] != std::byte{3} || length == 0
-            || length > tls13::max_plaintext + 2048)
-        {
-            return hello_status::invalid;
-        }
-        if (in.size() - pos - tls13::record_header_size < length)
-        {
-            return hello_status::need_more;
-        }
-        append(message, in.subspan(pos + tls13::record_header_size, length));
-        pos += tls13::record_header_size + length;
-        if (message.size() >= 4)
-        {
-            if (message[0] != std::byte{1})
-            {
-                return hello_status::invalid;
-            }
-            const auto total = 4 + u24_at(message, 1);
-            if (total > 65536 + 4)
-            {
-                return hello_status::invalid;
-            }
-            if (message.size() == total)
-            {
-                records_end = pos;
-                return hello_status::complete;
-            }
-            if (message.size() > total)
-            {
-                return hello_status::invalid;
-            }
-        }
-    }
-}
-
-/// What the site's first flight tells us (REALITY's hs.hello and c.out.handshakeLen).
-struct mirror
-{
-    std::vector<std::byte> server_hello; // the handshake message, header included
-    tls13::suite suite;
-    crypto::named_group group = crypto::named_group::x25519;
-    std::size_t key_share_offset = 0; // within server_hello
-    std::size_t key_share_size = 0;
-    std::array<std::size_t, 7> lengths{}; // ServerHello, CCS, EE, Certificate, CertificateVerify, Finished, NST
-    bool coalesced = false;               // the site sent its encrypted handshake in one record (> 512 bytes)
-};
-
-enum class mirror_status
-{
-    need_more,
-    complete,
-    invalid
-};
-
-/// Parses a ServerHello message; fills the suite, group and key share location. False when it is not a TLS 1.3
-/// ServerHello with an X25519 or X25519MLKEM768 share (an HelloRetryRequest has no share and fails here too).
-bool parse_server_hello(std::span<const std::byte> message, mirror& m)
-{
-    try
-    {
-        if (message.size() < 4 + 2 + 32 + 1 || message[0] != std::byte{2} || 4 + u24_at(message, 1) != message.size())
-        {
-            return false;
-        }
-        std::size_t pos = 4;
-        if (u16_at(message, pos) != 0x0303)
-        {
-            return false;
-        }
-        pos += 2 + 32;
-        const auto sid = std::to_integer<std::size_t>(message[pos]);
-        pos += 1 + sid;
-        if (pos + 2 + 1 + 2 > message.size())
-        {
-            return false;
-        }
-        const auto suite = tls13::find_suite(static_cast<std::uint16_t>(u16_at(message, pos)));
-        if (!suite)
-        {
-            return false;
-        }
-        m.suite = *suite;
-        pos += 2;
-        if (message[pos] != std::byte{0})
-        {
-            return false;
-        }
-        pos += 1;
-        const auto extensions_end = pos + 2 + u16_at(message, pos);
-        if (extensions_end != message.size())
-        {
-            return false;
-        }
-        pos += 2;
-        bool tls13 = false;
-        bool share = false;
-        while (pos + 4 <= extensions_end)
-        {
-            const auto type = u16_at(message, pos);
-            const auto length = u16_at(message, pos + 2);
-            pos += 4;
-            if (pos + length > extensions_end)
-            {
-                return false;
-            }
-            if (type == 43)
-            {
-                tls13 = length == 2 && u16_at(message, pos) == 0x0304;
-            }
-            else if (type == 51 && length >= 4)
-            {
-                const auto group = u16_at(message, pos);
-                const auto size = u16_at(message, pos + 2);
-                if (size + 4 != length)
-                {
-                    return false;
-                }
-                if ((group == 29 && size == 32) || (group == 0x11ec && size == 1088 + 32))
-                {
-                    m.group = static_cast<crypto::named_group>(group);
-                    m.key_share_offset = pos + 4;
-                    m.key_share_size = size;
-                    share = true;
-                }
-            }
-            pos += length;
-        }
-        return tls13 && share && pos == extensions_end;
-    }
-    catch (...)
-    {
-        return false;
-    }
-}
-
-/// Follows the reference's record walk over what the site sent so far.
-mirror_status parse_site_flight(std::span<const std::byte> saved, mirror& m)
-{
-    if (saved.size() > mirror_limit)
-    {
-        return mirror_status::invalid;
-    }
-    std::size_t pos = 0;
-    for (std::size_t i = 0; i < 7; ++i)
-    {
-        const auto remaining = saved.size() - pos;
-        if (i == 6 && remaining <= tls13::record_header_size)
-        {
-            break; // no NewSessionTicket in sight: do not wait for one
-        }
-        if (remaining <= tls13::record_header_size)
-        {
-            return mirror_status::need_more;
-        }
-        const auto type = std::to_integer<std::uint8_t>(saved[pos]);
-        if (u16_at(saved, pos + 1) != 0x0303
-            || (i == 0 && (type != tls13::record_handshake || saved[pos + 5] != std::byte{2}))
-            || (i == 1 && (type != tls13::record_change_cipher_spec || saved[pos + 5] != std::byte{1}))
-            || (i > 1 && type != tls13::record_application_data))
-        {
-            return mirror_status::invalid;
-        }
-        const auto length = tls13::record_header_size + u16_at(saved, pos + 3);
-        if (length > mirror_limit || (i == 1 && length != 6))
-        {
-            return mirror_status::invalid;
-        }
-        if (i == 2 && length > 512)
-        {
-            m.lengths[2] = length;
-            m.coalesced = true;
-            return mirror_status::complete;
-        }
-        if (i == 6)
-        {
-            m.lengths[6] = length;
-            break;
-        }
-        if (remaining < length)
-        {
-            return mirror_status::need_more;
-        }
-        if (i == 0)
-        {
-            m.server_hello.assign(
-                saved.begin() + static_cast<std::ptrdiff_t>(pos + tls13::record_header_size),
-                saved.begin() + static_cast<std::ptrdiff_t>(pos + length)
-            );
-            if (!parse_server_hello(m.server_hello, m))
-            {
-                return mirror_status::invalid;
-            }
-        }
-        m.lengths[i] = length;
-        pos += length;
-    }
-    return mirror_status::complete;
-}
 } // namespace
 
 struct server::state
@@ -387,7 +172,7 @@ struct session
     std::array<std::byte, 32> key{};
     client_info info;
     std::vector<std::byte> site;
-    reality::mirror m;
+    mirror m;
     bool mirrored = false;
     event site_done;
     limiter upload;
@@ -721,6 +506,7 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
 
     // The handshake, as REALITY's serverHandshakeStateTLS13.handshake().
     auto& m = s.m;
+    const auto suite = *tls13::find_suite(m.cipher_suite);
     const pace::tls::client_hello hello = pace::tls::parse_client_hello(s.hello_message);
     std::span<const std::byte> client_share;
     for (const auto& share : hello.key_shares)
@@ -751,8 +537,8 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
 
     std::vector<std::byte> transcript = s.hello_message;
     append(transcript, server_hello);
-    tls13::key_schedule schedule(m.suite, exchange.secret);
-    schedule.derive_handshake(crypto::digest(m.suite.hash, transcript));
+    tls13::key_schedule schedule(suite, exchange.secret);
+    schedule.derive_handshake(crypto::digest(suite.hash, transcript));
 
     std::vector<std::byte> out;
     out.push_back(std::byte{tls13::record_handshake});
@@ -764,7 +550,7 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
         {std::byte{20}, std::byte{3}, std::byte{3}, std::byte{0}, std::byte{1}, std::byte{1}};
     append(out, change_cipher_spec);
 
-    tls13::traffic_keys handshake_writer(m.suite, schedule.server_handshake, crypto::direction::encrypt);
+    tls13::traffic_keys handshake_writer(suite, schedule.server_handshake, crypto::direction::encrypt);
     handshake_messages messages;
     messages.encrypted_extensions = make_encrypted_extensions(!hello.server_name.empty());
     append(transcript, messages.encrypted_extensions);
@@ -776,7 +562,7 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
         std::vector<std::byte> signed_content(64, std::byte{0x20});
         append(signed_content, std::as_bytes(std::span(context.data(), context.size())));
         signed_content.push_back(std::byte{0});
-        append(signed_content, crypto::digest(m.suite.hash, transcript));
+        append(signed_content, crypto::digest(suite.hash, transcript));
         const auto signature = crypto::ed25519_sign(st->ed25519_seed, signed_content);
         messages.certificate_verify = {std::byte{15}};
         put_u24(messages.certificate_verify, 4 + signature.size());
@@ -786,7 +572,7 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
     }
     append(transcript, messages.certificate_verify);
     {
-        const auto verify = schedule.finished(schedule.server_handshake, crypto::digest(m.suite.hash, transcript));
+        const auto verify = schedule.finished(schedule.server_handshake, crypto::digest(suite.hash, transcript));
         messages.finished = {std::byte{20}};
         put_u24(messages.finished, verify.size());
         append(messages.finished, verify);
@@ -810,9 +596,9 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
         write_padded(handshake_writer, out, messages.finished, m.lengths[5]);
     }
 
-    const auto server_finished_hash = crypto::digest(m.suite.hash, transcript);
+    const auto server_finished_hash = crypto::digest(suite.hash, transcript);
     schedule.derive_application(server_finished_hash);
-    tls13::traffic_keys application_writer(m.suite, schedule.server_application, crypto::direction::encrypt);
+    tls13::traffic_keys application_writer(suite, schedule.server_application, crypto::direction::encrypt);
     if (m.lengths[6] != 0)
     {
         // The site sent a NewSessionTicket right away: send an empty application-data record of its size.
@@ -838,7 +624,7 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
     // The client's second flight: change_cipher_spec records, then Finished under its handshake key.
     read_buffer rx(8192);
     rx.append(s.hello.data().subspan(s.hello_end));
-    tls13::traffic_keys handshake_reader(m.suite, schedule.client_handshake, crypto::direction::decrypt);
+    tls13::traffic_keys handshake_reader(suite, schedule.client_handshake, crypto::direction::decrypt);
     const auto expected = schedule.finished(schedule.client_handshake, server_finished_hash);
     try
     {
@@ -898,7 +684,7 @@ pace::task<std::unique_ptr<connection>> server::accept(pace::tcp::stream client)
         throw;
     }
 
-    tls13::traffic_keys application_reader(m.suite, schedule.client_application, crypto::direction::decrypt);
+    tls13::traffic_keys application_reader(suite, schedule.client_application, crypto::direction::decrypt);
     auto impl = std::make_unique<connection::state>(
         std::move(client),
         std::move(rx),

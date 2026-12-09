@@ -1,11 +1,11 @@
 #pragma once
 
-#include "../vless/detail.hpp"
 #include "tls13.hpp"
 
 #include <optional>
 
 #include <tau/proxy/reality/reality.hpp>
+#include <tau/proxy/vless/detail/io.hpp>
 
 namespace tau::proxy::reality
 {

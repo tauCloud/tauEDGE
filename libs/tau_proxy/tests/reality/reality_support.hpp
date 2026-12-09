@@ -4,7 +4,7 @@
 #include <pace/crypto/ed25519.hpp>
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/tls/stream.hpp>
-#include "../vless/support.hpp"
+#include "vless/support.hpp"
 
 #include <chrono>
 #include <memory>

@@ -1,13 +1,12 @@
 #pragma once
 
-#include "detail.hpp"
-
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 
+#include <tau/proxy/vless/detail/io.hpp>
 #include <tau/proxy/vless/mux.hpp>
 #include <tau/proxy/vless/server.hpp>
 

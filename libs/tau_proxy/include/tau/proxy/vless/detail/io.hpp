@@ -1,12 +1,13 @@
 #pragma once
 
-// Private helpers of the VLESS, Mux.Cool/XUDP, Vision and REALITY implementations. Protocol-agnostic: candidates for
-// a shared tau_proxy detail layer once the other protocols land.
+// Implementation helpers of the VLESS, Mux.Cool/XUDP, Vision and REALITY code (namespace detail: not part of the API).
+// Protocol-agnostic: candidates for a shared tau_proxy detail layer once the other protocols land.
 
 #include <pace/runtime/channel.hpp>
 #include <pace/runtime/io_context.hpp>
 #include <pace/runtime/task.hpp>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <span>
@@ -21,11 +22,13 @@ namespace tau::proxy::vless::detail
 class event
 {
 public:
+    /// An event whose waiter runs on `io`.
     explicit event(pace::io_context& io)
         : channel_(io, 1, pace::overflow_policy::drop_oldest)
     {
     }
 
+    /// Wakes the waiter, or the next wait().
     void notify() noexcept
     {
         try
@@ -58,11 +61,13 @@ private:
 class read_buffer
 {
 public:
+    /// An empty buffer with `capacity` bytes of storage.
     explicit read_buffer(std::size_t capacity = 4096)
         : storage_(capacity)
     {
     }
 
+    /// The unread bytes.
     [[nodiscard]] std::span<const std::byte> data() const noexcept
     {
         return std::span(storage_).subspan(begin_, end_ - begin_);
@@ -74,16 +79,19 @@ public:
         return std::span(storage_).subspan(begin_, end_ - begin_);
     }
 
+    /// The number of unread bytes.
     [[nodiscard]] std::size_t size() const noexcept
     {
         return end_ - begin_;
     }
 
+    /// Whether no unread bytes remain.
     [[nodiscard]] bool empty() const noexcept
     {
         return begin_ == end_;
     }
 
+    /// Marks `count` unread bytes as read.
     void consume(std::size_t count) noexcept
     {
         begin_ += count;
@@ -104,7 +112,7 @@ public:
     /// Copies up to `out.size()` unread bytes into `out` and consumes them.
     std::size_t take(std::span<std::byte> out) noexcept
     {
-        const auto count = std::min(out.size(), size());
+        const auto count = (std::min)(out.size(), size());
         std::memcpy(out.data(), storage_.data() + begin_, count);
         consume(count);
         return count;
@@ -125,7 +133,7 @@ public:
         }
         if (storage_.size() - end_ < extra)
         {
-            storage_.resize(std::max(storage_.size() * 2, end_ + extra));
+            storage_.resize((std::max)(storage_.size() * 2, end_ + extra));
         }
     }
 
@@ -161,11 +169,13 @@ private:
     std::size_t end_ = 0;
 };
 
+/// Throws std::system_error(protocol_error).
 [[noreturn]] inline void throw_protocol_error(const char* what)
 {
     throw std::system_error(std::make_error_code(std::errc::protocol_error), what);
 }
 
+/// Throws std::system_error(operation_canceled): the contract's "session ended" error.
 [[noreturn]] inline void throw_canceled(const char* what)
 {
     throw std::system_error(std::make_error_code(std::errc::operation_canceled), what);

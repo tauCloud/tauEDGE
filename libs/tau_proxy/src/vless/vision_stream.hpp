@@ -1,10 +1,9 @@
 #pragma once
 
-#include "detail.hpp"
-
 #include <memory>
 
 #include <tau/proxy/uuid.hpp>
+#include <tau/proxy/vless/detail/io.hpp>
 #include <tau/proxy/vless/xtls.hpp>
 
 namespace tau::proxy::vless::detail
