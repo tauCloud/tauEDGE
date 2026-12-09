@@ -1,0 +1,353 @@
+#include <pace/crypto/certificates.hpp>
+#include <pace/http3.hpp>
+#include <pace/runtime.hpp>
+#include "session.hpp"
+
+#include <algorithm>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+
+#include <tau/proxy/hysteria2/protocol.hpp>
+#include <tau/proxy/hysteria2/server.hpp>
+
+namespace tau::proxy::hysteria2
+{
+namespace
+{
+// Compares without an early exit on the first differing byte; lengths are not secret.
+bool same_secret(std::string_view a, std::string_view b) noexcept
+{
+    if (a.size() != b.size())
+    {
+        return false;
+    }
+    unsigned char difference = 0;
+    for (std::size_t i = 0; i < a.size(); ++i)
+    {
+        difference |= static_cast<unsigned char>(a[i] ^ b[i]);
+    }
+    return difference == 0;
+}
+
+bool same_name(std::string_view a, std::string_view b) noexcept
+{
+    return a.size() == b.size()
+           && std::equal(
+               a.begin(),
+               a.end(),
+               b.begin(),
+               [](char x, char y)
+               {
+                   const auto lower = [](char c)
+                   { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
+                   return lower(x) == lower(y);
+               }
+           );
+}
+
+// A failed connection or handler must not end its siblings.
+pace::task<void> guarded(pace::task<void> work)
+{
+    try
+    {
+        co_await std::move(work);
+    }
+    catch (...) // NOLINT(bugprone-empty-catch): one peer's failure is that peer's business
+    {
+    }
+}
+} // namespace
+
+pace::quic::transport_options server_options::default_transport()
+{
+    pace::quic::transport_options options;
+    options.max_datagram_frame_size = 1200;
+    return options;
+}
+
+struct server::impl : std::enable_shared_from_this<impl>
+{
+    impl(server_options settings, server_handler& handler_)
+        : options(std::move(settings))
+        , handler(handler_)
+    {
+        if (options.credentials)
+        {
+            tls.identity = options.credentials;
+        }
+        else
+        {
+            if (options.certificate_pem.empty() || options.private_key_pem.empty())
+            {
+                throw std::invalid_argument("Hysteria 2 server needs a certificate and a private key");
+            }
+            const auto& key = options.private_key_pem;
+            tls.identity = std::make_shared<const pace::crypto::credentials>(
+                pace::crypto::certificates_from_pem(options.certificate_pem),
+                std::as_bytes(std::span(key.data(), key.size()))
+            );
+        }
+        tls.alpn = {"h3"};
+        if (!options.obfs_password.empty())
+        {
+            transform = obfuscator(options.obfs_password);
+        }
+    }
+
+    // The user an Hysteria-Auth value names, or nullptr.
+    [[nodiscard]] const user* authenticate(std::string_view auth) const noexcept
+    {
+        for (const auto& entry : options.users)
+        {
+            if (same_secret(auth, entry.password))
+            {
+                return &entry;
+            }
+        }
+        const auto colon = auth.find(':');
+        if (colon == std::string_view::npos)
+        {
+            return nullptr;
+        }
+        const auto name = auth.substr(0, colon);
+        const auto password = auth.substr(colon + 1);
+        for (const auto& entry : options.users)
+        {
+            if (same_name(name, entry.name) && same_secret(password, entry.password))
+            {
+                return &entry;
+            }
+        }
+        return nullptr;
+    }
+
+    struct authentication
+    {
+        bool ok = false;
+        std::string user;
+    };
+
+    pace::http::response accept(
+        const pace::http::request& request,
+        const user& account,
+        authentication& result,
+        congestion_controller* congestion
+    ) const
+    {
+        result.ok = true;
+        result.user = account.name;
+        if (!options.ignore_client_bandwidth)
+        {
+            // actual tx = min(client rx, server max tx); 0 (unknown) keeps BBR.
+            auto tx = parse_cc_rx(request.header(header_cc_rx)).value_or(0);
+            if (options.up > 0 && tx > options.up)
+            {
+                tx = options.up;
+            }
+            if (tx > 0)
+            {
+                congestion->use<brutal>(tx, !options.disable_loss_compensation);
+            }
+        }
+        pace::http::response response;
+        response.status = auth_ok_status;
+        response.content_type.clear();
+        response.headers.push_back({"hysteria-udp", options.disable_udp ? "false" : "true"});
+        response.headers.push_back(
+            {"hysteria-cc-rx", options.ignore_client_bandwidth ? "auto" : std::to_string(options.down)}
+        );
+        response.headers.push_back({"hysteria-padding", detail::random_padding(detail::random_length(256, 2048))});
+        return response;
+    }
+
+    [[nodiscard]] static bool is_auth_request(const pace::http::request& request) noexcept
+    {
+        const auto path = std::string_view(request.target).substr(0, request.target.find('?'));
+        return request.method == "POST" && request.header("host") == auth_authority && path == auth_path;
+    }
+
+    pace::task<pace::http::response> masquerade(pace::http::request request) const
+    {
+        if (options.masquerade)
+        {
+            co_return co_await options.masquerade(std::move(request));
+        }
+        // What Go's http.NotFound answers.
+        auto response = pace::http::text("404 page not found\n", 404);
+        response.headers.push_back({"x-content-type-options", "nosniff"});
+        co_return response;
+    }
+
+    pace::task<void> handle_stream(std::shared_ptr<detail::connection_state> state, pace::quic::stream stream)
+    {
+        std::vector<std::byte> rest;
+        std::optional<tcp_request> request;
+        try
+        {
+            request = co_await detail::read_tcp_request(stream, rest);
+        }
+        catch (const std::system_error&)
+        {
+        }
+        if (!request)
+        {
+            stream.close();
+            co_return;
+        }
+        auto target = parse_address(request->address);
+        if (!target)
+        {
+            std::vector<std::byte> refusal;
+            encode_tcp_response(refusal, false, "invalid address", detail::random_length(128, 1024));
+            co_await stream.write_all(refusal);
+            stream.finish_write();
+            co_return;
+        }
+        auto wrapped = std::make_unique<detail::server_stream>(state, std::move(stream), std::move(rest));
+        co_await handler.handle_stream(std::move(wrapped), std::move(*target), state->user());
+    }
+
+    pace::task<void> receive_datagrams(std::shared_ptr<detail::connection_state> state, pace::task_group& group)
+    {
+        const auto token = group.token();
+        for (;;)
+        {
+            auto datagram = co_await state->transport().receive_datagram();
+            auto created = state->deliver(std::move(datagram), true);
+            if (created && !token.cancelled())
+            {
+                auto session = std::make_unique<detail::udp_session>(state, std::move(created));
+                (void)group.spawn(guarded(handler.handle_datagram(std::move(session), state->user())));
+            }
+        }
+    }
+
+    pace::task<void> expire_sessions(std::shared_ptr<detail::connection_state> state)
+    {
+        for (;;)
+        {
+            co_await pace::sleep_for(std::chrono::seconds(1));
+            state->expire_sessions(options.udp_idle_timeout);
+        }
+    }
+
+    pace::task<void> serve_connection(quic_connection connection)
+    {
+        auto self = shared_from_this();
+        // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
+        // offers congestion() only on the typed connection (TabNahida/PACE#53). Path 0 keeps its controller
+        // while the handoff runs, and select::reset_path() keeps it across later client migrations.
+        auto* congestion = &connection.congestion();
+        authentication result;
+        pace::http::handler respond =
+            [self, &result, congestion](pace::http::request request) -> pace::task<pace::http::response>
+        {
+            if (!result.ok && is_auth_request(request))
+            {
+                if (const auto* account = self->authenticate(request.header(header_auth)))
+                {
+                    co_return self->accept(request, *account, result, congestion);
+                }
+            }
+            co_return co_await self->masquerade(std::move(request));
+        };
+        auto handoff = co_await pace::http3::serve_for_handoff(std::move(connection), std::move(respond));
+        if (!handoff)
+        {
+            co_return;
+        }
+        if (!result.ok)
+        {
+            // A masquerade answer with a 2xx status also ends PACE's single-request exchange with a handoff.
+            handoff->transport().close(0x100);
+            co_return;
+        }
+        auto state = std::make_shared<detail::connection_state>(std::move(*handoff), std::move(result.user));
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                if (!options.disable_udp)
+                {
+                    (void)group.spawn(guarded(receive_datagrams(state, group)));
+                    (void)group.spawn(guarded(expire_sessions(state)));
+                }
+                try
+                {
+                    for (;;)
+                    {
+                        auto stream = co_await state->transport().accept_stream();
+                        if (stream.is_unidirectional())
+                        {
+                            continue;
+                        }
+                        (void)group.spawn(guarded(handle_stream(state, std::move(stream))));
+                    }
+                }
+                catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the connection ended
+                {
+                }
+                state->close_sessions();
+                group.cancel();
+            }
+        );
+        state->close_sessions();
+        state->transport().close(0x100);
+    }
+
+    server_options options;
+    server_handler& handler;
+    pace::tls::config tls;
+    obfuscator transform;
+};
+
+server::server(server_options options, server_handler& handler)
+    : impl_(std::make_shared<impl>(std::move(options), handler))
+{
+}
+
+server::~server() = default;
+
+std::unique_ptr<quic_listener> server::listen(pace::io_context& io, pace::udp::endpoint local) const
+{
+    return std::make_unique<quic_listener>(
+        io,
+        std::move(local),
+        impl_->tls,
+        pace::quic::cid::random{},
+        impl_->transform,
+        impl_->options.transport
+    );
+}
+
+pace::task<void> server::serve(quic_listener& listener)
+{
+    auto self = impl_;
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            for (;;)
+            {
+                std::optional<quic_connection> connection;
+                try
+                {
+                    auto accepted = co_await listener.accept();
+                    connection.emplace(std::move(accepted));
+                }
+                catch (const std::system_error&)
+                {
+                    break;
+                }
+                (void)group.spawn(guarded(self->serve_connection(std::move(*connection))));
+            }
+            group.cancel();
+        }
+    );
+}
+
+pace::task<void> server::serve_connection(quic_connection connection)
+{
+    auto self = impl_;
+    co_await self->serve_connection(std::move(connection));
+}
+} // namespace tau::proxy::hysteria2
