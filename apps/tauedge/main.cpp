@@ -136,7 +136,7 @@ int run(const options& opts)
                 {process_signal::hangup, process_signal::interrupt, process_signal::terminate});
             if (signal != process_signal::hangup)
             {
-                log::info("received {}, stopping", pace::signal_name(signal));
+                log::info("received {}, stopping", pace::to_string(signal));
                 co_return 0;
             }
             log::info("received SIGHUP, reloading {}", file.string());

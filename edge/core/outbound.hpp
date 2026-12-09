@@ -1,0 +1,37 @@
+#pragma once
+
+#include <pace/runtime/task.hpp>
+
+#include <memory>
+#include <string_view>
+
+#include <edge/core/datagram.hpp>
+#include <edge/core/session.hpp>
+#include <edge/core/stream.hpp>
+
+namespace tau::edge
+{
+/// Where routed sessions leave the node: direct, a proxy protocol client, a VPN tunnel, …
+/// Both calls run on the caller's io_context and return objects bound to it. They throw std::system_error when the
+/// destination cannot be reached.
+class outbound
+{
+public:
+    virtual ~outbound() = default;
+
+    [[nodiscard]] virtual std::string_view tag() const noexcept = 0;
+    virtual pace::task<std::unique_ptr<stream>> connect(const session_meta& session) = 0;
+    virtual pace::task<std::unique_ptr<datagram_session>> open_datagram(const session_meta& session) = 0;
+};
+
+/// What an inbound calls for every accepted session: the router, or in tests a fixed outbound. Called on the
+/// inbound's io_context; the inbound spawns the returned task and does not wait for it.
+class session_handler
+{
+public:
+    virtual ~session_handler() = default;
+
+    virtual pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) = 0;
+    virtual pace::task<void> handle_datagram(session_meta session, std::unique_ptr<datagram_session> client) = 0;
+};
+} // namespace tau::edge
