@@ -1,10 +1,8 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <doctest/doctest.h>
+#include <vector>
 
+#include <doctest/doctest.h>
 #include <tau/proxy/address.hpp>
 #include <tau/proxy/uuid.hpp>
-
-#include <vector>
 
 using namespace tau::proxy;
 
@@ -99,8 +97,9 @@ TEST_CASE("decoder reports incomplete and malformed input")
 
     CHECK(decode_destination(bytes({0x09, 1}), socks_address_codes).error() == decode_error::unknown_type);
     CHECK(decode_destination(bytes({0x03, 0, 0, 80}), socks_address_codes).error() == decode_error::invalid_domain);
-    CHECK(decode_destination(bytes({0x03, 2, 'a', 0, 0, 80}), socks_address_codes).error() ==
-          decode_error::invalid_domain);
+    CHECK(
+        decode_destination(bytes({0x03, 2, 'a', 0, 0, 80}), socks_address_codes).error() == decode_error::invalid_domain
+    );
 }
 
 TEST_CASE("uuid parse and format")
