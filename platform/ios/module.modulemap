@@ -1,0 +1,16 @@
+// Clang module for Swift: add this directory to SWIFT_INCLUDE_PATHS (Import Paths) and `import TauEdge`.
+// The header path is relative to this file; when packaging an XCFramework, copy tauedge.h next to this map and
+// drop the "../../apps/libtauedge/include/" prefix.
+//
+// Link libtauedge_bundle.a (built by `xmake f -p iphoneos ... && xmake build libtauedge`): it holds the node,
+// PACE, OpenSSL's libcrypto and brotli. The system libraries it needs are linked by the module.
+module TauEdge {
+    header "../../apps/libtauedge/include/tauedge.h"
+    link "tauedge_bundle"
+    link "c++"
+    link "resolv"
+    link "z"
+    link framework "Security"
+    link framework "CoreFoundation"
+    export *
+}

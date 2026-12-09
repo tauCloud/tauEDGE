@@ -12,6 +12,9 @@ namespace
 {
 std::atomic<level> minimum_level{level::info};
 std::mutex output_mutex;
+// Guarded by output_mutex, so a sink being replaced is never called afterwards.
+sink_function output_sink = nullptr;
+void* output_context = nullptr;
 
 std::string_view name(level severity) noexcept
 {
@@ -65,10 +68,22 @@ bool parse_level(std::string_view text, level& out) noexcept
     return true;
 }
 
+void set_sink(sink_function sink, void* context) noexcept
+{
+    const std::lock_guard lock(output_mutex);
+    output_sink = sink;
+    output_context = context;
+}
+
 void write(level severity, std::string_view message)
 {
-    const auto now = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
     const std::lock_guard lock(output_mutex);
+    if (output_sink != nullptr)
+    {
+        output_sink(output_context, severity, message);
+        return;
+    }
+    const auto now = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
     std::println(stderr, "{:%FT%T}Z {:5} {}", now, name(severity), message);
 }
 } // namespace tau::edge::log

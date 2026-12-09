@@ -19,6 +19,11 @@ void set_level(level minimum) noexcept;
 /// Parse "debug" / "info" / "warn" / "error".
 [[nodiscard]] bool parse_level(std::string_view text, level& out) noexcept;
 
+/// Where messages go instead of stderr (the mobile C API forwards them to the app). The sink runs on the thread
+/// that logs, one call at a time, and must not log itself. Null restores stderr.
+using sink_function = void (*)(void* context, level severity, std::string_view message);
+void set_sink(sink_function sink, void* context) noexcept;
+
 void write(level severity, std::string_view message);
 
 template <class... Args>

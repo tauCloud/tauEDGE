@@ -32,4 +32,4 @@ if has_config("tests") then
     add_requires("doctest")
 end
 
-includes("libs/tau_tun", "libs/tau_proxy", "libs/tau_vpn", "edge", "apps/tauedge")
+includes("libs/tau_tun", "libs/tau_proxy", "libs/tau_vpn", "edge", "apps/tauedge", "apps/libtauedge")
