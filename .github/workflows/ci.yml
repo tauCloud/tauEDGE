@@ -80,6 +80,16 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           perl -e 'alarm 240; exec @ARGV' bash scripts/e2e_proxy.sh "$binary"
+      # `tauedge run` as an anytls, vless (TLS) and hysteria2 server and as their client (mixed inbound -> protocol
+      # outbound -> protocol inbound -> direct): curl through the client, the server's session log, a REALITY inbound
+      # passing a plain TLS client through to its dest, then SIGTERM.
+      - name: Protocol servers and clients end to end (POSIX)
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          perl -e 'alarm 270; exec @ARGV' bash scripts/e2e_protocols.sh "$binary"
 
       - name: Build tau_tun standalone
         run: |
@@ -162,6 +172,15 @@ jobs:
           $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
           if (-not $binary) { throw 'tauedge.exe not found' }
           & pwsh -NoProfile -File scripts/e2e_proxy.ps1 -Tauedge $binary.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Protocol servers and clients end to end (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauedge.exe not found' }
+          & pwsh -NoProfile -File scripts/e2e_protocols.ps1 -Tauedge $binary.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The TUN inbound engine (PACE-driven tau_tun) through a real device, to compare with the bare stack above.
       # Release build in its own directory; later steps configure their own.
