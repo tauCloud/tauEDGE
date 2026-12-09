@@ -102,9 +102,9 @@ public:
     pace::task<std::unique_ptr<stream>> connect(const session_meta& session) override
     {
         sessions.push_back(session);
-        auto [near, far] = make_stream_pair(io_);
-        io_.spawn(echo_stream(std::move(far)));
-        co_return std::move(near);
+        auto [local_end, remote_end] = make_stream_pair(io_);
+        io_.spawn(echo_stream(std::move(remote_end)));
+        co_return std::move(local_end);
     }
 
     pace::task<std::unique_ptr<datagram_session>> open_datagram(const session_meta& session) override
