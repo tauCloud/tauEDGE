@@ -61,6 +61,16 @@ jobs:
           binary=$(find build -type f -name tauedge_core_tests | head -1)
           test -n "$binary"
           sudo TAUEDGE_PRIVILEGED=1 perl -e 'alarm 300; exec @ARGV' "$binary" -tc='*real device*'
+      # `tauedge run` as a TUN client: curl https://1.1.1.1 and a DNS query to a TEST-NET address through the device,
+      # then SIGTERM, which must remove the device and its routes. Only a few /32s enter the device, never the
+      # default route. The script prints the node's log and the routes when a check fails.
+      - name: TUN client end to end (POSIX)
+        if: runner.os != 'Windows'
+        timeout-minutes: 5
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          sudo perl -e 'alarm 240; exec @ARGV' bash scripts/e2e_tun.sh "$binary"
 
       - name: Build tau_tun standalone
         run: |
@@ -113,6 +123,51 @@ jobs:
           & $binary.FullName 1024
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & $binary.FullName 1024 1 mtu=9000
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: TUN engine device test (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge_core_tests.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauedge_core_tests.exe not found' }
+          Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
+          $env:TAUEDGE_PRIVILEGED = '1'
+          & $binary.FullName -tc='*real device*'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: TUN client end to end (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauedge.exe not found' }
+          Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
+          & pwsh -NoProfile -File scripts/e2e_tun.ps1 -Tauedge $binary.FullName
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # The TUN inbound engine (PACE-driven tau_tun) through a real device, to compare with the bare stack above.
+      # Release build in its own directory; later steps configure their own.
+      - name: Build the TUN engine benchmark (release)
+        run: |
+          xmake f -o build-release -m release -y ${{ matrix.toolchain }}
+          xmake build -y tauedge_tun_bench
+      - name: TUN engine throughput (POSIX)
+        if: runner.os != 'Windows'
+        run: |
+          binary=$(find build-release -type f -name tauedge_tun_bench | head -1)
+          test -n "$binary"
+          sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 mtu=1500
+          sudo perl -e 'alarm 300; exec @ARGV' "$binary" 1024 mtu=9000
+      - name: TUN engine throughput (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $binary = Get-ChildItem -Recurse -Path build-release -Filter tauedge_tun_bench.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauedge_tun_bench.exe not found' }
+          Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
+          & $binary.FullName 1024 mtu=1500
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $binary.FullName 1024 mtu=9000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       # The whole project for iOS, with libtauedge_bundle.a (what a Network Extension links), then a Swift program

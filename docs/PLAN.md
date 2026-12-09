@@ -111,6 +111,7 @@ frp 放进 `tau_proxy`，因为它和其他协议共用 yamux、TLS、WS/QUIC �
 | `edge/accounting` | 用户、限速、流量计数与汇总 |
 | `edge/backend` | 双向 REST API、落盘缓存（§9.2） |
 | `edge/config` | glaze 读写 TOML、校验、`conf.d` 合并、热替换、导入导出（§9.1） |
+| `edge/node` | 由配置组装运行中的节点：会话 pipeline、桌面 TUN 客户端（§6.2，v3.12）；可 include `config` 和 `core` |
 | `apps/tauedge` | 可执行文件：组装角色，处理信号，提供 Windows 服务 |
 | `apps/libtauedge` | 移动端与嵌入用的 C API |
 
@@ -270,6 +271,38 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     - DNS：用 resolvconf 的独占模式做全隧道；分流 DNS 不支持。
     - 不支持按 socket 绑定网卡，隧道自身的流量靠 `excluded_routes` 排除。
     - M9 剩下的是 FreeBSD 上的 PACE 包和 edge 整体。
+- **TUN 客户端全局模式（v3.12，M4）**：
+  - 配置：`[[inbound]] type = "tun"`，字段参照 sing-box 的 tun 入口：
+    - `address`、`mtu`（默认 9000）、`auto_route`（按有地址的协议族装 /0）、`route_address`、`route_exclude_address`；
+    - `dns_hijack`（上游列表）、`dns_mode`（`global`/`split`，配 `dns_server`、`dns_match_domains`）；
+    - Linux 的 `policy_routing`、协议栈内存上限 `[inbound.stack]`、`workers`。
+
+    tun 入口不需要 `listen`。新增 `[[outbound]] type = "direct"`：`bind_interface`（网卡名、`auto` 或 `none`）、`routing_mark`、`connect_timeout`。第一个出站是默认出站，没有出站时隐含一个 direct。所有校验错误都带 TOML 路径。
+  - 组装放在新模块 `edge/node`（include 方向：node → config → core，`check_layering.py` 检查）。
+    - `plan_tun()` 由配置算出设备的地址、路由、排除路由、策略路由和系统 DNS 设置。代理出站的服务器地址以后通过 `bypass_prefixes()` 进入排除路由；现在只有 direct，所以为空。
+    - `pipeline` 把会话依次交给：调试日志 → `dns_hijack` → `relay_handler` → direct 出站。
+    - `tun_client` 依次：
+      1. 创建设备，没有权限时直接提示要用 root/管理员，Windows 缺 `wintun.dll` 时也明确报错；
+      2. 运行引擎，Linux 上 `workers > 1` 时每个设备队列配一个引擎；
+      3. 把 direct 出站绑到 `default_interface()`；
+      4. 用 `route_monitor` 跟踪网络变化：默认网卡或网关变了，就先 `update_egress()`，再 `set_egress()`；
+      5. 收到 SIGINT/SIGTERM 后正常退出，关闭设备，恢复路由和 DNS。
+  - `tauedge run -c` 跑 TUN 客户端；`tauedge check` 同时检查平台相关的问题（例如缺地址、策略路由只支持 Linux）。
+  - DNS：
+    - macOS 的 `global` 不改系统设置，只靠路由加劫持。系统解析器在本地网段时走 on-link 路由，不进 TUN。
+    - `split` 在 FreeBSD 上不可用。
+  - `libtauedge` 的 `run_tun_engine()` 用同一条 pipeline：
+    - direct 出站的 socket 先经过 App 的 protect 回调；
+    - 网络变化时刷新出口绑定，Apple 平台上用 `IP_BOUND_IF` 绑到 App 告知的网卡；
+    - 包数、字节数、会话数和丢包计入 `tauedge_get_stats()`。
+  - `next_session_id()` 移到 `edge/core/session.hpp`，所有入口共用。
+  - 测试：
+    - 非特权：pipeline 经内存链路连到 127.0.0.1 上的真实 socket，验证 TCP 回显和 DNS 劫持到上游；C API 经 socketpair 收到 ICMP echo 应答。
+    - 特权：`scripts/e2e_tun.sh`（Linux/macOS）和 `scripts/e2e_tun.ps1`（Windows）在 CI 里跑 `tauedge run`。为了不断开 runner，只把 `1.1.1.1/32`、`1.0.0.1/32` 和 TEST-NET 的 `192.0.2.53/32` 路由进 TUN，然后验证三件事：
+      1. `curl https://1.1.1.1` 经过 TUN，路由指向设备，节点日志里有这条会话；
+      2. 发给 192.0.2.53 的 DNS 查询由劫持经上游应答；
+      3. SIGTERM / Ctrl-C 后进程以 0 退出，设备和路由都已删除。
+    - CI 还在三个桌面平台上跑引擎的真实设备测试，以及 `tauedge_tun_bench`（release，1 GiB，MTU 1500 和 9000）。
 - **未做**：
   - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
 - **DNS 设置（v3.5）**：全局和分流两种模式。
@@ -537,7 +570,7 @@ add_requires("glaze")
 | M1 | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换 | 可用的本地代理 |
 | M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端、Hysteria2（Brutal、Salamander、端口跳跃） | 服务端可以替换现有 VPS 上的三种协议 |
 | M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
-| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。协议栈已提前完成首版（v3.2），剩设备层、分片重组、SACK、性能和内核对测 | 客户端可用，含移动端 |
+| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。剩下：CI 端到端测试在三个桌面平台跑通，移动端真机验证 | 客户端可用，含移动端 |
 | M5 | `tau_proxy`：REALITY 客户端与 uTLS（随 #38）、Vision（随 #39） | VLESS 客户端完整 |
 | M6 | `tau_vpn` 的 WireGuard + `edge/vnet` + `edge/tau` | headscale 类能力 |
 | M7 | `edge/gateway` + `tau_proxy` 的 frp | frp 能力和端口复用 |
