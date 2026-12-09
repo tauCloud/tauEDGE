@@ -22,6 +22,7 @@ if is_plat("android") then
 end
 
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
+option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer targets (clang)"})
 
 -- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.

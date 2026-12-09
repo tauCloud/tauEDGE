@@ -241,6 +241,44 @@ jobs:
           name: fuzz-findings
           path: findings/
 
+  # libFuzzer with ASan/UBSan over tau_proxy's parsers that face the Internet (AnyTLS, Hysteria2, VLESS/REALITY).
+  # Builds PACE with the same clang, so it gets its own job and a longer timeout.
+  fuzz-proxy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+          actions-cache-folder: .xmake-cache-fuzz
+      - name: Install clang
+        run: |
+          sudo apt-get update
+          if ! sudo apt-get install -y clang-19 libclang-rt-19-dev; then
+            wget -qO llvm.sh https://apt.llvm.org/llvm.sh
+            sudo bash llvm.sh 19 all
+          fi
+      - name: Build the fuzzers
+        run: |
+          xmake f -o build-fuzz -m debug --toolchain=clang-19 --fuzz=y --tests=n -y
+          for name in anytls hysteria2 vless; do xmake build -y "tau_proxy_fuzz_$name"; done
+      - name: Fuzz each for one minute
+        run: |
+          mkdir -p findings
+          for name in anytls hysteria2 vless; do
+            binary=$(find build-fuzz -type f -name "tau_proxy_fuzz_$name" | head -1)
+            test -n "$binary"
+            mkdir -p "corpus-$name"
+            "$binary" -max_total_time=60 -print_final_stats=1 -artifact_prefix="findings/$name-" "corpus-$name"
+          done
+      - name: Keep crashing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-proxy-findings
+          path: findings/
+
   # FreeBSD, tau_tun only (no PACE package for FreeBSD yet): the base system's clang in a VM, without xmake
   # since tau_tun needs nothing but doctest. The VM runs as root, so the device tests and benchmark run too.
   freebsd:

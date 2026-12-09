@@ -22,3 +22,18 @@ if has_config("tests") then
         add_tests("default")
     target_end()
 end
+
+-- One libFuzzer binary per protocol family over the parsers that face the Internet (clang; `--fuzz=y`).
+if has_config("fuzz") then
+    for _, name in ipairs({"anytls", "hysteria2", "vless"}) do
+        target("tau_proxy_fuzz_" .. name)
+            set_kind("binary")
+            set_default(false)
+            add_files("fuzz/" .. name .. "_fuzzer.cpp")
+            add_includedirs("src")
+            add_deps("tau_proxy")
+            add_cxflags("-fsanitize=fuzzer,address,undefined", "-fno-omit-frame-pointer", {force = true})
+            add_ldflags("-fsanitize=fuzzer,address,undefined", {force = true})
+        target_end()
+    end
+end
