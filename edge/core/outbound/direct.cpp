@@ -189,13 +189,13 @@ pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& opt
 class direct_datagram final : public datagram_session
 {
 public:
-    direct_datagram(pace::udp::socket socket, bool dual_stack, const direct_options& options)
+    direct_datagram(pace::udp::socket socket, bool dual_stack, const direct_options& options, resolver* names)
         : socket_(std::move(socket))
         , dual_stack_(dual_stack)
         , resolve_timeout_(options.resolve_timeout)
         , negative_ttl_(options.negative_resolve_ttl)
         , prefer_ipv6_(options.prefer_ipv6)
-        , names_(options.name_resolver)
+        , names_(names)
         , strategy_(options.domain_strategy)
     {
     }
@@ -424,6 +424,7 @@ direct_outbound::direct_outbound(std::string tag, direct_options options)
     : tag_(std::move(tag))
     , options_(std::move(options))
     , egress_(std::make_shared<const egress_binding>(options_.egress))
+    , names_(options_.name_resolver)
 {
     if (options_.connect_timeout <= std::chrono::milliseconds::zero()
         || options_.resolve_timeout <= std::chrono::milliseconds::zero())
@@ -450,6 +451,16 @@ std::shared_ptr<const egress_binding> direct_outbound::egress() const
     return egress_;
 }
 
+void direct_outbound::set_name_resolver(resolver* names) noexcept
+{
+    names_.store(names, std::memory_order_release);
+}
+
+resolver* direct_outbound::name_resolver() const noexcept
+{
+    return names_.load(std::memory_order_acquire);
+}
+
 pace::task<std::unique_ptr<stream>> direct_outbound::connect(const session_meta& session)
 {
     std::string host = session.destination.host;
@@ -463,7 +474,7 @@ pace::task<std::unique_ptr<stream>> direct_outbound::connect(const session_meta&
     pace::client_options options{.transport = connect_options_for(*egress)};
     auto connection = co_await pace::with_deadline(
         pace::deadline::after(options_.connect_timeout),
-        connect_tcp(std::move(host), port, std::move(options), options_.name_resolver, options_.domain_strategy)
+        connect_tcp(std::move(host), port, std::move(options), name_resolver(), options_.domain_strategy)
     );
     try
     {
@@ -500,6 +511,6 @@ pace::task<std::unique_ptr<datagram_session>> direct_outbound::open_datagram(con
     {
         egress->protect(socket.native_handle());
     }
-    co_return std::make_unique<direct_datagram>(std::move(socket), dual_stack, options_);
+    co_return std::make_unique<direct_datagram>(std::move(socket), dual_stack, options_, name_resolver());
 }
 } // namespace tau::edge

@@ -3,6 +3,7 @@
 #include <pace/runtime/platform.hpp>
 #include <pace/runtime/task.hpp>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -46,7 +47,8 @@ struct direct_options
     /// Initial loop prevention; replace it later with direct_outbound::set_egress().
     egress_binding egress{};
     /// Resolves domain destinations (TCP and UDP) instead of PACE's system resolver: the DNS client of edge/route.
-    /// Borrowed; it must outlive the outbound and its sessions. Null keeps PACE's resolver.
+    /// Borrowed; it must outlive the outbound and its sessions. Null keeps PACE's resolver. See also
+    /// direct_outbound::set_name_resolver().
     resolver* name_resolver = nullptr;
     /// With name_resolver: the strategy passed to it (sing-box `domain_strategy`); nothing uses the resolver's own.
     std::optional<query_strategy> domain_strategy{};
@@ -71,6 +73,12 @@ public:
     void set_egress(egress_binding egress);
     /// A snapshot of the current loop prevention.
     [[nodiscard]] std::shared_ptr<const egress_binding> egress() const;
+    /// Replaces direct_options::name_resolver for connections and sessions opened from now on. For a DNS client
+    /// that itself sends through this outbound: create the outbound, then the client, then set it here.
+    /// Thread-safe.
+    void set_name_resolver(resolver* names) noexcept;
+    /// The resolver in use; null for PACE's.
+    [[nodiscard]] resolver* name_resolver() const noexcept;
 
     [[nodiscard]] const direct_options& options() const noexcept
     {
@@ -82,5 +90,6 @@ private:
     direct_options options_;
     mutable std::mutex egress_mutex_;
     std::shared_ptr<const egress_binding> egress_;
+    std::atomic<resolver*> names_;
 };
 } // namespace tau::edge

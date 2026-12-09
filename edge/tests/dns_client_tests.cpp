@@ -430,7 +430,13 @@ TEST_CASE("resolver seams: direct outbound and resolver_query_handler use any re
         [](pace::io_context& io) -> pace::task<void>
         {
             fake_dns_server server(io, sample_zone());
-            dns_client client(one_server(server));
+            // The node's wiring: the client sends through the direct outbound, which resolves through the client.
+            tau::edge::direct_outbound direct("direct", {.domain_strategy = query_strategy::ipv4_only});
+            auto options = one_server(server);
+            options.default_detour = &direct;
+            dns_client client(std::move(options));
+            CHECK(direct.name_resolver() == nullptr);
+            direct.set_name_resolver(&client);
 
             auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
             const auto port = listener.local_endpoint().port;
@@ -439,10 +445,6 @@ TEST_CASE("resolver seams: direct outbound and resolver_query_handler use any re
             const auto udp_port = udp_echo.local_endpoint().port;
             io.spawn(tau::edge::testing::udp_echo_server(std::move(udp_echo)));
 
-            tau::edge::direct_outbound direct(
-                "direct",
-                {.name_resolver = &client, .domain_strategy = query_strategy::ipv4_only}
-            );
             auto connection = co_await direct.connect(
                 {.id = 1, .transport = tau::edge::network::tcp, .destination = {"service.test", port}}
             );
