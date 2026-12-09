@@ -65,6 +65,21 @@ TEST_CASE("hysteria2 varints")
     CHECK_THROWS(hy2::detail::put_varint(out, std::uint64_t{1} << 62));
 }
 
+TEST_CASE("hysteria2 keep-alive datagram")
+{
+    // What reads it on a quic-go server that offered or received HTTP Datagrams: http3/conn.go receiveDatagrams()
+    // parses a quarter stream ID varint and closes the connection with H3_DATAGRAM_ERROR when that fails (the old
+    // keep-alive, an empty DATAGRAM, did after 10 s against hysteria 2.14.0). This one is quarter stream ID 0: the
+    // authentication request's stream, which is done, so the datagram is dropped.
+    const std::span<const std::byte> keep_alive = hy2::keep_alive_datagram;
+    REQUIRE_FALSE(keep_alive.empty());
+    const auto quarter_stream_id = hy2::detail::get_varint(keep_alive);
+    REQUIRE(quarter_stream_id);
+    CHECK(quarter_stream_id->value == 0);
+    // And what reads it as Hysteria 2: the reference's ParseUDPMessage and ours drop a datagram under 8 bytes.
+    CHECK(hy2::parse_udp_message(keep_alive).error() == hy2::parse_error::invalid);
+}
+
 TEST_CASE("hysteria2 UDP message vectors")
 {
     SUBCASE("test 1")

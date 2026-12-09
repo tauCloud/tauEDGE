@@ -318,13 +318,13 @@ struct client::impl : std::enable_shared_from_this<impl>
             if (keep_alive.count() > 0 && now >= next_ping)
             {
                 next_ping = now + keep_alive;
-                // PACE 1.0.0 has no QUIC keep-alive (TabNahida/PACE#54). An empty DATAGRAM is ack-eliciting and
-                // every Hysteria 2 server drops it as a malformed UDP message.
+                // PACE 1.0.0 has no QUIC keep-alive (TabNahida/PACE#54): a DATAGRAM is ack-eliciting. Not an empty
+                // one: the official server closed the connection on it after 10 s (see keep_alive_datagram).
                 try
                 {
                     if (transport.max_datagram_size() > 0)
                     {
-                        transport.send_datagram({});
+                        transport.send_datagram(keep_alive_datagram);
                     }
                 }
                 catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a full queue is traffic already
