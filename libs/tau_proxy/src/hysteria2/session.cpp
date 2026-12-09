@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <system_error>
+#include <type_traits>
 
 namespace tau::proxy::hysteria2::detail
 {
@@ -216,6 +217,8 @@ void connection_state::send_udp(std::uint32_t id, const destination& peer, std::
     const auto budget = transport().max_datagram_size();
     if (budget == 0)
     {
+        // Official clients since April 2026 omit max_datagram_frame_size and expect the server to assume 1200;
+        // PACE 1.0.0 cannot (TabNahida/PACE#54), so their UDP replies cannot be sent.
         fail(std::errc::operation_not_supported, "the Hysteria 2 peer does not accept QUIC datagrams");
     }
     if (header + payload.size() <= budget)
