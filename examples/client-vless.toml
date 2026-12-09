@@ -1,0 +1,36 @@
+# A local proxy that sends everything through a VLESS server over TLS (the vless-tls inbound of
+# server-vless-reality.toml, Xray, sing-box). The REALITY client and Vision come with M5: until then the vless
+# outbound speaks VLESS over plain TCP or TLS, flow "".
+#
+#   tauedge run -c client-vless.toml
+#   curl -x socks5h://127.0.0.1:2080 https://www.cloudflare.com/cdn-cgi/trace
+
+[node]
+id = "vless-client"
+roles = ["client"]
+
+[[inbound]]
+tag = "mixed-in"
+type = "mixed"
+listen = "127.0.0.1:2080"
+
+[[outbound]]
+tag = "proxy"
+type = "vless"
+server = "proxy.example.com:8443"
+uuid = "5783a3e7-e373-51cd-8642-c83782b807c5"
+# UDP: "xudp" (full cone over Mux.Cool, the default) or "none" (one destination per session).
+packet_encoding = "xudp"
+
+[outbound.tls]
+enabled = true
+server_name = "proxy.example.com"
+certificate_path = "tls/example-ca.pem"
+
+[[outbound]]
+tag = "direct"
+type = "direct"
+
+[[route.rules]]
+ip_is_private = true
+outbound = "direct"

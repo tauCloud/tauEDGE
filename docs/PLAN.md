@@ -598,7 +598,7 @@ add_requires("glaze")
 |---|---|---|
 | M0 ✅ | 脚手架：C++23 工具链实测、`tau_proxy`/`tau_vpn` 与 `edge/` 骨架、PACE/glaze 包接入、doctest、依赖越界检查、CI、CLA 草案（`tau_tun` 推迟到 M4；互通 harness 随 M2 第一个协议一起做） | 骨架能编译、能跑测试 |
 | M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、加密 DNS 的 detour（PACE #52）、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
-| M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端（含 Vision、XUDP）、Hysteria2（Brutal、Salamander、端口跳跃） | 服务端可以替换现有 VPS 上的三种协议 |
+| M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端（含 Vision、XUDP）、Hysteria2（Brutal、Salamander、端口跳跃）。已完成：`tau_proxy` 三种协议；`edge/core` 的入站（anytls、vless 走 TCP/TLS/REALITY 并支持 fallback、hysteria2 走 QUIC）与出站（anytls、无 REALITY 的 vless、hysteria2 含端口跳跃与 detour）；配置（sing-box 字段名）、校验、仅改用户时热更新不断连；`tauedge generate reality-keypair`；回环测试与 CI 端到端测试 `scripts/e2e_protocols.*`。未做：与 sing-box、Xray、官方 hysteria 的互通 CI；Vision 走普通 TLS（PACE #56） | 服务端可以替换现有 VPS 上的三种协议 |
 | M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
 | M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试 | 客户端可用，含移动端 |
 | M5 | `tau_proxy`：REALITY 客户端与 uTLS、Vision 客户端（#38/#39 已在 1.0.0） | VLESS 客户端完整 |

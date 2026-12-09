@@ -1,0 +1,52 @@
+# A Hysteria 2 server (M2), as the official hysteria server and sing-box's hysteria2 inbound: QUIC with Brutal
+# congestion control, Salamander obfuscation, and a web page for everything that is not a client.
+#
+#   tauedge check -c server-hysteria2.toml
+#   tauedge run -c server-hysteria2.toml
+#
+# Replace the certificate (tls/example.pem is a test certificate for localhost) and the passwords. For port hopping,
+# forward a UDP port range to the listen port (e.g. iptables -t nat -A PREROUTING -p udp --dport 20000:30000
+# -j REDIRECT --to-ports 443) and give clients that range as server_ports.
+
+[node]
+id = "hysteria2-server"
+roles = ["server"]
+
+[log]
+level = "info"
+
+[[inbound]]
+tag = "hy2-in"
+type = "hysteria2"
+listen = "[::]:443/udp"
+# The most the server sends to and accepts from each client, in Mbps; a client asking for more gets this.
+up_mbps = 500
+down_mbps = 500
+# ignore_client_bandwidth = true   # BBR both ways, whatever clients announce
+
+[[inbound.users]]
+name = "alice"
+password = "change-me-alice"
+
+[[inbound.users]]
+name = "bob"
+password = "change-me-bob"
+
+[inbound.obfs]
+type = "salamander"
+password = "change-me-obfs"
+
+[inbound.masquerade]
+type = "string"
+status_code = 200
+content_type = "text/html; charset=utf-8"
+content = "<!doctype html><title>Welcome</title><p>It works."
+# Or a reverse proxy to a real site: type = "proxy", url = "https://www.example.com"
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+
+[[outbound]]
+tag = "direct"
+type = "direct"

@@ -1,0 +1,39 @@
+# A local proxy that sends everything through an AnyTLS server (server-anytls.toml, sing-box, anytls-go): browsers
+# and other applications point at the mixed inbound (SOCKS5 and HTTP on one port).
+#
+#   tauedge run -c client-anytls.toml
+#   curl -x socks5h://127.0.0.1:2080 https://www.cloudflare.com/cdn-cgi/trace
+
+[node]
+id = "anytls-client"
+roles = ["client"]
+
+[[inbound]]
+tag = "mixed-in"
+type = "mixed"
+listen = "127.0.0.1:2080"
+
+# The first outbound is the default.
+[[outbound]]
+tag = "proxy"
+type = "anytls"
+server = "proxy.example.com:8443"
+password = "change-me-alice"
+# Sessions (TLS connections) carry many streams and are reused; idle ones close after this.
+idle_session_check_interval = "30s"
+idle_session_timeout = "30s"
+min_idle_session = 1
+
+[outbound.tls]
+server_name = "proxy.example.com"
+# CA certificates to trust instead of the system roots (here: the CA of the example certificate).
+certificate_path = "tls/example-ca.pem"
+# insecure = true   # tests only
+
+[[outbound]]
+tag = "direct"
+type = "direct"
+
+[[route.rules]]
+ip_is_private = true
+outbound = "direct"

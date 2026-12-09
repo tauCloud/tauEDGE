@@ -1,0 +1,61 @@
+# A VLESS server (M2) as Xray runs it: VLESS + REALITY + XTLS Vision on 443, and VLESS over ordinary TLS on 8443 for
+# clients without REALITY (tauEDGE's own vless outbound until M5). Xray, sing-box and mihomo clients connect with the
+# public key printed next to the private key.
+#
+#   tauedge generate reality-keypair   # PrivateKey (here), PublicKey (clients), ShortId (both)
+#   tauedge generate uuid              # a user id
+#   tauedge check -c server-vless-reality.toml
+#   tauedge run -c server-vless-reality.toml
+#
+# REALITY borrows `dest`: a TLS 1.3 site with X25519 (most large sites). Clients send one of `server_names` as SNI;
+# anybody else (a browser, a prober, a client with the wrong key) is spliced to `dest` and sees the real site.
+# Replace the keys, ids and the TLS certificate (tls/example.pem is a test certificate for localhost).
+
+[node]
+id = "vless-server"
+roles = ["server"]
+
+[log]
+level = "info"
+
+[[inbound]]
+tag = "reality-443"
+type = "vless"
+listen = "[::]:443"
+# Reading the VLESS request after the REALITY handshake.
+handshake_timeout = "10s"
+
+[[inbound.users]]
+name = "alice"
+uuid = "b831381d-6324-4d53-ad4f-8cda48b30811"
+flow = "xtls-rprx-vision"
+
+[[inbound.users]]
+name = "bob"
+# Xray-style string ids map to a UUID (UUIDv5 of the string).
+uuid = "bob-id"
+
+[inbound.reality]
+dest = "www.microsoft.com:443"
+server_names = ["www.microsoft.com"]
+private_key = "6NocVTeFJ6o3ilV000xDnHGI4Ax1h4raMp791xnvh2s"
+# private_key_file = "reality.key"
+short_id = ["bad67ee7a6e6962c", ""]
+max_time_difference = "1m"
+
+[[inbound]]
+tag = "vless-tls"
+type = "vless"
+listen = "[::]:8443"
+users = [{ name = "carol", uuid = "5783a3e7-e373-51cd-8642-c83782b807c5" }]
+# Connections that are not VLESS (or name an unknown user) go to a web server instead of being closed.
+fallback = "127.0.0.1:8080"
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+alpn = ["http/1.1"]
+
+[[outbound]]
+tag = "direct"
+type = "direct"

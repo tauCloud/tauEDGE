@@ -1,0 +1,42 @@
+# A local proxy that sends everything through a Hysteria 2 server (server-hysteria2.toml, the official hysteria
+# server, sing-box). One QUIC connection carries every TCP stream and UDP session.
+#
+#   tauedge run -c client-hysteria2.toml
+#   curl -x socks5h://127.0.0.1:2080 https://www.cloudflare.com/cdn-cgi/trace
+
+[node]
+id = "hysteria2-client"
+roles = ["client"]
+
+[[inbound]]
+tag = "mixed-in"
+type = "mixed"
+listen = "127.0.0.1:2080"
+
+[[outbound]]
+tag = "proxy"
+type = "hysteria2"
+server = "proxy.example.com:443"
+password = "change-me-alice"
+# Our bandwidth in Mbps: Brutal sends at the lower of up_mbps and the server's limit. Omit both for BBR.
+up_mbps = 50
+down_mbps = 200
+# Port hopping: the connection moves between these ports every hop_interval (the server forwards the range).
+server_ports = ["20000:30000"]
+hop_interval = "30s"
+
+[outbound.obfs]
+type = "salamander"
+password = "change-me-obfs"
+
+[outbound.tls]
+server_name = "proxy.example.com"
+certificate_path = "tls/example-ca.pem"
+
+[[outbound]]
+tag = "direct"
+type = "direct"
+
+[[route.rules]]
+ip_is_private = true
+outbound = "direct"
