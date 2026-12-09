@@ -7,12 +7,13 @@ tauEDGE-only logic, namespace `tau::edge`, built into the static library `tauedg
 
 | Module | Contents |
 |---|---|
-| `core` | The contracts every inbound and outbound shares (`session.hpp`, `stream.hpp`, `datagram.hpp`, `outbound.hpp`), logging, `relay_handler`, DNS hijacking (`dns_hijack.hpp`), the direct outbound (`outbound/direct.hpp`) and the TUN inbound engine (`tun/`: `tau_tun`'s stack driven by PACE). |
+| `core` | The contracts every inbound and outbound shares (`session.hpp`, `stream.hpp`, `datagram.hpp`, `outbound.hpp`), logging, `relay_handler`, DNS hijacking (`dns_hijack.hpp`, with `resolver_query_handler`), the `resolver` interface the DNS client of `route` implements (`resolver.hpp`), a DNS message codec (`dns_message.hpp`), replaying wrappers for sniffed sessions (`prefixed_stream.hpp`), the direct outbound (`outbound/direct.hpp`) and the TUN inbound engine (`tun/`: `tau_tun`'s stack driven by PACE). |
 | `config` | `tauedge.toml` read and written with glaze, and `validate()`, which reports every problem with its TOML path. |
+| `route` | sing-box-style routing: rule fields and matchers (`rule.hpp`: domain/suffix/keyword/regex sets, CIDR sets, ports, logical and/or, invert), protocol sniffing (`sniff.hpp`: TLS and QUIC SNI, HTTP Host, DNS), the `router` session handler (`router.hpp`: sniff, match, then route/reject/hijack-dns through outbounds looked up by tag) and the DNS client (`dns_client.hpp`: servers with detours, rules, strategies, TTL cache, coalescing). `core` sees the DNS client only as `core/resolver.hpp`. |
 | `node` | A running node assembled from an `edge_config`: the session pipeline (`pipeline.hpp`) and the desktop TUN client (`tun_client.hpp`). |
 
-Include direction (checked by `scripts/check_layering.py`): `core` includes no other module, `config` includes
-`core`, `node` includes `config` and `core`. Configuration flows config → node → core.
+Include direction (checked by `scripts/check_layering.py`): `core` includes no other module, `config` and `route`
+include `core`, `node` includes `config`, `route` and `core`. Configuration flows config → node → route/core.
 
 ## The TUN client ("global mode")
 
@@ -55,6 +56,9 @@ named interface.
 
 - `tauedge_core_tests` (`xmake test`):
   - `config_tests.cpp`: the schema and validation;
+  - `route_*_tests.cpp`: rule matching, sniffing (from built and captured ClientHellos, QUIC Initials from PACE's
+    client), the router over fake outbounds; `dns_client_tests.cpp`: the DNS client against a fake server on
+    127.0.0.1 (strategies, cache, coalescing, rules, detours) and the direct outbound resolving through it;
   - `node_tests.cpp`: plans, and the pipeline over an in-memory link to real sockets on 127.0.0.1;
   - `tun_*`: the engine.
 - With root/administrator:
