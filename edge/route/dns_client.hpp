@@ -52,8 +52,11 @@ struct dns_rule
     rule_condition condition{};
     /// DNS record types (1 = A, 28 = AAAA, 65 = HTTPS, …); empty: any.
     std::vector<std::uint16_t> query_type{};
-    /// The server's tag.
+    /// The server's tag; unused (may be empty) with `reject`.
     std::string server{};
+    /// Refuse the names this rule matches (sing-box's `reject` DNS action): hijacked queries are answered REFUSED,
+    /// resolve() throws pace::dns::errc::refused.
+    bool reject = false;
     /// The strategy for names this rule matches; nothing keeps the server's.
     std::optional<query_strategy> strategy{};
     /// Answers for names this rule matches bypass the cache.
@@ -113,7 +116,8 @@ public:
         std::vector<std::byte> query
     ) override;
 
-    /// The tag of the server a query for `name` and `type` goes to; `session` adds the client's side for rules.
+    /// The tag of the server a query for `name` and `type` goes to, empty when a rule rejects it; `session` adds the
+    /// client's side for rules.
     [[nodiscard]] std::string_view server_for(
         std::string_view name,
         std::uint16_t type,

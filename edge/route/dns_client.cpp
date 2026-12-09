@@ -294,7 +294,9 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
             const auto& rule = options.rules[i];
             try
             {
-                rules.push_back({rule_matcher(rule.condition), &rule, index_of(rule.server, "server")});
+                rules.push_back(
+                    {rule_matcher(rule.condition), &rule, rule.reject ? 0 : index_of(rule.server, "server")}
+                );
             }
             catch (const std::invalid_argument& error)
             {
@@ -792,6 +794,10 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
     pace::task<lookup_outcome> lookup_family(std::string name, std::uint16_t type, const session_meta* session)
     {
         const auto chosen = select(name, type, session);
+        if (chosen.rule && chosen.rule->reject)
+        {
+            co_return lookup_outcome{.error = make_error_code(pace::dns::errc::refused)};
+        }
         co_return co_await lookup(chosen.server, std::move(name), type, use_cache(chosen));
     }
 
@@ -819,7 +825,12 @@ dns_client::~dns_client() = default;
 std::string_view dns_client::server_for(std::string_view name, std::uint16_t type, const session_meta* session) const
 {
     const auto normalized = normalize_domain(name);
-    return impl_->servers[impl_->select(normalized, type, session).server].config.tag;
+    const auto chosen = impl_->select(normalized, type, session);
+    if (chosen.rule && chosen.rule->reject)
+    {
+        return {};
+    }
+    return impl_->servers[chosen.server].config.tag;
 }
 
 void dns_client::clear_cache()
@@ -955,6 +966,10 @@ pace::task<std::optional<std::vector<std::byte>>> dns_client::answer(
     }
     const auto name = normalize_domain(question->name);
     const auto chosen = self->select(name, question->type, &session);
+    if (chosen.rule && chosen.rule->reject)
+    {
+        co_return dns_wire::make_response(query, dns_wire::rcode::refused);
+    }
     const bool address_query =
         question->klass == 1 && (question->type == dns_wire::type::a || question->type == dns_wire::type::aaaa);
     if (address_query)
