@@ -1,0 +1,643 @@
+// The protocol servers and clients over loopback: each inbound adapter with its outbound adapter (the sessions'
+// metadata, TCP and UDP echo), then nodes built from configuration files: a server node with the protocol inbound
+// and a client node whose mixed inbound sends everything to the protocol outbound (SOCKS5 CONNECT and UDP ASSOCIATE
+// through both), VLESS over REALITY with a loopback TLS 1.3 site as dest, the VLESS fallback, and a reload that
+// changes the users of a running inbound.
+#include <pace/net.hpp>
+#include <pace/runtime.hpp>
+#include <pace/tls.hpp>
+#include "fakes.hpp"
+#include "inbound_test_support.hpp"
+#include "outbound_test_support.hpp"
+#include "protocol_test_support.hpp"
+
+#include <chrono>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <string>
+#include <string_view>
+
+#include <doctest/doctest.h>
+#include <edge/config/config.hpp>
+#include <edge/core/inbound/anytls.hpp>
+#include <edge/core/inbound/hysteria2.hpp>
+#include <edge/core/inbound/vless.hpp>
+#include <edge/core/outbound/anytls.hpp>
+#include <edge/core/outbound/direct.hpp>
+#include <edge/core/outbound/hysteria2.hpp>
+#include <edge/core/outbound/socks.hpp>
+#include <edge/core/outbound/vless.hpp>
+#include <edge/node/node.hpp>
+#include <tau/proxy/vless/client.hpp>
+
+using namespace std::chrono_literals;
+using namespace tau::edge::testing;
+namespace config = tau::edge::config;
+namespace node = tau::edge::node;
+using tau::edge::target;
+
+namespace
+{
+std::shared_ptr<const config::edge_config> parse_valid(const std::string& toml)
+{
+    auto parsed = config::parse(toml);
+    REQUIRE_MESSAGE(parsed, (parsed ? "" : parsed.error().front().message));
+    auto problems = config::validate(*parsed);
+    const auto more = node::check(*parsed);
+    problems.insert(problems.end(), more.begin(), more.end());
+    for (const auto& problem : problems)
+    {
+        MESSAGE(problem.path << ": " << problem.message);
+    }
+    REQUIRE(problems.empty());
+    return std::make_shared<const config::edge_config>(std::move(*parsed));
+}
+
+/// Runs `running` while `body()` runs (within 30 s), then stops it.
+template <class Body>
+pace::task<void> with_node(node::edge_node& running, std::string_view ready, Body body)
+{
+    pace::runtime unused(1);
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto served = group.spawn(running.run(unused));
+            while (!running.listening(ready))
+            {
+                co_await pace::yield();
+            }
+            co_await pace::with_deadline(pace::deadline::after(30s), body);
+            running.stop();
+            co_await std::move(served);
+        }
+    );
+}
+
+std::unique_ptr<node::edge_node> make_node(std::shared_ptr<const config::edge_config> configuration)
+{
+    auto created = node::edge_node::create(std::move(configuration), {.tun = false});
+    REQUIRE_MESSAGE(created, (created ? "" : created.error()));
+    return std::move(*created);
+}
+
+std::uint16_t port_of(const node::edge_node& running, std::string_view tag)
+{
+    const auto endpoint = running.listening(tag);
+    REQUIRE(endpoint);
+    return endpoint->port;
+}
+
+std::string node_config(std::string_view id, std::string_view body)
+{
+    return std::format(
+        R"(
+[node]
+id = "{}"
+roles = ["server", "client"]
+
+[log]
+level = "debug"
+{}
+)",
+        id,
+        body
+    );
+}
+
+/// A server node: `inbound` (TOML) in front of a direct outbound.
+std::string server_config(const std::string& inbound)
+{
+    return node_config("server", inbound + "\n[[outbound]]\ntag = \"direct\"\ntype = \"direct\"\n");
+}
+
+/// A client node: a mixed inbound in front of `outbound` (TOML, tagged "proxy", the default outbound).
+std::string client_config(const std::string& outbound)
+{
+    return node_config(
+        "client",
+        "\n[[inbound]]\ntag = \"mixed-in\"\ntype = \"mixed\"\nlisten = \"127.0.0.1:0\"\n\n" + outbound
+            + "\n[[outbound]]\ntag = \"direct\"\ntype = \"direct\"\n"
+    );
+}
+
+std::string server_tls()
+{
+    return std::format(
+        "\n[inbound.tls]\ncertificate_path = \"{}\"\nkey_path = \"{}\"\n",
+        certificate_file(),
+        key_file()
+    );
+}
+
+std::string client_tls()
+{
+    return std::format("tls = {{ server_name = \"localhost\", certificate_path = \"{}\" }}\n", ca_file());
+}
+
+pace::task<void> udp_echo_once(tau::edge::datagram_session& session, std::uint16_t port, std::string text)
+{
+    const target peer{"127.0.0.1", port};
+    co_await session.send(peer, to_bytes(text));
+    std::array<std::byte, 2048> buffer{};
+    const auto reply = co_await pace::with_deadline(pace::deadline::after(5s), session.receive(buffer));
+    CHECK(to_text(std::span(buffer).first(reply.size)) == text);
+    CHECK(reply.peer == peer);
+}
+
+/// SOCKS5 through the client node's mixed inbound: a TCP round trip (a large one too) and UDP round trips.
+pace::task<void> through_mixed(std::uint16_t mixed, std::uint16_t tcp_echo, std::uint16_t udp_echo)
+{
+    tau::edge::socks_outbound socks("client", tau::edge::socks_options{.server = {"127.0.0.1", mixed}});
+    auto connection = co_await socks.connect(tcp_session("127.0.0.1", tcp_echo));
+    CHECK(co_await round_trip(*connection, "tcp through the chain") == "tcp through the chain");
+    std::string big(256 * 1024, '\0');
+    for (std::size_t i = 0; i < big.size(); ++i)
+    {
+        big[i] = static_cast<char>('a' + i % 26);
+    }
+    CHECK(co_await round_trip(*connection, big) == big);
+    auto datagrams = co_await socks.open_datagram(udp_session("127.0.0.1", udp_echo));
+    co_await udp_echo_once(*datagrams, udp_echo, "udp one");
+    co_await udp_echo_once(*datagrams, udp_echo, "udp two");
+    datagrams->close();
+}
+
+/// The metadata every protocol inbound fills.
+void check_meta(const tau::edge::session_meta& meta, std::string_view type, std::string_view user)
+{
+    CHECK(meta.inbound_tag == std::string(type) + "-in");
+    CHECK(meta.inbound_type == type);
+    CHECK(meta.user == user);
+    CHECK(meta.source.host == "127.0.0.1");
+    CHECK(meta.source.port != 0);
+    CHECK(meta.id != 0);
+}
+
+tau::edge::outbound_tls_options trusted_tls()
+{
+    tau::edge::outbound_tls_options tls;
+    tls.enabled = true;
+    tls.server_name = "localhost";
+    tls.certificate_path = ca_file();
+    return tls;
+}
+
+std::string read_text(const std::string& path)
+{
+    std::ifstream file(path, std::ios::binary);
+    return std::string{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+} // namespace
+
+TEST_CASE("anytls inbound and outbound: sessions with user and source, TCP and UDP over TLS")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto udp_echo = start_udp_echo(io);
+            echo_handler handler;
+            tau::edge::anytls_inbound_options options;
+            options.listener.tag = "anytls-in";
+            options.server.users = {{.name = "alice", .password = "alice-secret"}};
+            options.server.tls.certificate_pem = read_text(certificate_file());
+            options.server.tls.private_key_pem = read_text(key_file());
+            tau::edge::anytls_inbound inbound(io, std::move(options), handler);
+            co_await serving(
+                inbound,
+                [&]() -> pace::task<void>
+                {
+                    tau::edge::anytls_options client;
+                    client.server = {"127.0.0.1", inbound.local_endpoint().port};
+                    client.password = "alice-secret";
+                    client.tls = trusted_tls();
+                    tau::edge::anytls_outbound outbound("anytls-out", client);
+                    auto stream = co_await outbound.connect(tcp_session("echo.test", tcp_echo));
+                    CHECK(co_await round_trip(*stream, "hello anytls") == "hello anytls");
+                    auto datagrams = co_await outbound.open_datagram(udp_session("127.0.0.1", udp_echo));
+                    co_await udp_echo_once(*datagrams, udp_echo, "datagram");
+                    REQUIRE(handler.streams.size() == 1);
+                    check_meta(handler.streams[0], "anytls", "alice");
+                    CHECK(handler.streams[0].destination == target{"echo.test", tcp_echo});
+                    REQUIRE(handler.datagrams.size() == 1);
+                    check_meta(handler.datagrams[0], "anytls", "alice");
+                    CHECK(handler.datagrams[0].destination == target{"127.0.0.1", udp_echo});
+                    CHECK(inbound.spawned_sessions() == 2);
+                    datagrams->close();
+                    stream->close();
+                    // A wrong password gets no session.
+                    client.password = "wrong";
+                    tau::edge::anytls_outbound stranger("stranger", client);
+                    const auto refused = co_await failure_of(
+                        [&]() -> pace::task<std::string>
+                        {
+                            auto attempt = co_await stranger.connect(tcp_session("127.0.0.1", tcp_echo));
+                            co_return co_await round_trip(*attempt, "x");
+                        }()
+                    );
+                    CHECK(refused);
+                    CHECK(handler.streams.size() == 1);
+                }
+            );
+            // stop() ended the sessions it ran.
+            CHECK(inbound.spawned_sessions() == 0);
+        }
+    );
+}
+
+TEST_CASE("vless inbound and outbound: plain TCP and TLS, TCP and XUDP and the udp command")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto udp_echo = start_udp_echo(io);
+            const auto id = *tau::proxy::uuid::parse("b831381d-6324-4d53-ad4f-8cda48b30811");
+            for (const bool tls : {false, true})
+            {
+                INFO("tls: " << tls);
+                echo_handler handler;
+                tau::edge::vless_inbound_options options;
+                options.listener.tag = "vless-in";
+                options.server.users = {{.name = "bob", .id = id, .flow = ""}};
+                if (tls)
+                {
+                    pace::tls::config server_tls;
+                    server_tls.identity = pace::crypto::credentials::from_pem_files(certificate_file(), key_file());
+                    options.tls = std::move(server_tls);
+                }
+                tau::edge::vless_inbound inbound(io, std::move(options), handler);
+                co_await serving(
+                    inbound,
+                    [&]() -> pace::task<void>
+                    {
+                        tau::edge::vless_options client;
+                        client.server = {"127.0.0.1", inbound.local_endpoint().port};
+                        client.id = id;
+                        if (tls)
+                        {
+                            client.tls = trusted_tls();
+                        }
+                        tau::edge::vless_outbound outbound("vless-out", client);
+                        auto stream = co_await outbound.connect(tcp_session("127.0.0.1", tcp_echo));
+                        CHECK(co_await round_trip(*stream, "hello vless") == "hello vless");
+                        auto xudp = co_await outbound.open_datagram(udp_session("127.0.0.1", udp_echo));
+                        co_await udp_echo_once(*xudp, udp_echo, "xudp");
+                        client.packet_encoding = tau::proxy::vless::packet_encoding::none;
+                        tau::edge::vless_outbound plain_udp("vless-udp", client);
+                        auto single = co_await plain_udp.open_datagram(udp_session("127.0.0.1", udp_echo));
+                        co_await udp_echo_once(*single, udp_echo, "udp command");
+                        REQUIRE(handler.streams.size() == 1);
+                        check_meta(handler.streams[0], "vless", "bob");
+                        REQUIRE(handler.datagrams.size() == 2);
+                        check_meta(handler.datagrams[0], "vless", "bob");
+                        check_meta(handler.datagrams[1], "vless", "bob");
+                        xudp->close();
+                        single->close();
+                        stream->close();
+                    }
+                );
+            }
+        }
+    );
+}
+
+TEST_CASE("hysteria2 inbound and outbound: sessions with user and source, TCP and UDP over QUIC")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto udp_echo = start_udp_echo(io);
+            echo_handler handler;
+            tau::edge::hysteria2_inbound_options options;
+            options.tag = "hysteria2-in";
+            options.server.certificate_pem = read_text(certificate_file());
+            options.server.private_key_pem = read_text(key_file());
+            options.server.users = {{.name = "carol", .password = "carol-secret"}};
+            options.server.obfs_password = "obfuscated";
+            tau::edge::hysteria2_inbound inbound(io, std::move(options), handler);
+            co_await serving(
+                inbound,
+                [&]() -> pace::task<void>
+                {
+                    tau::edge::hysteria2_options client;
+                    client.server = inbound.bound_address();
+                    client.password = "carol-secret";
+                    client.obfs_password = "obfuscated";
+                    client.tls = trusted_tls();
+                    tau::edge::hysteria2_outbound outbound("hysteria2-out", client);
+                    auto stream = co_await outbound.connect(tcp_session("127.0.0.1", tcp_echo));
+                    CHECK(co_await round_trip(*stream, "hello hysteria2") == "hello hysteria2");
+                    auto datagrams = co_await outbound.open_datagram(udp_session("127.0.0.1", udp_echo));
+                    co_await udp_echo_once(*datagrams, udp_echo, "quic datagram");
+                    REQUIRE(handler.streams.size() == 1);
+                    check_meta(handler.streams[0], "hysteria2", "carol");
+                    REQUIRE(handler.datagrams.size() == 1);
+                    check_meta(handler.datagrams[0], "hysteria2", "carol");
+                    CHECK(inbound.connections() == 1);
+                    datagrams->close();
+                    stream->close();
+
+                    // Through a detour: the QUIC packets take the direct outbound's UDP.
+                    tau::edge::direct_outbound direct("direct");
+                    tau::edge::hysteria2_outbound detoured("hysteria2-detour", client, &direct);
+                    stream = co_await detoured.connect(tcp_session("127.0.0.1", tcp_echo));
+                    CHECK(co_await round_trip(*stream, "through the detour") == "through the detour");
+                    stream->close();
+
+                    client.password = "wrong";
+                    tau::edge::hysteria2_outbound stranger("stranger", client);
+                    CHECK(
+                        co_await failure_of(stranger.connect(tcp_session("127.0.0.1", tcp_echo)))
+                        == std::errc::permission_denied
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: an anytls server node and a client node chained through mixed")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto udp_echo = start_udp_echo(io);
+            auto server = make_node(parse_valid(server_config(
+                "[[inbound]]\ntag = \"anytls-in\"\ntype = \"anytls\"\nlisten = \"127.0.0.1:0\"\n"
+                "users = [{ name = \"alice\", password = \"alice-secret\" }]\n"
+                + server_tls()
+            )));
+            co_await with_node(
+                *server,
+                "anytls-in",
+                [&]() -> pace::task<void>
+                {
+                    auto client = make_node(parse_valid(client_config(
+                        std::format(
+                            "[[outbound]]\ntag = \"proxy\"\ntype = \"anytls\"\nserver = \"127.0.0.1:{}\"\n"
+                            "password = \"alice-secret\"\n{}",
+                            port_of(*server, "anytls-in"),
+                            client_tls()
+                        )
+                    )));
+                    co_await with_node(
+                        *client,
+                        "mixed-in",
+                        [&]() -> pace::task<void>
+                        { co_await through_mixed(port_of(*client, "mixed-in"), tcp_echo, udp_echo); }
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: a vless server node (TLS) and a client node chained through mixed")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto udp_echo = start_udp_echo(io);
+            auto server = make_node(parse_valid(server_config(
+                "[[inbound]]\ntag = \"vless-in\"\ntype = \"vless\"\nlisten = \"127.0.0.1:0\"\n"
+                "users = [{ name = \"bob\", uuid = \"b831381d-6324-4d53-ad4f-8cda48b30811\" }]\n"
+                + server_tls()
+            )));
+            co_await with_node(
+                *server,
+                "vless-in",
+                [&]() -> pace::task<void>
+                {
+                    auto client = make_node(parse_valid(client_config(
+                        std::format(
+                            "[[outbound]]\ntag = \"proxy\"\ntype = \"vless\"\nserver = \"127.0.0.1:{}\"\n"
+                            "uuid = \"b831381d-6324-4d53-ad4f-8cda48b30811\"\n"
+                            "tls = {{ enabled = true, server_name = \"localhost\", certificate_path = \"{}\" }}\n",
+                            port_of(*server, "vless-in"),
+                            ca_file()
+                        )
+                    )));
+                    co_await with_node(
+                        *client,
+                        "mixed-in",
+                        [&]() -> pace::task<void>
+                        { co_await through_mixed(port_of(*client, "mixed-in"), tcp_echo, udp_echo); }
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: a hysteria2 server node and a client node chained through mixed")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto udp_echo = start_udp_echo(io);
+            auto server = make_node(parse_valid(server_config(
+                "[[inbound]]\ntag = \"hy2-in\"\ntype = \"hysteria2\"\nlisten = \"127.0.0.1:0/udp\"\n"
+                "users = [{ name = \"carol\", password = \"carol-secret\" }]\n"
+                "up_mbps = 1000\ndown_mbps = 1000\n"
+                "obfs = { type = \"salamander\", password = \"obfuscated\" }\n"
+                + server_tls()
+            )));
+            co_await with_node(
+                *server,
+                "hy2-in",
+                [&]() -> pace::task<void>
+                {
+                    auto client = make_node(parse_valid(client_config(
+                        std::format(
+                            "[[outbound]]\ntag = \"proxy\"\ntype = \"hysteria2\"\nserver = \"127.0.0.1:{}\"\n"
+                            "password = \"carol-secret\"\nup_mbps = 500\ndown_mbps = 500\n"
+                            "obfs = {{ type = \"salamander\", password = \"obfuscated\" }}\n{}",
+                            port_of(*server, "hy2-in"),
+                            client_tls()
+                        )
+                    )));
+                    co_await with_node(
+                        *client,
+                        "mixed-in",
+                        [&]() -> pace::task<void>
+                        { co_await through_mixed(port_of(*client, "mixed-in"), tcp_echo, udp_echo); }
+                    );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: vless over REALITY; others reach the borrowed site; the fallback")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto site = start_tls_site(io);
+            tau::proxy::reality::x25519_key private_key{};
+            pace::crypto::random_bytes(private_key);
+            const auto id = *tau::proxy::uuid::parse("b831381d-6324-4d53-ad4f-8cda48b30811");
+            auto server = make_node(parse_valid(server_config(
+                std::format(
+                    R"(
+[[inbound]]
+tag = "reality-in"
+type = "vless"
+listen = "127.0.0.1:0"
+users = [{{ name = "dave", uuid = "{0}" }}]
+
+[inbound.reality]
+dest = "127.0.0.1:{1}"
+server_names = ["www.example.com"]
+private_key = "{2}"
+short_id = ["0123456789abcdef"]
+max_time_difference = "1m"
+
+[[inbound]]
+tag = "plain-in"
+type = "vless"
+listen = "127.0.0.1:0"
+users = [{{ uuid = "{0}" }}]
+fallback = "127.0.0.1:{3}"
+)",
+                    id.to_string(),
+                    site.port,
+                    tau::proxy::reality::format_key(private_key),
+                    tcp_echo
+                )
+            )));
+            co_await with_node(
+                *server,
+                "reality-in",
+                [&]() -> pace::task<void>
+                {
+                    const auto port = port_of(*server, "reality-in");
+                    reality_client authenticated;
+                    reality_client_options settings{
+                        .server_name = "www.example.com",
+                        .server_public = tau::proxy::reality::public_key_of(private_key),
+                        .short_id = *tau::proxy::reality::parse_short_id("0123456789abcdef"),
+                    };
+                    {
+                        auto tcp = co_await pace::tcp::connect(pace::tcp::endpoint{"127.0.0.1", port});
+                        pace::tls::stream secured(
+                            std::move(tcp),
+                            authenticated.config(settings),
+                            pace::tls::role::client
+                        );
+                        co_await secured.handshake("www.example.com");
+                        CHECK(authenticated.verified(secured));
+                        const tau::proxy::vless::client vless({.id = id, .flow = "", .packet_encoding = {}});
+                        auto echo = *tau::proxy::parse_destination(std::format("127.0.0.1:{}", tcp_echo));
+                        std::unique_ptr<tau::proxy::stream> carrier = tau::proxy::make_stream(std::move(secured));
+                        auto stream = co_await vless.connect(std::move(carrier), std::move(echo));
+                        const auto sent = to_bytes("over REALITY");
+                        co_await stream->write_all(sent);
+                        const auto reply = co_await pace::read_exact(*stream, sent.size());
+                        CHECK(to_text(reply) == "over REALITY");
+                        stream->close();
+                    }
+                    CHECK(*site.handshakes == 0);
+
+                    // A client with the wrong short id talks to the site, as a prober would.
+                    settings.short_id = *tau::proxy::reality::parse_short_id("ff");
+                    reality_client prober;
+                    {
+                        auto tcp = co_await pace::tcp::connect(pace::tcp::endpoint{"127.0.0.1", port});
+                        pace::tls::stream secured(std::move(tcp), prober.config(settings), pace::tls::role::client);
+                        co_await secured.handshake("www.example.com");
+                        CHECK_FALSE(prober.verified(secured));
+                        CHECK(co_await echo_once(secured, "to the site") == "to the site");
+                    }
+                    CHECK(*site.handshakes == 1);
+
+                    // Not VLESS on the plain inbound: spliced to the fallback (an echo) with the bytes already read.
+                    auto raw =
+                        co_await pace::tcp::connect(pace::tcp::endpoint{"127.0.0.1", port_of(*server, "plain-in")});
+                    const std::string probe = "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n";
+                    co_await raw.write_all(pace::as_bytes(probe));
+                    const auto echoed = co_await pace::read_exact(raw, probe.size());
+                    CHECK(to_text(echoed) == probe);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: a reload that changes only the users keeps the listener and its sessions")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto tcp_echo = start_tcp_echo(io);
+            const auto inbound = [](std::string_view users)
+            {
+                return server_config(
+                    std::format(
+                        "[[inbound]]\ntag = \"anytls-in\"\ntype = \"anytls\"\nlisten = \"127.0.0.1:0\"\nusers = {}\n",
+                        users
+                    )
+                    + server_tls()
+                );
+            };
+            auto server = make_node(parse_valid(inbound("[{ name = \"alice\", password = \"alice-secret\" }]")));
+            co_await with_node(
+                *server,
+                "anytls-in",
+                [&]() -> pace::task<void>
+                {
+                    const auto port = port_of(*server, "anytls-in");
+                    const auto client = [&](std::string password)
+                    {
+                        tau::edge::anytls_options options;
+                        options.server = {"127.0.0.1", port};
+                        options.password = std::move(password);
+                        options.tls = trusted_tls();
+                        return std::make_unique<tau::edge::anytls_outbound>("client", options);
+                    };
+                    auto alice = client("alice-secret");
+                    auto existing = co_await alice->connect(tcp_session("127.0.0.1", tcp_echo));
+                    CHECK(co_await round_trip(*existing, "before") == "before");
+
+                    const auto result =
+                        co_await server->apply(parse_valid(inbound("[{ name = \"bob\", password = \"bob-secret\" }]")));
+                    CHECK(result.applied);
+                    CHECK(result.updated == std::vector<std::string>{"anytls-in"});
+                    CHECK(result.restarted.empty());
+                    CHECK(port_of(*server, "anytls-in") == port);
+
+                    // The authenticated session keeps going; a new session needs a current password.
+                    CHECK(co_await round_trip(*existing, "after") == "after");
+                    auto bob = client("bob-secret");
+                    auto fresh = co_await bob->connect(tcp_session("127.0.0.1", tcp_echo));
+                    CHECK(co_await round_trip(*fresh, "bob") == "bob");
+                    auto late = client("alice-secret");
+                    const auto refused = co_await failure_of(
+                        [&]() -> pace::task<std::string>
+                        {
+                            auto attempt = co_await late->connect(tcp_session("127.0.0.1", tcp_echo));
+                            co_return co_await round_trip(*attempt, "x");
+                        }()
+                    );
+                    CHECK(refused);
+
+                    // Another change than the users restarts the listener.
+                    auto changed = parse_valid(inbound("[{ name = \"bob\", password = \"bob-secret\" }]"));
+                    auto edited = std::make_shared<config::edge_config>(*changed);
+                    edited->inbound[0].handshake_timeout = "5s";
+                    const auto restart = co_await server->apply(edited);
+                    CHECK(restart.restarted == std::vector<std::string>{"anytls-in"});
+                    CHECK(restart.updated.empty());
+                }
+            );
+        }
+    );
+}
