@@ -317,7 +317,15 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     | macOS | 3.2（3.5–5.1） | 6.9（7–7.6） | 11.4（13.3） | 8.4（25.6） |
     | Windows | 5.8（5.6–11） | 2.6（1.8–3.7） | 16.4（10–15） | 12.6（5.3–18） |
 
-    MTU 1500 时与原始设备路径基本持平。MTU 9000 时 Linux 上传的引擎线程 CPU 已满，开销约三成；macOS 下载只有原始的三分之一，引擎线程 CPU 只有 70%，原因待查。只跑了一次，共享 runner 波动很大。
+    MTU 1500 时与原始设备路径基本持平。MTU 9000 时 Linux 上传的引擎线程 CPU 已满，开销约三成。
+  - macOS MTU 9000 下载的 8.4 是 runner 波动，不是引擎瓶颈。
+    - `tauedge_tun_bench` 新增 `buffer=KiB`，下载时还会打印协议栈 TCP 的拥塞窗口、在途字节、对端窗口和 RTT。
+    - 在同一个 macOS job 里，把 TCP 缓冲设为 1、2、4、6、8 MiB，各跑两次：
+      - 引擎下载在 10.7–19.9 Gbit/s 之间，同样 2 MiB 的三次就有 12.6、14.1、19.9；
+      - 同一 job 里原始设备路径只有 11.0。
+    - 在途字节最多 4 MiB，被 macOS 内核的接收窗口卡住，所以缓冲加到 4 MiB 以上已经不起作用。
+    - Linux 上 1 MiB 以上的缓冲都在 21–25 Gbit/s，没有差别。
+    - 结论：默认缓冲保持 2 MiB。
   - 构建：Windows 上 xmake 默认用 `-MDd -O2` 编译 debug 构建的依赖包，MSVC 14.52 在这种组合下编译 PACE 1.0.0 的 gateway 会报 C4737。现在 Windows 上各模式都用 release CRT（`set_runtimes("MD")`）。
 - **未做**：
   - 与 sing-box gVisor/system 栈的吞吐对比（需要在同一台机器上跑 sing-box，留作手工对比）。
@@ -586,7 +594,7 @@ add_requires("glaze")
 | M1 | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换 | 可用的本地代理 |
 | M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端、Hysteria2（Brutal、Salamander、端口跳跃） | 服务端可以替换现有 VPS 上的三种协议 |
 | M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
-| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试、macOS MTU 9000 下载吞吐 | 客户端可用，含移动端 |
+| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试 | 客户端可用，含移动端 |
 | M5 | `tau_proxy`：REALITY 客户端与 uTLS（随 #38）、Vision（随 #39） | VLESS 客户端完整 |
 | M6 | `tau_vpn` 的 WireGuard + `edge/vnet` + `edge/tau` | headscale 类能力 |
 | M7 | `edge/gateway` + `tau_proxy` 的 frp | frp 能力和端口复用 |

@@ -1,6 +1,6 @@
 // Throughput of the TUN inbound engine, to compare with tau_tun's raw numbers (PLAN §6.2, libs/tau_tun/README.md).
 //
-//   tauedge_tun_bench [MiB=1024] [mtu=1500] [offload=1] [memory]
+//   tauedge_tun_bench [MiB=1024] [mtu=1500] [offload=1] [buffer=KiB] [memory]
 //
 // Device mode (default; root/administrator, and wintun.dll beside the binary on Windows): creates a device with
 // 10.94.0.1/24 and routes 10.95.0.0/24 into it. The engine runs on its own thread with an in-process handler:
@@ -11,7 +11,10 @@
 // Memory mode (`memory`, no privileges): the engine under test and a second engine playing the kernel share one
 // thread and an in-memory link, so the figure is both ends' CPU cost; compare with `tau_tun_bench MiB mtu`.
 //
-// Each direction reports Gbit/s, the engine thread's CPU use, packets per device wakeup and per write batch.
+// Each direction reports Gbit/s, the engine thread's CPU use, packets per device wakeup and per write batch; the
+// download also reports the stack's view of its TCP connection (congestion window, bytes in flight, the peer's
+// window, RTT), to tell whether the send buffer, the peer or the congestion window bounds it. buffer=KiB sets the
+// stack's TCP send and receive buffers (default_stack_config() otherwise).
 #include <pace/net/tcp.hpp>
 #include <pace/runtime.hpp>
 
@@ -104,12 +107,55 @@ struct activity
     }
 };
 
+/// The stack's TCP state over a download, sampled from the handler's write loop.
+struct tcp_samples
+{
+    std::uint64_t count = 0;
+    std::uint64_t cwnd = 0, in_flight = 0, send_window = 0, send_buffered = 0, srtt_us = 0;
+    std::uint32_t in_flight_max = 0, send_window_min = ~std::uint32_t{0};
+    std::uint32_t send_buffer = 0;
+
+    void add(const tau::tun::tcp_status& status)
+    {
+        ++count;
+        cwnd += status.cwnd;
+        in_flight += status.in_flight;
+        send_window += status.send_window;
+        send_buffered += status.send_buffered;
+        srtt_us += static_cast<std::uint64_t>(status.srtt.count());
+        in_flight_max = std::max(in_flight_max, status.in_flight);
+        send_window_min = std::min(send_window_min, status.send_window);
+    }
+
+    void print() const
+    {
+        if (!count)
+        {
+            return;
+        }
+        std::printf(
+            "  download: stack TCP (%llu samples) cwnd avg %llu, in flight avg %llu max %u, send buffered avg %llu "
+            "of %u, peer window avg %llu min %u, srtt avg %llu us\n",
+            static_cast<unsigned long long>(count),
+            static_cast<unsigned long long>(cwnd / count),
+            static_cast<unsigned long long>(in_flight / count),
+            in_flight_max,
+            static_cast<unsigned long long>(send_buffered / count),
+            send_buffer,
+            static_cast<unsigned long long>(send_window / count),
+            send_window_min,
+            static_cast<unsigned long long>(srtt_us / count)
+        );
+    }
+};
+
 /// Port 9000 discards, port 9001 sends `total` bytes.
 class bench_handler final : public tau::edge::session_handler
 {
 public:
-    explicit bench_handler(std::uint64_t total)
+    explicit bench_handler(std::uint64_t total, tcp_samples* samples = nullptr)
         : total_(total)
+        , samples_(samples)
     {
     }
 
@@ -123,6 +169,13 @@ public:
                 const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(buffer.size(), total_ - sent));
                 co_await client->write_all(std::span(buffer).first(size));
                 sent += size;
+                if (auto* tcp = samples_ ? tun::as_tcp_stream(*client) : nullptr)
+                {
+                    if (const auto status = tcp->status())
+                    {
+                        samples_->add(*status);
+                    }
+                }
             }
             co_await client->shutdown_write();
         }
@@ -142,6 +195,7 @@ public:
 
 private:
     std::uint64_t total_;
+    tcp_samples* samples_;
 };
 
 class idle_handler final : public tau::edge::session_handler
@@ -205,7 +259,7 @@ pace::task<void> publish_activity(tun::tun_inbound& engine, activity& stats)
 
 /// Upload then download through `open`, a factory for client streams; returns false on a short transfer.
 template <class Open>
-pace::task<bool> drive(std::uint64_t total, activity& stats, Open open)
+pace::task<bool> drive(std::uint64_t total, activity& stats, const tcp_samples& samples, Open open)
 {
     std::vector<std::byte> chunk(256 * 1024, std::byte{'u'});
     bool ok = true;
@@ -240,12 +294,13 @@ pace::task<bool> drive(std::uint64_t total, activity& stats, Open open)
     co_await down->shutdown_write();
     co_await pace::sleep_for(10ms);
     report("download", received, download, before_down, stats.take());
+    samples.print();
     down->close();
     ok = ok && received == total;
     co_return ok;
 }
 
-int run_memory(std::uint64_t total, std::uint16_t mtu)
+int run_memory(std::uint64_t total, std::uint16_t mtu, const tau::tun::stack_config& config)
 {
     std::printf("memory link, MTU %u (engine and kernel-side engine on one thread)\n", mtu);
     bool ok = false;
@@ -253,10 +308,12 @@ int run_memory(std::uint64_t total, std::uint16_t mtu)
         [&](pace::io_context& io) -> pace::task<void>
         {
             tun::memory_link link(io, mtu);
-            bench_handler handler(total);
+            tcp_samples samples;
+            samples.send_buffer = config.tcp.send_buffer;
+            bench_handler handler(total, &samples);
             idle_handler idle;
-            tun::tun_inbound engine(link.first(), "tun", tun::default_stack_config(), handler);
-            auto kernel_config = tun::default_stack_config();
+            tun::tun_inbound engine(link.first(), "tun", config, handler);
+            auto kernel_config = config;
             tun::tun_inbound kernel(link.second(), "kernel", kernel_config, idle);
             activity stats;
             co_await pace::with_task_group(
@@ -273,6 +330,7 @@ int run_memory(std::uint64_t total, std::uint16_t mtu)
                     ok = co_await drive(
                         total,
                         stats,
+                        samples,
                         [&](std::uint16_t port) -> pace::task<std::unique_ptr<tau::edge::stream>>
                         {
                             const auto local = tau::tun::endpoint{tau::tun::ip_address::v4(10, 94, 0, 2), next_port++};
@@ -288,7 +346,7 @@ int run_memory(std::uint64_t total, std::uint16_t mtu)
     return ok ? 0 : 1;
 }
 
-int run_device(std::uint64_t total, std::uint16_t mtu, bool offload)
+int run_device(std::uint64_t total, std::uint16_t mtu, bool offload, const tau::tun::stack_config& stack_config)
 {
     tau::tun::device_config config;
 #if defined(__linux__)
@@ -308,6 +366,8 @@ int run_device(std::uint64_t total, std::uint16_t mtu, bool offload)
     }
 
     activity stats;
+    tcp_samples samples; // written on the engine thread, printed after the download on the main thread
+    samples.send_buffer = stack_config.tcp.send_buffer;
     std::atomic<tun::tun_inbound*> running_engine{nullptr};
     std::thread engine_thread(
         [&]
@@ -316,8 +376,8 @@ int run_device(std::uint64_t total, std::uint16_t mtu, bool offload)
                 [&](pace::io_context& io) -> pace::task<void>
                 {
                     tun::device_packet_io packets(io, *device);
-                    bench_handler handler(total);
-                    tun::tun_inbound engine(packets, "tun", tun::default_stack_config(), handler);
+                    bench_handler handler(total, &samples);
+                    tun::tun_inbound engine(packets, "tun", stack_config, handler);
                     co_await pace::with_task_group(
                         [&](pace::task_group& group) -> pace::task<void>
                         {
@@ -354,6 +414,7 @@ int run_device(std::uint64_t total, std::uint16_t mtu, bool offload)
                 ok = co_await drive(
                     total,
                     stats,
+                    samples,
                     [&](std::uint16_t port) -> pace::task<std::unique_ptr<tau::edge::stream>>
                     {
                         auto stream = co_await pace::tcp::connect({"10.95.0.1", port}, {.context = &io});
@@ -389,6 +450,7 @@ int main(int argc, char** argv)
     unsigned long mtu = 1500;
     bool offload = true;
     bool memory = false;
+    unsigned long buffer_kib = 0;
     int positional = 0;
     for (int i = 1; i < argc; ++i)
     {
@@ -401,6 +463,10 @@ int main(int argc, char** argv)
         {
             mtu = std::strtoul(argv[i] + 4, nullptr, 10);
         }
+        else if (arg.starts_with("buffer="))
+        {
+            buffer_kib = std::strtoul(argv[i] + 7, nullptr, 10);
+        }
         else if (arg.starts_with("offload="))
         {
             offload = std::atoi(argv[i] + 8) != 0;
@@ -412,11 +478,18 @@ int main(int argc, char** argv)
         }
         else
         {
-            std::fprintf(stderr, "usage: tauedge_tun_bench [MiB=1024] [mtu=1500] [offload=1] [memory]\n");
+            std::fprintf(stderr, "usage: tauedge_tun_bench [MiB=1024] [mtu=1500] [offload=1] [buffer=KiB] [memory]\n");
             return 2;
         }
     }
     const auto total = megabytes * 1024 * 1024;
-    return memory ? run_memory(total, static_cast<std::uint16_t>(mtu))
-                  : run_device(total, static_cast<std::uint16_t>(mtu), offload);
+    auto config = tun::default_stack_config();
+    if (buffer_kib)
+    {
+        config.tcp.send_buffer = static_cast<std::uint32_t>(buffer_kib * 1024);
+        config.tcp.receive_buffer = config.tcp.send_buffer;
+    }
+    std::printf("stack TCP buffers %u KiB\n", config.tcp.send_buffer / 1024);
+    return memory ? run_memory(total, static_cast<std::uint16_t>(mtu), config)
+                  : run_device(total, static_cast<std::uint16_t>(mtu), offload, config);
 }
