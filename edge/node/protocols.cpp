@@ -85,10 +85,10 @@ std::pair<std::string, std::string> server_pem(const config::inbound_config& inb
     {
         throw std::invalid_argument("TLS needs a certificate and a key ([inbound.tls])");
     }
-    return {
-        pem_of(inbound.tls->certificate, inbound.tls->certificate_path, "certificate"),
-        pem_of(inbound.tls->key, inbound.tls->key_path, "key"),
-    };
+    // Certificate first, so its problem is the one reported. MSVC does not evaluate braced initializers left to right.
+    auto certificate = pem_of(inbound.tls->certificate, inbound.tls->certificate_path, "certificate");
+    auto key = pem_of(inbound.tls->key, inbound.tls->key_path, "key");
+    return {std::move(certificate), std::move(key)};
 }
 
 target server_target(const config::outbound_config& outbound)
