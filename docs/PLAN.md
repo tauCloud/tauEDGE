@@ -584,7 +584,8 @@ add_requires("glaze")
 
 - **互通矩阵**：sing-box、Xray（REALITY/Vision）、官方 hysteria、官方 frp（双向）、wireguard-go/内核 WG、strongSwan 与各系统自带 IKEv2 客户端；Linux CI 用 netns 和容器。
   - M2 已接入：`scripts/interop.sh`（Linux、macOS，全部在 127.0.0.1 上，目标是本地 HTTP 服务、UDP 回显和作为 REALITY dest 的本地 TLS 1.3 服务）和 CI 的 `interop` job（固定 sing-box 1.14.8、Xray 26.11.9、hysteria 2.14.0，校验 SHA-256；放开 53 端口；用 iptables DNAT 测端口跳跃）。每个用例检查 TCP（6 MB 逐字节比对）和 UDP（含 3000 字节回包，回环上不允许丢包）。
-  - 通过：AnyTLS 双向（含 UoT、自定义 padding_scheme、错误密码）；VLESS：Xray 客户端（REALITY、chrome 指纹，Vision 与无 flow，XUDP、udp 命令、Mux）、sing-box 客户端（REALITY、uTLS chrome、Vision，xudp 与无 packet_encoding）、REALITY 探测（无认证、错误 SNI）拿到 dest 的证书、普通 TLS 下双向；Hysteria2：双向 TCP（密码与 user:password、Salamander、Brutal 与 BBR）、错误密码得到 404、官方客户端跳端口到我们的服务端。
+  - 通过：AnyTLS 双向（含 UoT、自定义 padding_scheme、错误密码）；VLESS：Xray 客户端（REALITY、chrome 指纹，Vision 与无 flow，XUDP、udp 命令、Mux）、sing-box 客户端（REALITY、uTLS chrome、Vision，xudp 与无 packet_encoding）、REALITY 探测（无认证、错误 SNI）拿到 dest 的证书、普通 TLS 下双向；Hysteria2：双向 TCP（密码与 user:password、Salamander、Brutal 与 BBR）、错误密码得到 404、官方客户端跳端口到我们的服务端、我们的客户端空闲 25 秒不断线。
+  - 互通中修掉的问题：Hysteria2 客户端的保活原来发空 DATAGRAM，官方服务端的 HTTP/3 层解析失败，10 秒后以 H3_DATAGRAM_ERROR 断开连接，现在改发一个零字节；AnyTLS 入站认证失败时记一条 debug 日志。REALITY 的 dest 若把 EncryptedExtensions 单独放一个记录，必须像 Go 一样确认 SNI，否则记录比我们的小、握手失败（与参考实现一致），测试用的 dest 已照此配置。
   - 已知失败（脚本里记为 XFAIL）：与 quic-go 对端（官方 hysteria、sing-box）之间的 Hysteria2 UDP 约一半丢失、分片几乎全丢——PACE 的 HTTP/3 移交会通告 SETTINGS_H3_DATAGRAM，quic-go 的 HTTP/3 层随即也读 QUIC DATAGRAM，和应用抢数据（PACE #54 第 6 项）；关掉 Chrome 伪装的官方客户端不发 max_datagram_frame_size，我们的服务端发不了 UDP 回包（#54 第 5 项）；我们的客户端用 `migrate()` 跳端口，而 quic-go 服务端（DisablePathManager）不回 PATH_CHALLENGE，每次跳都被放弃、连接一直留在第一个端口（PACE #58）。
 - **`tau_tun`**：与内核协议栈对测，跑脚本化的 TCP 行为测试，在丢包、乱序、限速条件下验证。
 - **抗探测**：REALITY 认证失败时的行为要和直连目标站一致。
