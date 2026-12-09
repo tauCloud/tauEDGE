@@ -1,0 +1,50 @@
+# A desktop client in TUN "global mode": every connection of this machine enters the TUN device, is terminated
+# by tauEDGE's userspace stack and leaves through the direct outbound, bound to the physical interface so it
+# cannot loop back. DNS queries sent into the device are answered through the dns_hijack upstreams.
+#
+#   sudo tauedge run -c client-tun.toml      (Windows: as administrator, with wintun.dll beside tauedge.exe)
+#
+# Ctrl-C or SIGTERM closes the device, which removes its routes and restores the system's DNS settings.
+
+[node]
+id = "laptop"
+roles = ["client"]
+
+[log]
+level = "info"
+
+[[inbound]]
+tag = "tun-in"
+type = "tun"
+# interface_name = "tauedge0"   # Linux/Windows/FreeBSD; macOS picks the next free utunN
+mtu = 9000
+address = ["172.19.0.1/30", "fdfe:dcba:9876::1/126"]
+# 0.0.0.0/0 and ::/0 into the device (installed as /1 halves, or a policy-routing table on Linux).
+auto_route = true
+# Keep the local network on its own routes.
+route_exclude_address = ["192.168.0.0/16"]
+dns_hijack = ["1.1.1.1", "8.8.8.8:53"]
+# Point the system resolver at 172.19.0.2 / fdfe:dcba:9876::2, inside the device ("split" uses
+# dns_match_domains). On macOS "global" changes nothing in the system: the routes carry DNS into the device.
+dns_mode = "global"
+
+# Linux only: routes in their own table, as wg-quick does; the direct outbound's sockets carry the fwmark.
+# [inbound.policy_routing]
+# table = 29793
+# fwmark = 29793
+# priority = 7461
+
+# Optional memory limits of the stack.
+# [inbound.stack]
+# max_tcp_connections = 65536
+# tcp_send_buffer = 2097152
+# tcp_receive_buffer = 2097152
+
+# The first outbound is the default; without any, an implicit direct outbound is used.
+[[outbound]]
+tag = "direct"
+type = "direct"
+# "auto" (the default with a TUN inbound) follows the system's default interface across network changes.
+bind_interface = "auto"
+connect_timeout = "10s"
+# routing_mark = 29793          # Linux SO_MARK

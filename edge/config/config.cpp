@@ -1,9 +1,3 @@
-#include <edge/config/config.hpp>
-
-#include <tau/proxy/address.hpp>
-
-#include <glaze/toml.hpp>
-
 #include <algorithm>
 #include <charconv>
 #include <format>
@@ -11,14 +5,36 @@
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <stdexcept>
+
+#include <edge/config/config.hpp>
+#include <edge/core/dns_hijack.hpp>
+#include <glaze/toml.hpp>
+#include <tau/proxy/address.hpp>
+#include <tau/tun/device.hpp>
 
 namespace tau::edge::config
 {
 namespace
 {
 constexpr std::string_view known_roles[] = {"client", "server", "gateway"};
-constexpr std::string_view known_inbound_types[] = {"mixed", "socks", "http", "vless", "anytls", "hysteria2",
-                                                    "trojan", "shadowsocks", "tuic", "wireguard", "ikev2", "frps"};
+constexpr std::string_view known_inbound_types[] = {
+    "mixed",
+    "socks",
+    "http",
+    "vless",
+    "anytls",
+    "hysteria2",
+    "trojan",
+    "shadowsocks",
+    "tuic",
+    "wireguard",
+    "ikev2",
+    "frps",
+    "tun"
+};
+constexpr std::string_view known_outbound_types[] = {"direct"};
+constexpr std::string_view known_dns_modes[] = {"global", "split"};
 constexpr std::string_view known_managed[] = {"users", "limits", "routes"};
 constexpr std::string_view known_levels[] = {"debug", "info", "warn", "error"};
 
@@ -48,6 +64,220 @@ void check_duration(std::vector<problem>& out, std::string path, std::string_vie
     if (!parse_duration(value))
     {
         out.push_back({std::move(path), std::format("invalid duration \"{}\" (use e.g. 500ms, 30s, 5m, 1h)", value)});
+    }
+}
+
+/// Parses every entry as an ip_prefix (a bare address is a host prefix) and reports the bad ones.
+std::vector<tau::tun::ip_prefix> check_prefixes(
+    std::vector<problem>& out,
+    const std::string& path,
+    const std::optional<std::vector<std::string>>& values
+)
+{
+    std::vector<tau::tun::ip_prefix> result;
+    if (!values)
+    {
+        return result;
+    }
+    for (std::size_t i = 0; i < values->size(); ++i)
+    {
+        const auto& text = (*values)[i];
+        if (auto prefix = tau::tun::ip_prefix::parse(text))
+        {
+            result.push_back(*prefix);
+        }
+        else
+        {
+            out.push_back(
+                {std::format("{}[{}]", path, i),
+                 std::format("invalid prefix \"{}\" (use e.g. 172.19.0.1/30 or fd00::1/126)", text)}
+            );
+        }
+    }
+    return result;
+}
+
+/// The TOML keys of the TUN-only fields that are set, for "only available for tun inbounds" errors.
+std::vector<std::string_view> tun_fields_set(const inbound_config& inbound)
+{
+    std::vector<std::string_view> set;
+    const auto add = [&](bool present, std::string_view name)
+    {
+        if (present)
+        {
+            set.push_back(name);
+        }
+    };
+    add(inbound.interface_name.has_value(), "interface_name");
+    add(inbound.mtu.has_value(), "mtu");
+    add(inbound.address.has_value(), "address");
+    add(inbound.auto_route.has_value(), "auto_route");
+    add(inbound.route_address.has_value(), "route_address");
+    add(inbound.route_exclude_address.has_value(), "route_exclude_address");
+    add(inbound.dns_hijack.has_value(), "dns_hijack");
+    add(inbound.dns_mode.has_value(), "dns_mode");
+    add(inbound.dns_server.has_value(), "dns_server");
+    add(inbound.dns_match_domains.has_value(), "dns_match_domains");
+    add(inbound.policy_routing.has_value(), "policy_routing");
+    add(inbound.stack.has_value(), "stack");
+    add(inbound.workers.has_value(), "workers");
+    return set;
+}
+
+void check_tun_dns(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
+{
+    if (inbound.dns_hijack)
+    {
+        for (std::size_t i = 0; i < inbound.dns_hijack->size(); ++i)
+        {
+            try
+            {
+                static_cast<void>(tau::edge::parse_dns_upstream((*inbound.dns_hijack)[i]));
+            }
+            catch (const std::invalid_argument&)
+            {
+                out.push_back(
+                    {std::format("{}.dns_hijack[{}]", path, i),
+                     std::format(
+                         "invalid upstream \"{}\" (an IP address, optionally with :port)",
+                         (*inbound.dns_hijack)[i]
+                     )}
+                );
+            }
+        }
+    }
+    if (inbound.dns_mode)
+    {
+        if (!contains(known_dns_modes, *inbound.dns_mode))
+        {
+            out.push_back(
+                {path + ".dns_mode",
+                 std::format("unknown DNS mode \"{}\" (expected {})", *inbound.dns_mode, join(known_dns_modes))}
+            );
+        }
+        if (!inbound.dns_hijack || inbound.dns_hijack->empty())
+        {
+            out.push_back({path + ".dns_mode", "needs dns_hijack upstreams to answer the queries sent to the device"});
+        }
+        if (*inbound.dns_mode == "split" && (!inbound.dns_match_domains || inbound.dns_match_domains->empty()))
+        {
+            out.push_back({path + ".dns_match_domains", "split DNS needs at least one domain"});
+        }
+    }
+    if (inbound.dns_match_domains && inbound.dns_mode != "split")
+    {
+        out.push_back({path + ".dns_match_domains", "only used with dns_mode = \"split\""});
+    }
+    if (inbound.dns_server)
+    {
+        if (!inbound.dns_mode)
+        {
+            out.push_back({path + ".dns_server", "only used with dns_mode"});
+        }
+        for (std::size_t i = 0; i < inbound.dns_server->size(); ++i)
+        {
+            if (!tau::tun::ip_address::parse((*inbound.dns_server)[i]))
+            {
+                out.push_back(
+                    {std::format("{}.dns_server[{}]", path, i),
+                     std::format("\"{}\" is not an IP address", (*inbound.dns_server)[i])}
+                );
+            }
+        }
+    }
+}
+
+void check_tun_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
+{
+    if (!inbound.listen.empty())
+    {
+        out.push_back({path + ".listen", "not used by tun inbounds"});
+    }
+    const auto addresses = check_prefixes(out, path + ".address", inbound.address);
+    static_cast<void>(check_prefixes(out, path + ".route_address", inbound.route_address));
+    static_cast<void>(check_prefixes(out, path + ".route_exclude_address", inbound.route_exclude_address));
+    const bool has_v6 = std::ranges::any_of(
+        addresses,
+        [](const tau::tun::ip_prefix& prefix) { return prefix.address.version == tau::tun::ip_version::v6; }
+    );
+    if (inbound.mtu)
+    {
+        const std::uint32_t minimum = has_v6 ? 1280 : 576;
+        if (*inbound.mtu < minimum || *inbound.mtu > 65535)
+        {
+            out.push_back(
+                {path + ".mtu",
+                 std::format("must be between {} and 65535{}", minimum, has_v6 ? " (IPv6 needs at least 1280)" : "")}
+            );
+        }
+    }
+    check_tun_dns(out, path, inbound);
+    if (inbound.policy_routing)
+    {
+        const auto& policy = *inbound.policy_routing;
+        // 0 means "unspecified"; 253-255 are the kernel's default, main and local tables.
+        if (policy.table == 0 || (policy.table >= 253 && policy.table <= 255))
+        {
+            out.push_back({path + ".policy_routing.table", "must not be 0 or a reserved table (253, 254, 255)"});
+        }
+        if (policy.fwmark == 0)
+        {
+            out.push_back({path + ".policy_routing.fwmark", "must not be 0"});
+        }
+        if (policy.priority == 0 || policy.priority >= 32766)
+        {
+            out.push_back({path + ".policy_routing.priority", "must be between 1 and 32765 (before the main table)"});
+        }
+    }
+    if (inbound.stack)
+    {
+        const auto& stack = *inbound.stack;
+        const auto positive = [&](const std::optional<std::uint32_t>& value, std::string_view name)
+        {
+            if (value && *value == 0)
+            {
+                out.push_back({std::format("{}.stack.{}", path, name), "must be positive"});
+            }
+        };
+        const auto buffer = [&](const std::optional<std::uint32_t>& value, std::string_view name)
+        {
+            if (value && *value < 4096)
+            {
+                out.push_back({std::format("{}.stack.{}", path, name), "must be at least 4096 bytes"});
+            }
+        };
+        positive(stack.max_tcp_connections, "max_tcp_connections");
+        positive(stack.max_udp_sessions, "max_udp_sessions");
+        buffer(stack.tcp_send_buffer, "tcp_send_buffer");
+        buffer(stack.tcp_receive_buffer, "tcp_receive_buffer");
+        buffer(stack.max_reassembly_bytes, "max_reassembly_bytes");
+    }
+    if (inbound.workers && (*inbound.workers == 0 || *inbound.workers > 256))
+    {
+        out.push_back({path + ".workers", "must be between 1 and 256"});
+    }
+}
+
+void check_outbound(std::vector<problem>& out, const std::string& path, const outbound_config& outbound)
+{
+    if (!contains(known_outbound_types, outbound.type))
+    {
+        out.push_back(
+            {path + ".type",
+             std::format("unknown outbound type \"{}\" (expected {})", outbound.type, join(known_outbound_types))}
+        );
+    }
+    if (outbound.bind_interface && outbound.bind_interface->empty())
+    {
+        out.push_back({path + ".bind_interface", "an interface name, \"auto\" or \"none\""});
+    }
+    if (outbound.routing_mark && *outbound.routing_mark == 0)
+    {
+        out.push_back({path + ".routing_mark", "must not be 0"});
+    }
+    if (outbound.connect_timeout)
+    {
+        check_duration(out, path + ".connect_timeout", *outbound.connect_timeout);
     }
 }
 } // namespace
@@ -185,14 +415,17 @@ std::vector<problem> validate(const edge_config& config)
     {
         if (!contains(known_roles, config.node.roles[i]))
         {
-            out.push_back({std::format("node.roles[{}]", i),
-                           std::format("unknown role \"{}\" (expected {})", config.node.roles[i], join(known_roles))});
+            out.push_back(
+                {std::format("node.roles[{}]", i),
+                 std::format("unknown role \"{}\" (expected {})", config.node.roles[i], join(known_roles))}
+            );
         }
     }
     if (!contains(known_levels, config.log.level))
     {
-        out.push_back({"log.level", std::format("unknown level \"{}\" (expected {})", config.log.level,
-                                                join(known_levels))});
+        out.push_back(
+            {"log.level", std::format("unknown level \"{}\" (expected {})", config.log.level, join(known_levels))}
+        );
     }
     if (config.backend)
     {
@@ -209,15 +442,17 @@ std::vector<problem> validate(const edge_config& config)
         {
             if (!contains(known_managed, backend.managed[i]))
             {
-                out.push_back({std::format("backend.managed[{}]", i),
-                               std::format("unknown section \"{}\" (expected {})", backend.managed[i],
-                                           join(known_managed))});
+                out.push_back(
+                    {std::format("backend.managed[{}]", i),
+                     std::format("unknown section \"{}\" (expected {})", backend.managed[i], join(known_managed))}
+                );
             }
         }
         check_duration(out, "backend.sync_interval", backend.sync_interval);
         check_duration(out, "backend.report_interval", backend.report_interval);
     }
     std::set<std::string_view> tags;
+    std::size_t tun_inbounds = 0;
     for (std::size_t i = 0; i < config.inbound.size(); ++i)
     {
         const auto& inbound = config.inbound[i];
@@ -232,12 +467,33 @@ std::vector<problem> validate(const edge_config& config)
         }
         if (!contains(known_inbound_types, inbound.type))
         {
-            out.push_back({path + ".type", std::format("unknown inbound type \"{}\" (expected {})", inbound.type,
-                                                       join(known_inbound_types))});
+            out.push_back(
+                {path + ".type",
+                 std::format("unknown inbound type \"{}\" (expected {})", inbound.type, join(known_inbound_types))}
+            );
         }
-        if (auto listen = parse_listen(inbound.listen); !listen)
+        if (inbound.type == "tun")
         {
-            out.push_back({path + ".listen", listen.error()});
+            if (++tun_inbounds == 2)
+            {
+                out.push_back({path + ".type", "only one tun inbound per node"});
+            }
+            if (std::ranges::find(config.node.roles, "client") == config.node.roles.end())
+            {
+                out.push_back({path + ".type", "tun inbounds need the \"client\" role in node.roles"});
+            }
+            check_tun_inbound(out, path, inbound);
+        }
+        else
+        {
+            if (auto listen = parse_listen(inbound.listen); !listen)
+            {
+                out.push_back({path + ".listen", listen.error()});
+            }
+            for (auto field : tun_fields_set(inbound))
+            {
+                out.push_back({std::format("{}.{}", path, field), "only available for tun inbounds"});
+            }
         }
         if (inbound.reality && inbound.type != "vless")
         {
@@ -266,6 +522,23 @@ std::vector<problem> validate(const edge_config& config)
         {
             out.push_back({path + ".obfs.type", "only \"salamander\" is supported"});
         }
+    }
+    std::set<std::string_view> outbound_tags;
+    const std::vector<outbound_config> no_outbounds;
+    const auto& outbounds = config.outbound ? *config.outbound : no_outbounds;
+    for (std::size_t i = 0; i < outbounds.size(); ++i)
+    {
+        const auto& outbound = outbounds[i];
+        const auto path = std::format("outbound[{}]", i);
+        if (outbound.tag.empty())
+        {
+            out.push_back({path + ".tag", "required"});
+        }
+        else if (!outbound_tags.insert(outbound.tag).second)
+        {
+            out.push_back({path + ".tag", std::format("duplicate tag \"{}\"", outbound.tag)});
+        }
+        check_outbound(out, path, outbound);
     }
     if (config.vnet)
     {

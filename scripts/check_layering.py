@@ -5,6 +5,9 @@ Rules:
   libs/tau_<name>/  may include <tau/<name>/...>, <pace/...> and system/standard headers only:
                     no other tau_* library, no edge/ code, no glaze.
   edge/core/        may not include other edge modules (dependency direction is module -> core).
+  edge/config/      may include edge/core only.
+  edge/node/        may include edge/config and edge/core: it assembles a running node from a configuration, so
+                    configuration flows config -> node -> core and nothing below includes the node.
 Exit status 1 lists every violation.
 """
 import pathlib
@@ -36,12 +39,25 @@ def check_library(library: pathlib.Path, violations: list[str]) -> None:
                 violations.append(f"{relative}: relative include escapes the library: \"{header}\"")
 
 
-def check_edge_core(violations: list[str]) -> None:
-    core = ROOT / "edge" / "core"
-    for file in sources(core):
-        for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
-            if header.startswith("edge/") and not header.startswith("edge/core/"):
-                violations.append(f"{file.relative_to(ROOT)}: edge/core includes another edge module: <{header}>")
+# The edge modules each module may include besides itself.
+EDGE_ALLOWED = {
+    "core": (),
+    "config": ("core",),
+    "node": ("config", "core"),
+}
+
+
+def check_edge_modules(violations: list[str]) -> None:
+    for module, allowed in EDGE_ALLOWED.items():
+        directory = ROOT / "edge" / module
+        permitted = tuple(f"edge/{name}/" for name in (module, *allowed))
+        for file in sources(directory):
+            for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
+                if header.startswith("edge/") and not header.startswith(permitted):
+                    violations.append(
+                        f"{file.relative_to(ROOT)}: edge/{module} may not include <{header}> "
+                        f"(allowed: {', '.join(['edge/' + module, *('edge/' + name for name in allowed)])})"
+                    )
 
 
 def main() -> int:
@@ -49,7 +65,7 @@ def main() -> int:
     for library in sorted((ROOT / "libs").glob("tau_*")):
         if library.is_dir():
             check_library(library, violations)
-    check_edge_core(violations)
+    check_edge_modules(violations)
     for violation in violations:
         print(violation)
     if violations:

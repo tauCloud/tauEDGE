@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -36,4 +37,11 @@ struct session_meta
     /// The authenticated user; empty when the inbound has no authentication.
     std::string user;
 };
+
+/// A process-wide unique session_meta::id, shared by every inbound. Starts at 1.
+[[nodiscard]] inline std::uint64_t next_session_id() noexcept
+{
+    static std::atomic<std::uint64_t> next{1};
+    return next.fetch_add(1, std::memory_order_relaxed);
+}
 } // namespace tau::edge

@@ -23,9 +23,6 @@ namespace tau::edge::tun
 /// the packet_io's MTU when that is smaller.
 [[nodiscard]] tau::tun::stack_config default_stack_config();
 
-/// Process-wide unique session ids for session_meta::id.
-[[nodiscard]] std::uint64_t next_session_id() noexcept;
-
 struct tun_inbound_options
 {
     /// false: every SYN is accepted as soon as it arrives, before the handler runs.

@@ -37,12 +37,6 @@ tau::tun::stack_config default_stack_config()
     return config;
 }
 
-std::uint64_t next_session_id() noexcept
-{
-    static std::atomic<std::uint64_t> next{1};
-    return next.fetch_add(1, std::memory_order_relaxed);
-}
-
 namespace
 {
 target to_target(const tau::tun::endpoint& value)

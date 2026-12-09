@@ -1,9 +1,8 @@
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
-#include <doctest/doctest.h>
-
-#include <edge/config/config.hpp>
-
 #include <algorithm>
+
+#include <doctest/doctest.h>
+#include <edge/config/config.hpp>
 
 using namespace tau::edge::config;
 using namespace std::chrono_literals;
@@ -88,9 +87,20 @@ obfs = { type = "xor", password_file = "x" }
 )");
     REQUIRE(config);
     const auto problems = validate(*config);
-    for (auto path : {"node.id", "node.roles[1]", "log.level", "backend.url", "backend.token_file",
-                      "backend.managed[1]", "backend.sync_interval", "inbound[0].listen", "inbound[1].tag",
-                      "inbound[1].type", "inbound[1].listen", "inbound[1].obfs", "inbound[1].obfs.type"})
+    for (auto path :
+         {"node.id",
+          "node.roles[1]",
+          "log.level",
+          "backend.url",
+          "backend.token_file",
+          "backend.managed[1]",
+          "backend.sync_interval",
+          "inbound[0].listen",
+          "inbound[1].tag",
+          "inbound[1].type",
+          "inbound[1].listen",
+          "inbound[1].obfs",
+          "inbound[1].obfs.type"})
     {
         CHECK_MESSAGE(has_problem(problems, path), path);
     }
@@ -120,4 +130,184 @@ TEST_CASE("listen addresses")
     CHECK_FALSE(parse_listen("localhost:80"));
     CHECK_FALSE(parse_listen("0.0.0.0"));
     CHECK_FALSE(parse_listen("0.0.0.0:53/icmp"));
+}
+
+TEST_CASE("the TUN client example loads, validates and round-trips")
+{
+    auto config = load(TAUEDGE_TEST_DATA "/../../../examples/client-tun.toml");
+    REQUIRE_MESSAGE(config, (config ? "" : config.error().front().path + ": " + config.error().front().message));
+    REQUIRE(config->inbound.size() == 1);
+    const auto& tun = config->inbound[0];
+    CHECK(tun.type == "tun");
+    CHECK(tun.listen.empty());
+    CHECK(tun.mtu == 9000u);
+    CHECK(tun.auto_route == true);
+    REQUIRE(tun.address);
+    CHECK(tun.address->size() == 2);
+    REQUIRE(tun.dns_hijack);
+    CHECK(*tun.dns_hijack == std::vector<std::string>{"1.1.1.1", "8.8.8.8:53"});
+    CHECK(tun.dns_mode == "global");
+    REQUIRE(config->outbound);
+    REQUIRE(config->outbound->size() == 1);
+    CHECK((*config->outbound)[0].type == "direct");
+    CHECK((*config->outbound)[0].bind_interface == "auto");
+
+    auto text = to_toml(*config);
+    REQUIRE(text);
+    auto again = parse(*text);
+    REQUIRE_MESSAGE(again, *text);
+    CHECK(validate(*again).empty());
+    CHECK(again->inbound[0].address == tun.address);
+    CHECK(again->inbound[0].auto_route == true);
+    CHECK((*again->outbound)[0].connect_timeout == "10s");
+}
+
+TEST_CASE("a TUN inbound needs no listen address, and its nested tables parse")
+{
+    auto config = parse(R"(
+[node]
+id = "c"
+roles = ["client"]
+
+[[inbound]]
+tag = "tun"
+type = "tun"
+address = ["10.96.0.1/30"]
+route_address = ["1.1.1.1/32", "192.0.2.53"]
+dns_hijack = ["8.8.8.8"]
+workers = 4
+
+[inbound.policy_routing]
+table = 1000
+fwmark = 51820
+
+[inbound.stack]
+max_tcp_connections = 512
+tcp_receive_buffer = 65536
+)");
+    REQUIRE_MESSAGE(config, (config ? "" : config.error().front().message));
+    const auto problems = validate(*config);
+    CHECK_MESSAGE(problems.empty(), (problems.empty() ? "" : problems.front().path + ": " + problems.front().message));
+    REQUIRE(config->inbound[0].policy_routing);
+    CHECK(config->inbound[0].policy_routing->table == 1000u);
+    CHECK(config->inbound[0].policy_routing->fwmark == 51820u);
+    CHECK(config->inbound[0].policy_routing->priority == 7461u);
+    REQUIRE(config->inbound[0].stack);
+    CHECK(config->inbound[0].stack->max_tcp_connections == 512u);
+    CHECK_FALSE(config->inbound[0].stack->tcp_send_buffer);
+    CHECK(config->inbound[0].workers == 4u);
+    CHECK_FALSE(config->outbound);
+}
+
+TEST_CASE("TUN inbound and outbound validation reports every problem with its path")
+{
+    auto config = parse(R"(
+[node]
+id = "c"
+roles = ["server"]
+
+[[inbound]]
+tag = "tun"
+type = "tun"
+listen = "127.0.0.1:1"
+mtu = 1000
+address = ["10.96.0.1/30", "fd00::1/126", "10.1.2.3/33"]
+route_address = ["nonsense"]
+route_exclude_address = ["::/200"]
+dns_hijack = ["dns.google", "1.1.1.1:53"]
+dns_mode = "everything"
+dns_server = ["x"]
+dns_match_domains = ["example.com"]
+workers = 0
+
+[inbound.policy_routing]
+table = 254
+fwmark = 0
+priority = 40000
+
+[inbound.stack]
+max_tcp_connections = 0
+tcp_send_buffer = 100
+
+[[inbound]]
+tag = "tun2"
+type = "tun"
+
+[[inbound]]
+tag = "socks"
+type = "socks"
+listen = "127.0.0.1:1080"
+auto_route = true
+dns_hijack = ["1.1.1.1"]
+
+[[outbound]]
+tag = "a"
+type = "vless"
+bind_interface = ""
+routing_mark = 0
+connect_timeout = "never"
+
+[[outbound]]
+tag = "a"
+type = "direct"
+)");
+    REQUIRE_MESSAGE(config, (config ? "" : config.error().front().message));
+    const auto problems = validate(*config);
+    for (auto path :
+         {"inbound[0].type",
+          "inbound[0].listen",
+          "inbound[0].mtu",
+          "inbound[0].address[2]",
+          "inbound[0].route_address[0]",
+          "inbound[0].route_exclude_address[0]",
+          "inbound[0].dns_hijack[0]",
+          "inbound[0].dns_mode",
+          "inbound[0].dns_server[0]",
+          "inbound[0].dns_match_domains",
+          "inbound[0].workers",
+          "inbound[0].policy_routing.table",
+          "inbound[0].policy_routing.fwmark",
+          "inbound[0].policy_routing.priority",
+          "inbound[0].stack.max_tcp_connections",
+          "inbound[0].stack.tcp_send_buffer",
+          "inbound[1].type",
+          "inbound[2].auto_route",
+          "inbound[2].dns_hijack",
+          "outbound[0].type",
+          "outbound[0].bind_interface",
+          "outbound[0].routing_mark",
+          "outbound[0].connect_timeout",
+          "outbound[1].tag"})
+    {
+        CHECK_MESSAGE(has_problem(problems, path), path);
+    }
+    CHECK_FALSE(has_problem(problems, "inbound[0].dns_hijack[1]"));
+    CHECK_FALSE(has_problem(problems, "inbound[1].listen"));
+}
+
+TEST_CASE("DNS settings of a TUN inbound depend on each other")
+{
+    auto config = parse(R"(
+[node]
+id = "c"
+roles = ["client"]
+
+[[inbound]]
+tag = "tun"
+type = "tun"
+address = ["10.96.0.1/30"]
+dns_mode = "split"
+dns_server = ["10.96.0.2"]
+)");
+    REQUIRE(config);
+    auto problems = validate(*config);
+    CHECK(has_problem(problems, "inbound[0].dns_mode"));          // no dns_hijack upstreams
+    CHECK(has_problem(problems, "inbound[0].dns_match_domains")); // split without domains
+    config->inbound[0].dns_hijack = std::vector<std::string>{"1.1.1.1"};
+    config->inbound[0].dns_match_domains = std::vector<std::string>{"corp.example"};
+    CHECK(validate(*config).empty());
+    config->inbound[0].dns_mode.reset();
+    config->inbound[0].dns_match_domains.reset();
+    problems = validate(*config);
+    CHECK(has_problem(problems, "inbound[0].dns_server")); // only with dns_mode
 }
