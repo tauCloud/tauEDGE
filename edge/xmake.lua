@@ -4,10 +4,12 @@ target("tauedge_core")
     set_kind("static")
     add_files("core/*.cpp", "config/*.cpp")
     add_files("core/outbound/*.cpp")
+    add_files("core/tun/*.cpp") -- TUN inbound engine: tau_tun driven by PACE
     -- Headers are included as <edge/<module>/<file>.hpp>.
     add_includedirs("$(projectdir)", {public = true})
     add_deps("tau_proxy", "tau_vpn", {public = true})
-    add_deps("tau_tun", {public = true}) -- direct outbound: bind_to_interface for loop prevention
+    -- The TUN engine; the direct outbound binds sockets to the egress interface with it.
+    add_deps("tau_tun", {public = true})
     add_packages("pace", "glaze", {public = true})
 target_end()
 
