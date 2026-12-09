@@ -62,6 +62,12 @@ v3 的变化：
 | [#40](https://github.com/TabNahida/PACE/issues/40) | `pace::crypto` 补齐 SHA-1/MD5/SHA-512、BLAKE2s/b、BLAKE3、PBKDF2、AES-ECB/CFB/CBC、XChaCha20-Poly1305、MODP/ECP DH、raw Ed25519、增量哈希 | ⏳ WireGuard、IKEv2、Hy2 Salamander、SS、VMess、frp、VLESS 非 UUID id 依赖它 |
 | [#41](https://github.com/TabNahida/PACE/issues/41) | 包配置暴露 `cxxstandard` | ✅ 已关闭；包配方迁到 `TabNahida/repo-xmake`，tauEDGE 以 `cxxstandard = "cxx23"` 引入 |
 | [#42](https://github.com/TabNahida/PACE/issues/42) | 包支持 `android` / `iphoneos` 安装 | ✅ 1.0.0；CI 构建 Android 与 iOS |
+| [#47](https://github.com/TabNahida/PACE/issues/47) | `directory_watch`：监视目录里新增、删除的文件 | ⏳ `conf.d` 热替换暂时靠定期重新扫描 |
+| [#48](https://github.com/TabNahida/PACE/issues/48) | SOCKS5、HTTP CONNECT 客户端和 UDP ASSOCIATE 跑在调用方提供的流或数据报通道上 | ⏳ 出站 detour 链暂时用 PACE 的帧编解码自己实现握手 |
+| [#49](https://github.com/TabNahida/PACE/issues/49) | HTTP/1 客户端连接跑在任意字节流上 | ⏳ urltest 暂时手写 HTTP/1.1 GET |
+| [#50](https://github.com/TabNahida/PACE/issues/50) | SOCKS5 服务端握手 API：交出流、目标和用户，延迟回复，交出 UDP 关联 | ⏳ socks/mixed 入站暂时自己实现握手 |
+| [#51](https://github.com/TabNahida/PACE/issues/51) | HTTP/1 正向代理：保留原始请求目标形式、可转移的隧道、Basic 认证工具 | ⏳ http 入站交出的流不能超出 `handle_stream()` |
+| [#52](https://github.com/TabNahida/PACE/issues/52) | DNS 查询走调用方提供的传输；原始报文交换；`resolve()` 带 TTL | ⏳ 明文 UDP/TCP DNS 自己实现；加密 DNS 暂不支持 detour |
 
 ### 2.2 直接复用的 PACE 能力
 
@@ -591,7 +597,7 @@ add_requires("glaze")
 | 阶段 | 内容 | 交付物 |
 |---|---|---|
 | M0 ✅ | 脚手架：C++23 工具链实测、`tau_proxy`/`tau_vpn` 与 `edge/` 骨架、PACE/glaze 包接入、doctest、依赖越界检查、CI、CLA 草案（`tau_tun` 推迟到 M4；互通 harness 随 M2 第一个协议一起做） | 骨架能编译、能跑测试 |
-| M1 | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换 | 可用的本地代理 |
+| M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、加密 DNS 的 detour（PACE #52）、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
 | M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端、Hysteria2（Brutal、Salamander、端口跳跃） | 服务端可以替换现有 VPS 上的三种协议 |
 | M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
 | M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试 | 客户端可用，含移动端 |
