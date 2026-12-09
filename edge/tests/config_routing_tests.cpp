@@ -452,7 +452,7 @@ server = "ghost"
 server = "a"
 
 [[dns.rules]]
-domain_regex = ["[z-a]"]
+domain_regex = ["[unclosed"] # an inverted range like [z-a] is accepted by some libc++ versions
 action = "reject"
 server = "a"
 
