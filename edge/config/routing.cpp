@@ -156,13 +156,11 @@ void check_known(
 /// The domain conditions shared by route and DNS rules. Returns whether any is set.
 bool check_domain_conditions(std::vector<problem>& out, const std::string& path, const auto& rule)
 {
-    bool set = false;
     check_strings(out, path + ".domain", rule.domain, non_empty);
     check_strings(out, path + ".domain_suffix", rule.domain_suffix, non_empty);
     check_strings(out, path + ".domain_keyword", rule.domain_keyword, non_empty);
     check_strings(out, path + ".domain_regex", rule.domain_regex, valid_regex);
-    set = rule.domain || rule.domain_suffix || rule.domain_keyword || rule.domain_regex;
-    return set;
+    return rule.domain || rule.domain_suffix || rule.domain_keyword || rule.domain_regex;
 }
 
 struct rule_context

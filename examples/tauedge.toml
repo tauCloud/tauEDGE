@@ -1,4 +1,6 @@
-# Example tauEDGE node configuration (M0 schema; sections grow with each milestone).
+# Example tauEDGE server node configuration (sections grow with each milestone). See client-proxy.toml for a local
+# proxy with route rules and DNS, and client-tun.toml for a TUN client. Drop-in files in conf.d/ next to this file are
+# merged into it (arrays of tables such as [[inbound]] are appended; other keys may be set in one file only).
 
 [node]
 id = "edge-example"
