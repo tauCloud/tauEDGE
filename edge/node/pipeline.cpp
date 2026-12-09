@@ -186,7 +186,10 @@ config::outbound_config primary_direct(const config::edge_config& config)
             }
         }
     }
-    return config::outbound_config{.tag = std::string(config::implicit_outbound_tag), .type = "direct"};
+    config::outbound_config direct;
+    direct.tag = config::implicit_outbound_tag;
+    direct.type = "direct";
+    return direct;
 }
 
 direct_settings make_direct_settings(

@@ -62,7 +62,10 @@ std::vector<outbound_config> effective_outbounds(const edge_config& config)
     {
         return *config.outbound;
     }
-    return {outbound_config{.tag = std::string(implicit_outbound_tag), .type = "direct"}};
+    outbound_config direct;
+    direct.tag = implicit_outbound_tag;
+    direct.type = "direct";
+    return {direct};
 }
 } // namespace
 
