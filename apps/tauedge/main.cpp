@@ -20,7 +20,8 @@ namespace node = tau::edge::node;
 
 constexpr std::string_view usage = R"(usage:
   tauedge run -c <file>            run a node
-  tauedge check -c <file> [--dump] validate a configuration (--dump prints the normalized TOML)
+  tauedge check -c <file> [--dump] validate a configuration with its conf.d/*.toml drop-ins (--dump prints the
+                                   merged configuration as TOML)
   tauedge --version
 )";
 
@@ -58,34 +59,32 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
     return result;
 }
 
+/// Prints each problem as "file: path: message"; the file is the one the problem is in (the main file or a conf.d
+/// drop-in), `file` when the problem names none.
 void print_problems(const std::filesystem::path& file, const std::vector<config::problem>& problems)
 {
     for (const auto& problem : problems)
     {
+        const auto where = problem.file.empty() ? file.string() : problem.file;
         if (problem.path.empty())
         {
-            std::println(stderr, "{}: {}", file.string(), problem.message);
+            std::println(stderr, "{}: {}", where, problem.message);
         }
         else
         {
-            std::println(stderr, "{}: {}: {}", file.string(), problem.path, problem.message);
+            std::println(stderr, "{}: {}: {}", where, problem.path, problem.message);
         }
     }
 }
 
-/// Loads and validates the file, then checks what this platform can run (node::check(): a TUN device needs an
-/// address, policy routing is Linux-only, ...).
+/// Loads and validates the file and its conf.d drop-ins, then checks what this platform can run (node::check(): a
+/// TUN device needs an address, policy routing is Linux-only, ...).
 std::optional<config::edge_config> load_config(const std::filesystem::path& file)
 {
-    auto loaded = config::load(file);
+    auto loaded = config::load(file, node::check);
     if (!loaded)
     {
         print_problems(file, loaded.error());
-        return std::nullopt;
-    }
-    if (const auto problems = node::check(*loaded); !problems.empty())
-    {
-        print_problems(file, problems);
         return std::nullopt;
     }
     return std::move(*loaded);
@@ -109,11 +108,17 @@ int check(const options& opts)
         std::print("{}", *text);
         return 0;
     }
+    const auto files = config::config_files(*opts.config_file);
+    const auto outbounds = config::outbound_tags(*loaded).size();
     std::println(
-        "{}: ok ({} inbound{})",
+        "{}: ok ({} inbound{}, {} outbound{}, {} file{})",
         opts.config_file->string(),
         loaded->inbound.size(),
-        loaded->inbound.size() == 1 ? "" : "s"
+        loaded->inbound.size() == 1 ? "" : "s",
+        outbounds,
+        outbounds == 1 ? "" : "s",
+        files.size(),
+        files.size() == 1 ? "" : "s"
     );
     return 0;
 }
