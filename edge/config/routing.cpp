@@ -1,0 +1,808 @@
+// validate() for the M1 proxy sections: mixed/socks/http inbound fields, socks/http/block/selector/urltest outbounds
+// with their references and cycles, [route] and [dns].
+
+#include <cstddef>
+#include <format>
+#include <functional>
+#include <map>
+#include <regex>
+#include <set>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include <edge/config/config.hpp>
+#include <edge/config/detail/checks.hpp>
+
+namespace tau::edge::config::detail
+{
+namespace
+{
+constexpr std::string_view proxy_inbound_types[] = {"mixed", "socks", "http"};
+constexpr std::string_view udp_inbound_types[] = {"mixed", "socks"};
+constexpr std::string_view networks[] = {"tcp", "udp"};
+constexpr std::string_view sniffed_protocols[] =
+    {"http", "tls", "quic", "dns", "stun", "bittorrent", "dtls", "ssh", "rdp", "ntp"};
+constexpr std::string_view rule_types[] = {"default", "logical"};
+constexpr std::string_view logical_modes[] = {"and", "or"};
+constexpr std::string_view route_actions[] = {"route", "reject", "hijack-dns"};
+constexpr std::string_view dns_actions[] = {"route", "reject"};
+constexpr std::string_view strategies[] = {"prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"};
+constexpr std::string_view resolve_strategies[] = {"never", "prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"};
+
+using tag_set = std::set<std::string, std::less<>>;
+
+std::string in_quotes(std::string_view text)
+{
+    return std::format("\"{}\"", text);
+}
+
+/// An optional list is either unset or non-empty: an empty list would match nothing.
+bool check_not_empty(std::vector<problem>& out, const std::string& path, const auto& list)
+{
+    if (list && list->empty())
+    {
+        out.push_back({path, "must not be empty (remove the key instead)"});
+        return false;
+    }
+    return list.has_value();
+}
+
+void check_strings(
+    std::vector<problem>& out,
+    const std::string& path,
+    const std::optional<std::vector<std::string>>& list,
+    const std::function<std::optional<std::string>(const std::string&)>& check
+)
+{
+    if (!check_not_empty(out, path, list))
+    {
+        return;
+    }
+    for (std::size_t i = 0; i < list->size(); ++i)
+    {
+        if (auto message = check((*list)[i]))
+        {
+            out.push_back({std::format("{}[{}]", path, i), std::move(*message)});
+        }
+    }
+}
+
+std::optional<std::string> non_empty(const std::string& value)
+{
+    return value.empty() ? std::optional<std::string>("must not be empty") : std::nullopt;
+}
+
+std::optional<std::string> valid_regex(const std::string& value)
+{
+    try
+    {
+        static_cast<void>(std::regex(value, std::regex::ECMAScript));
+    }
+    catch (const std::regex_error& error)
+    {
+        return std::format("invalid regular expression \"{}\": {}", value, error.what());
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> valid_port_range(const std::string& value)
+{
+    auto parsed = parse_port_range(value);
+    return parsed ? std::nullopt : std::optional<std::string>(parsed.error());
+}
+
+template <std::size_t N>
+std::function<std::optional<std::string>(const std::string&)> one_of(
+    const std::string_view (&set)[N],
+    std::string_view what
+)
+{
+    return [&set, what](const std::string& value) -> std::optional<std::string>
+    {
+        if (contains(set, value))
+        {
+            return std::nullopt;
+        }
+        return std::format("unknown {} \"{}\" (expected {})", what, value, join(set));
+    };
+}
+
+std::function<std::optional<std::string>(const std::string&)> tag_in(const tag_set& tags, std::string_view what)
+{
+    return [&tags, what](const std::string& value) -> std::optional<std::string>
+    {
+        if (tags.contains(value))
+        {
+            return std::nullopt;
+        }
+        return std::format("unknown {} {}", what, in_quotes(value));
+    };
+}
+
+void check_ports(
+    std::vector<problem>& out,
+    const std::string& path,
+    const std::optional<std::vector<std::uint16_t>>& list
+)
+{
+    if (!check_not_empty(out, path, list))
+    {
+        return;
+    }
+    for (std::size_t i = 0; i < list->size(); ++i)
+    {
+        if ((*list)[i] == 0)
+        {
+            out.push_back({std::format("{}[{}]", path, i), "must be between 1 and 65535"});
+        }
+    }
+}
+
+void check_known(
+    std::vector<problem>& out,
+    const std::string& path,
+    const std::optional<std::string>& value,
+    const auto& set,
+    std::string_view what
+)
+{
+    if (value && !contains(set, *value))
+    {
+        out.push_back({path, std::format("unknown {} \"{}\" (expected {})", what, *value, join(set))});
+    }
+}
+
+/// The domain conditions shared by route and DNS rules. Returns whether any is set.
+bool check_domain_conditions(std::vector<problem>& out, const std::string& path, const auto& rule)
+{
+    bool set = false;
+    check_strings(out, path + ".domain", rule.domain, non_empty);
+    check_strings(out, path + ".domain_suffix", rule.domain_suffix, non_empty);
+    check_strings(out, path + ".domain_keyword", rule.domain_keyword, non_empty);
+    check_strings(out, path + ".domain_regex", rule.domain_regex, valid_regex);
+    set = rule.domain || rule.domain_suffix || rule.domain_keyword || rule.domain_regex;
+    return set;
+}
+
+struct rule_context
+{
+    const tag_set& inbounds;
+    const tag_set& outbounds;
+};
+
+/// The condition keys of a default rule that are set, for "not used by logical rules".
+std::vector<std::string_view> conditions_set(const route_rule_config& rule)
+{
+    std::vector<std::string_view> set;
+    const auto add = [&](bool present, std::string_view name)
+    {
+        if (present)
+        {
+            set.push_back(name);
+        }
+    };
+    add(rule.inbound.has_value(), "inbound");
+    add(rule.network.has_value(), "network");
+    add(rule.domain.has_value(), "domain");
+    add(rule.domain_suffix.has_value(), "domain_suffix");
+    add(rule.domain_keyword.has_value(), "domain_keyword");
+    add(rule.domain_regex.has_value(), "domain_regex");
+    add(rule.ip_cidr.has_value(), "ip_cidr");
+    add(rule.source_ip_cidr.has_value(), "source_ip_cidr");
+    add(rule.ip_is_private.has_value(), "ip_is_private");
+    add(rule.port.has_value(), "port");
+    add(rule.port_range.has_value(), "port_range");
+    add(rule.source_port.has_value(), "source_port");
+    add(rule.source_port_range.has_value(), "source_port_range");
+    add(rule.user.has_value(), "user");
+    add(rule.protocol.has_value(), "protocol");
+    return set;
+}
+
+// NOLINTNEXTLINE(misc-no-recursion): logical rules nest; glaze bounds the depth of what it reads.
+void check_route_rule(
+    std::vector<problem>& out,
+    const std::string& path,
+    const route_rule_config& rule,
+    bool top_level,
+    const rule_context& context
+)
+{
+    const std::string_view type = rule.type ? std::string_view(*rule.type) : "default";
+    check_known(out, path + ".type", rule.type, rule_types, "rule type");
+    if (type == "logical")
+    {
+        if (!rule.mode)
+        {
+            out.push_back({path + ".mode", "logical rules need a mode (and, or)"});
+        }
+        check_known(out, path + ".mode", rule.mode, logical_modes, "mode");
+        if (!rule.rules || rule.rules->empty())
+        {
+            out.push_back({path + ".rules", "logical rules need at least one rule"});
+        }
+        else
+        {
+            for (std::size_t i = 0; i < rule.rules->size(); ++i)
+            {
+                check_route_rule(out, std::format("{}.rules[{}]", path, i), (*rule.rules)[i], false, context);
+            }
+        }
+        for (auto key : conditions_set(rule))
+        {
+            out.push_back(
+                {std::format("{}.{}", path, key), "not used by logical rules (put the conditions in its rules)"}
+            );
+        }
+    }
+    else if (type == "default")
+    {
+        if (rule.mode)
+        {
+            out.push_back({path + ".mode", "only used by logical rules"});
+        }
+        if (rule.rules)
+        {
+            out.push_back({path + ".rules", "only used by logical rules (set type = \"logical\")"});
+        }
+        if (conditions_set(rule).empty())
+        {
+            out.push_back({path, "a rule needs at least one condition (use route.final for everything else)"});
+        }
+        check_strings(out, path + ".inbound", rule.inbound, tag_in(context.inbounds, "inbound"));
+        check_strings(out, path + ".network", rule.network, one_of(networks, "network"));
+        check_domain_conditions(out, path, rule);
+        check_prefix_list(out, path + ".ip_cidr", rule.ip_cidr);
+        check_not_empty(out, path + ".ip_cidr", rule.ip_cidr);
+        check_prefix_list(out, path + ".source_ip_cidr", rule.source_ip_cidr);
+        check_not_empty(out, path + ".source_ip_cidr", rule.source_ip_cidr);
+        check_ports(out, path + ".port", rule.port);
+        check_ports(out, path + ".source_port", rule.source_port);
+        check_strings(out, path + ".port_range", rule.port_range, valid_port_range);
+        check_strings(out, path + ".source_port_range", rule.source_port_range, valid_port_range);
+        check_strings(out, path + ".user", rule.user, non_empty);
+        check_strings(out, path + ".protocol", rule.protocol, one_of(sniffed_protocols, "protocol"));
+    }
+
+    if (!top_level)
+    {
+        if (rule.action)
+        {
+            out.push_back({path + ".action", "nested rules have no action (set it on the logical rule)"});
+        }
+        if (rule.outbound)
+        {
+            out.push_back({path + ".outbound", "nested rules have no outbound (set it on the logical rule)"});
+        }
+        return;
+    }
+    const std::string_view action = rule.action ? std::string_view(*rule.action) : "route";
+    check_known(out, path + ".action", rule.action, route_actions, "action");
+    if (action == "route")
+    {
+        if (!rule.outbound)
+        {
+            out.push_back({path + ".outbound", "required for action = \"route\""});
+        }
+        else if (!context.outbounds.contains(*rule.outbound))
+        {
+            out.push_back({path + ".outbound", std::format("unknown outbound {}", in_quotes(*rule.outbound))});
+        }
+    }
+    else if (rule.outbound)
+    {
+        out.push_back({path + ".outbound", std::format("not used with action = \"{}\"", action)});
+    }
+}
+
+/// Which outbound types use a field, for "not used by <type> outbounds".
+struct field_use
+{
+    std::string_view key;
+    bool set;
+    std::vector<std::string_view> types;
+};
+
+void check_outbound_fields(std::vector<problem>& out, const std::string& path, const outbound_config& outbound)
+{
+    const std::vector<std::string_view> dialers = {"direct", "socks", "http"};
+    const std::vector<std::string_view> proxies = {"socks", "http"};
+    const std::vector<std::string_view> groups = {"selector", "urltest"};
+    const field_use fields[] = {
+        {"bind_interface", outbound.bind_interface.has_value(), dialers},
+        {"routing_mark", outbound.routing_mark.has_value(), dialers},
+        {"connect_timeout", outbound.connect_timeout.has_value(), dialers},
+        {"server", outbound.server.has_value(), proxies},
+        {"server_port", outbound.server_port.has_value(), proxies},
+        {"version", outbound.version.has_value(), {"socks"}},
+        {"username", outbound.username.has_value(), proxies},
+        {"password", outbound.password.has_value(), proxies},
+        {"tls", outbound.tls.has_value(), {"http"}},
+        {"detour", outbound.detour.has_value(), proxies},
+        {"outbounds", outbound.outbounds.has_value(), groups},
+        {"default", outbound.default_.has_value(), {"selector"}},
+        {"url", outbound.url.has_value(), {"urltest"}},
+        {"interval", outbound.interval.has_value(), {"urltest"}},
+        {"tolerance", outbound.tolerance.has_value(), {"urltest"}},
+    };
+    for (const auto& field : fields)
+    {
+        if (field.set && std::ranges::find(field.types, outbound.type) == field.types.end())
+        {
+            out.push_back(
+                {std::format("{}.{}", path, field.key), std::format("not used by {} outbounds", outbound.type)}
+            );
+        }
+    }
+}
+
+void check_proxy_outbound(
+    std::vector<problem>& out,
+    const std::string& path,
+    const outbound_config& outbound,
+    const tag_set& tags
+)
+{
+    if (!outbound.server)
+    {
+        out.push_back({path + ".server", "required"});
+    }
+    else if (auto server = parse_server(*outbound.server, outbound.server_port); !server)
+    {
+        out.push_back({path + ".server", server.error()});
+    }
+    if (outbound.username && !outbound.password)
+    {
+        out.push_back({path + ".password", "required with username"});
+    }
+    if (outbound.password && !outbound.username)
+    {
+        out.push_back({path + ".username", "required with password"});
+    }
+    if (outbound.type == "socks")
+    {
+        const auto length = [&](const std::optional<std::string>& value, std::string_view key)
+        {
+            if (value && (value->empty() || value->size() > 255))
+            {
+                out.push_back({std::format("{}.{}", path, key), "must be 1-255 bytes (RFC 1929)"});
+            }
+        };
+        length(outbound.username, "username");
+        length(outbound.password, "password");
+        if (outbound.version && *outbound.version != "5")
+        {
+            out.push_back({path + ".version", "only SOCKS version \"5\" is supported"});
+        }
+    }
+    if (outbound.tls && outbound.tls->server_name && outbound.tls->server_name->empty())
+    {
+        out.push_back({path + ".tls.server_name", "must not be empty (remove the key for the server's host)"});
+    }
+    if (outbound.detour)
+    {
+        if (*outbound.detour == outbound.tag)
+        {
+            out.push_back({path + ".detour", "an outbound cannot be its own detour"});
+        }
+        else if (!tags.contains(*outbound.detour))
+        {
+            out.push_back({path + ".detour", std::format("unknown outbound {}", in_quotes(*outbound.detour))});
+        }
+        for (auto [key, set] :
+             {std::pair{"bind_interface", outbound.bind_interface.has_value()},
+              std::pair{"routing_mark", outbound.routing_mark.has_value()}})
+        {
+            if (set)
+            {
+                out.push_back({std::format("{}.{}", path, key), "not used with detour (the detour dials)"});
+            }
+        }
+    }
+}
+
+void check_group_outbound(
+    std::vector<problem>& out,
+    const std::string& path,
+    const outbound_config& outbound,
+    const tag_set& tags
+)
+{
+    if (!outbound.outbounds || outbound.outbounds->empty())
+    {
+        out.push_back({path + ".outbounds", "a group needs at least one outbound"});
+    }
+    else
+    {
+        std::set<std::string_view> seen;
+        for (std::size_t i = 0; i < outbound.outbounds->size(); ++i)
+        {
+            const auto& member = (*outbound.outbounds)[i];
+            const auto member_path = std::format("{}.outbounds[{}]", path, i);
+            if (member == outbound.tag)
+            {
+                out.push_back({member_path, "a group cannot contain itself"});
+            }
+            else if (!tags.contains(member))
+            {
+                out.push_back({member_path, std::format("unknown outbound {}", in_quotes(member))});
+            }
+            if (!seen.insert(member).second)
+            {
+                out.push_back({member_path, std::format("duplicate outbound {}", in_quotes(member))});
+            }
+        }
+    }
+    if (outbound.default_ && outbound.outbounds
+        && std::ranges::find(*outbound.outbounds, *outbound.default_) == outbound.outbounds->end())
+    {
+        out.push_back({path + ".default", std::format("{} is not one of outbounds", in_quotes(*outbound.default_))});
+    }
+    if (outbound.url && !outbound.url->starts_with("http://") && !outbound.url->starts_with("https://"))
+    {
+        out.push_back({path + ".url", "must be an http:// or https:// URL"});
+    }
+    if (outbound.interval)
+    {
+        const auto interval = parse_duration(*outbound.interval);
+        if (!interval)
+        {
+            check_duration(out, path + ".interval", *outbound.interval);
+        }
+        else if (interval->count() == 0)
+        {
+            out.push_back({path + ".interval", "must be positive"});
+        }
+    }
+}
+
+/// Detours and group members form a graph over the outbounds; a cycle would make dialing recurse forever.
+/// Reports each cycle once, at the edge that closes it.
+void check_outbound_cycles(std::vector<problem>& out, const std::vector<outbound_config>& outbounds)
+{
+    std::map<std::string_view, std::size_t> index;
+    for (std::size_t i = 0; i < outbounds.size(); ++i)
+    {
+        index.emplace(outbounds[i].tag, i); // the first of duplicate tags, as references resolve
+    }
+
+    struct edge
+    {
+        std::size_t to;
+        std::string key; ///< The field of the source outbound that makes the edge.
+    };
+
+    std::vector<std::vector<edge>> edges(outbounds.size());
+    for (std::size_t i = 0; i < outbounds.size(); ++i)
+    {
+        const auto& outbound = outbounds[i];
+        const auto add = [&](const std::string& tag, std::string key)
+        {
+            if (auto found = index.find(tag); found != index.end() && found->second != i)
+            {
+                edges[i].push_back({found->second, std::move(key)});
+            }
+        };
+        if (outbound.detour && (outbound.type == "socks" || outbound.type == "http"))
+        {
+            add(*outbound.detour, "detour");
+        }
+        if (outbound.outbounds && (outbound.type == "selector" || outbound.type == "urltest"))
+        {
+            for (std::size_t j = 0; j < outbound.outbounds->size(); ++j)
+            {
+                add((*outbound.outbounds)[j], std::format("outbounds[{}]", j));
+            }
+        }
+    }
+    enum class color
+    {
+        white,
+        grey,
+        black,
+    };
+    std::vector<color> colors(outbounds.size(), color::white);
+    std::vector<std::size_t> stack;
+    // NOLINTNEXTLINE(misc-no-recursion): depth is bounded by the number of outbounds.
+    std::function<void(std::size_t)> visit = [&](std::size_t node)
+    {
+        colors[node] = color::grey;
+        stack.push_back(node);
+        for (const auto& [to, key] : edges[node])
+        {
+            if (colors[to] == color::grey)
+            {
+                std::string cycle;
+                const auto start = std::ranges::find(stack, to);
+                for (auto it = start; it != stack.end(); ++it)
+                {
+                    cycle += outbounds[*it].tag + " -> ";
+                }
+                cycle += outbounds[to].tag;
+                out.push_back(
+                    {std::format("outbound[{}].{}", node, key), std::format("outbounds form a cycle: {}", cycle)}
+                );
+            }
+            else if (colors[to] == color::white)
+            {
+                visit(to);
+            }
+        }
+        stack.pop_back();
+        colors[node] = color::black;
+    };
+    for (std::size_t i = 0; i < outbounds.size(); ++i)
+    {
+        if (colors[i] == color::white)
+        {
+            visit(i);
+        }
+    }
+}
+
+tag_set inbound_tag_set(const edge_config& config)
+{
+    tag_set tags;
+    for (const auto& inbound : config.inbound)
+    {
+        tags.insert(inbound.tag);
+    }
+    return tags;
+}
+
+tag_set outbound_tag_set(const edge_config& config)
+{
+    tag_set tags;
+    for (auto& tag : outbound_tags(config))
+    {
+        tags.insert(std::move(tag));
+    }
+    return tags;
+}
+} // namespace
+
+void check_proxy_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
+{
+    const bool proxy = contains(proxy_inbound_types, inbound.type);
+    if (inbound.users)
+    {
+        if (!proxy)
+        {
+            out.push_back({path + ".users", "only available for mixed, socks and http inbounds"});
+        }
+        std::set<std::string_view> names;
+        for (std::size_t i = 0; i < inbound.users->size(); ++i)
+        {
+            const auto& user = (*inbound.users)[i];
+            const auto user_path = std::format("{}.users[{}]", path, i);
+            if (user.username.empty() || user.username.size() > 255)
+            {
+                out.push_back({user_path + ".username", "must be 1-255 bytes"});
+            }
+            else if (!names.insert(user.username).second)
+            {
+                out.push_back({user_path + ".username", std::format("duplicate user {}", in_quotes(user.username))});
+            }
+            if (user.password.empty() || user.password.size() > 255)
+            {
+                out.push_back({user_path + ".password", "must be 1-255 bytes"});
+            }
+        }
+    }
+    if (inbound.udp && !contains(udp_inbound_types, inbound.type))
+    {
+        out.push_back({path + ".udp", "only available for socks and mixed inbounds"});
+    }
+    if (inbound.handshake_timeout)
+    {
+        if (!proxy)
+        {
+            out.push_back({path + ".handshake_timeout", "only available for mixed, socks and http inbounds"});
+        }
+        check_duration(out, path + ".handshake_timeout", *inbound.handshake_timeout);
+    }
+    if (inbound.sniff_timeout)
+    {
+        check_duration(out, path + ".sniff_timeout", *inbound.sniff_timeout);
+    }
+}
+
+void check_outbounds(std::vector<problem>& out, const edge_config& config)
+{
+    if (!config.outbound)
+    {
+        return;
+    }
+    const auto& outbounds = *config.outbound;
+    const auto tags = outbound_tag_set(config);
+    for (std::size_t i = 0; i < outbounds.size(); ++i)
+    {
+        const auto& outbound = outbounds[i];
+        const auto path = std::format("outbound[{}]", i);
+        check_outbound_fields(out, path, outbound);
+        if (outbound.type == "socks" || outbound.type == "http")
+        {
+            check_proxy_outbound(out, path, outbound, tags);
+        }
+        else if (outbound.type == "selector" || outbound.type == "urltest")
+        {
+            check_group_outbound(out, path, outbound, tags);
+        }
+    }
+    check_outbound_cycles(out, outbounds);
+}
+
+void check_route(std::vector<problem>& out, const edge_config& config)
+{
+    if (!config.route)
+    {
+        return;
+    }
+    const auto& route = *config.route;
+    const auto inbounds = inbound_tag_set(config);
+    const auto outbounds = outbound_tag_set(config);
+    const rule_context context{.inbounds = inbounds, .outbounds = outbounds};
+    if (check_not_empty(out, "route.rules", route.rules))
+    {
+        for (std::size_t i = 0; i < route.rules->size(); ++i)
+        {
+            check_route_rule(out, std::format("route.rules[{}]", i), (*route.rules)[i], true, context);
+        }
+    }
+    if (route.final && !outbounds.contains(*route.final))
+    {
+        out.push_back({"route.final", std::format("unknown outbound {}", in_quotes(*route.final))});
+    }
+    if (route.sniff_timeout)
+    {
+        check_duration(out, "route.sniff_timeout", *route.sniff_timeout);
+    }
+    check_known(out, "route.resolve_strategy", route.resolve_strategy, resolve_strategies, "strategy");
+}
+
+void check_dns(std::vector<problem>& out, const edge_config& config)
+{
+    if (!config.dns)
+    {
+        return;
+    }
+    const auto& dns = *config.dns;
+    const auto inbounds = inbound_tag_set(config);
+    const auto outbounds = outbound_tag_set(config);
+    tag_set servers;
+    std::map<std::string_view, std::size_t> server_index;
+    const std::vector<dns_server_config> none;
+    const auto& list = dns.servers ? *dns.servers : none;
+    check_not_empty(out, "dns.servers", dns.servers);
+    for (std::size_t i = 0; i < list.size(); ++i)
+    {
+        if (list[i].tag.empty())
+        {
+            out.push_back({std::format("dns.servers[{}].tag", i), "required"});
+        }
+        else if (!servers.insert(list[i].tag).second)
+        {
+            out.push_back(
+                {std::format("dns.servers[{}].tag", i), std::format("duplicate tag {}", in_quotes(list[i].tag))}
+            );
+        }
+        server_index.emplace(list[i].tag, i);
+    }
+    for (std::size_t i = 0; i < list.size(); ++i)
+    {
+        const auto& server = list[i];
+        const auto path = std::format("dns.servers[{}]", i);
+        auto address = parse_dns_address(server.address);
+        if (!address)
+        {
+            out.push_back({path + ".address", address.error()});
+        }
+        else if (address->is_domain && !server.address_resolver)
+        {
+            out.push_back(
+                {path + ".address_resolver",
+                 std::format(
+                     "required: the address names a domain ({}); give the tag of a server resolving it",
+                     address->host
+                 )}
+            );
+        }
+        if (server.address_resolver)
+        {
+            if (*server.address_resolver == server.tag)
+            {
+                out.push_back({path + ".address_resolver", "a server cannot resolve its own address"});
+            }
+            else if (!servers.contains(*server.address_resolver))
+            {
+                out.push_back(
+                    {path + ".address_resolver",
+                     std::format("unknown DNS server {}", in_quotes(*server.address_resolver))}
+                );
+            }
+        }
+        if (server.detour && !outbounds.contains(*server.detour))
+        {
+            out.push_back({path + ".detour", std::format("unknown outbound {}", in_quotes(*server.detour))});
+        }
+        check_known(out, path + ".strategy", server.strategy, strategies, "strategy");
+    }
+    // address_resolver chains: each server has at most one, so a cycle is a walk that comes back.
+    std::set<std::size_t> reported;
+    for (std::size_t i = 0; i < list.size(); ++i)
+    {
+        std::vector<std::size_t> walk{i};
+        std::size_t current = i;
+        while (list[current].address_resolver)
+        {
+            const auto next = server_index.find(*list[current].address_resolver);
+            if (next == server_index.end() || next->second == current)
+            {
+                break;
+            }
+            current = next->second;
+            if (const auto seen = std::ranges::find(walk, current); seen != walk.end())
+            {
+                if (seen == walk.begin() && !reported.contains(i))
+                {
+                    std::string cycle;
+                    for (auto at : walk)
+                    {
+                        reported.insert(at);
+                        cycle += list[at].tag + " -> ";
+                    }
+                    cycle += list[i].tag;
+                    out.push_back(
+                        {std::format("dns.servers[{}].address_resolver", i),
+                         std::format("address resolvers form a cycle: {}", cycle)}
+                    );
+                }
+                break;
+            }
+            walk.push_back(current);
+        }
+    }
+
+    if (check_not_empty(out, "dns.rules", dns.rules))
+    {
+        for (std::size_t i = 0; i < dns.rules->size(); ++i)
+        {
+            const auto& rule = (*dns.rules)[i];
+            const auto path = std::format("dns.rules[{}]", i);
+            check_strings(out, path + ".inbound", rule.inbound, tag_in(inbounds, "inbound"));
+            const bool domains = check_domain_conditions(out, path, rule);
+            if (!domains && !rule.inbound)
+            {
+                out.push_back({path, "a rule needs at least one condition (use dns.final for everything else)"});
+            }
+            const std::string_view action = rule.action ? std::string_view(*rule.action) : "route";
+            check_known(out, path + ".action", rule.action, dns_actions, "action");
+            if (action == "route")
+            {
+                if (!rule.server)
+                {
+                    out.push_back({path + ".server", "required for action = \"route\""});
+                }
+                else if (!servers.contains(*rule.server))
+                {
+                    out.push_back({path + ".server", std::format("unknown DNS server {}", in_quotes(*rule.server))});
+                }
+            }
+            else if (rule.server)
+            {
+                out.push_back({path + ".server", std::format("not used with action = \"{}\"", action)});
+            }
+        }
+    }
+    if (dns.final && !servers.contains(*dns.final))
+    {
+        out.push_back({"dns.final", std::format("unknown DNS server {}", in_quotes(*dns.final))});
+    }
+    check_known(out, "dns.strategy", dns.strategy, strategies, "strategy");
+    if (dns.cache && dns.cache->enabled && dns.cache->size == 0)
+    {
+        out.push_back({"dns.cache.size", "must be positive"});
+    }
+}
+} // namespace tau::edge::config::detail

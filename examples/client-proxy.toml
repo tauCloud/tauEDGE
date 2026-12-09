@@ -1,0 +1,128 @@
+# A desktop client as a local proxy (M1): browsers and other applications point at the mixed inbound (SOCKS5 and
+# HTTP on one port). Route rules send some traffic straight out, block ads, answer DNS locally and send the rest
+# to a selector of upstream proxies. Option names follow sing-box.
+#
+#   tauedge check -c client-proxy.toml --dump    # the merged configuration, conf.d included
+#   tauedge run -c client-proxy.toml
+#
+# Files in conf.d/ next to this one are merged in name order (e.g. conf.d/50-work.toml adding [[outbound]] and
+# [[route.rules]]): arrays of tables are appended, every other key may be set in one file only. SIGHUP, or saving
+# any of the files, reloads the configuration; a broken edit is logged and the previous configuration stays.
+
+[node]
+id = "laptop"
+roles = ["client"]
+
+[log]
+level = "info"
+
+[[inbound]]
+tag = "mixed-in"
+type = "mixed"
+listen = "127.0.0.1:2080"
+udp = true
+sniff = true
+# Credentials for SOCKS5 (RFC 1929) and HTTP Basic proxy authorization; omit for an open local proxy.
+# users = [{ username = "me", password = "secret" }]
+
+[[inbound]]
+tag = "socks-lan"
+type = "socks"
+listen = "0.0.0.0:1080"
+handshake_timeout = "5s"
+users = [{ username = "family", password = "change-me" }]
+
+# The first outbound is the default (route.final overrides it).
+[[outbound]]
+tag = "proxy"
+type = "selector"
+outbounds = ["us-socks", "eu-https", "auto"]
+default = "auto"
+
+[[outbound]]
+tag = "auto"
+type = "urltest"
+outbounds = ["us-socks", "eu-https"]
+url = "https://www.gstatic.com/generate_204"
+interval = "3m"
+tolerance = 50
+
+[[outbound]]
+tag = "us-socks"
+type = "socks"
+server = "us.example.net:1080"
+username = "user"
+password = "pass"
+
+[[outbound]]
+tag = "eu-https"
+type = "http"
+server = "eu.example.net"
+server_port = 443
+tls = { enabled = true, server_name = "eu.example.net" }
+
+[[outbound]]
+tag = "direct"
+type = "direct"
+connect_timeout = "10s"
+
+[[outbound]]
+tag = "block"
+type = "block"
+
+[route]
+final = "proxy"
+# Domains reach ip_cidr / ip_is_private rules only after resolving; "never" leaves them to the domain rules.
+resolve_strategy = "prefer_ipv4"
+
+# DNS queries sent to the proxy are answered by [dns].
+[[route.rules]]
+protocol = ["dns"]
+action = "hijack-dns"
+
+[[route.rules]]
+ip_is_private = true
+outbound = "direct"
+
+[[route.rules]]
+domain_suffix = ["ads.example.com", "tracker.example.org"]
+action = "reject"
+
+[[route.rules]]
+domain_suffix = ["example.cn", "internal.example"]
+domain_keyword = ["intranet"]
+outbound = "direct"
+
+# QUIC is blocked so that browsers fall back to TCP through the proxy.
+[[route.rules]]
+type = "logical"
+mode = "and"
+outbound = "block"
+[[route.rules.rules]]
+network = ["udp"]
+[[route.rules.rules]]
+port = [443]
+
+[dns]
+final = "remote"
+strategy = "prefer_ipv4"
+cache = { enabled = true, size = 4096 }
+
+[[dns.servers]]
+tag = "remote"
+address = "https://dns.google/dns-query"
+address_resolver = "local"
+detour = "proxy"
+
+[[dns.servers]]
+tag = "local"
+address = "udp://223.5.5.5"
+detour = "direct"
+
+[[dns.rules]]
+domain_suffix = ["example.cn", "internal.example"]
+server = "local"
+
+[[dns.rules]]
+domain_suffix = ["ads.example.com"]
+action = "reject"

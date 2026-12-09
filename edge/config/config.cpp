@@ -1,13 +1,12 @@
 #include <algorithm>
 #include <charconv>
 #include <format>
-#include <fstream>
 #include <iterator>
 #include <set>
-#include <sstream>
 #include <stdexcept>
 
 #include <edge/config/config.hpp>
+#include <edge/config/detail/checks.hpp>
 #include <edge/core/dns_hijack.hpp>
 #include <glaze/toml.hpp>
 #include <tau/proxy/address.hpp>
@@ -17,6 +16,10 @@ namespace tau::edge::config
 {
 namespace
 {
+using detail::check_duration;
+using detail::contains;
+using detail::join;
+
 constexpr std::string_view known_roles[] = {"client", "server", "gateway"};
 constexpr std::string_view known_inbound_types[] = {
     "mixed",
@@ -33,39 +36,10 @@ constexpr std::string_view known_inbound_types[] = {
     "frps",
     "tun"
 };
-constexpr std::string_view known_outbound_types[] = {"direct"};
+constexpr std::string_view known_outbound_types[] = {"direct", "block", "socks", "http", "selector", "urltest"};
 constexpr std::string_view known_dns_modes[] = {"global", "split"};
 constexpr std::string_view known_managed[] = {"users", "limits", "routes"};
 constexpr std::string_view known_levels[] = {"debug", "info", "warn", "error"};
-
-template <std::size_t N>
-bool contains(const std::string_view (&set)[N], std::string_view value)
-{
-    return std::ranges::find(set, value) != std::end(set);
-}
-
-template <std::size_t N>
-std::string join(const std::string_view (&set)[N])
-{
-    std::string out;
-    for (auto item : set)
-    {
-        if (!out.empty())
-        {
-            out += ", ";
-        }
-        out += item;
-    }
-    return out;
-}
-
-void check_duration(std::vector<problem>& out, std::string path, std::string_view value)
-{
-    if (!parse_duration(value))
-    {
-        out.push_back({std::move(path), std::format("invalid duration \"{}\" (use e.g. 500ms, 30s, 5m, 1h)", value)});
-    }
-}
 
 /// Parses every entry as an ip_prefix (a bare address is a host prefix) and reports the bad ones.
 std::vector<tau::tun::ip_prefix> check_prefixes(
@@ -282,6 +256,26 @@ void check_outbound(std::vector<problem>& out, const std::string& path, const ou
 }
 } // namespace
 
+namespace detail
+{
+void check_duration(std::vector<problem>& out, std::string path, std::string_view value)
+{
+    if (!parse_duration(value))
+    {
+        out.push_back({std::move(path), std::format("invalid duration \"{}\" (use e.g. 500ms, 30s, 5m, 1h)", value)});
+    }
+}
+
+void check_prefix_list(
+    std::vector<problem>& out,
+    const std::string& path,
+    const std::optional<std::vector<std::string>>& values
+)
+{
+    static_cast<void>(check_prefixes(out, path, values));
+}
+} // namespace detail
+
 std::optional<std::chrono::milliseconds> parse_duration(std::string_view text)
 {
     if (text.empty())
@@ -380,26 +374,6 @@ std::expected<edge_config, std::vector<problem>> parse(std::string_view toml)
     return result;
 }
 
-std::expected<edge_config, std::vector<problem>> load(const std::filesystem::path& file)
-{
-    std::ifstream stream(file, std::ios::binary);
-    if (!stream)
-    {
-        return std::unexpected(std::vector<problem>{{"", std::format("cannot open {}", file.string())}});
-    }
-    const std::string text{std::istreambuf_iterator<char>(stream), std::istreambuf_iterator<char>()};
-    auto parsed = parse(text);
-    if (!parsed)
-    {
-        return parsed;
-    }
-    if (auto problems = validate(*parsed); !problems.empty())
-    {
-        return std::unexpected(std::move(problems));
-    }
-    return parsed;
-}
-
 std::vector<problem> validate(const edge_config& config)
 {
     std::vector<problem> out;
@@ -495,6 +469,7 @@ std::vector<problem> validate(const edge_config& config)
                 out.push_back({std::format("{}.{}", path, field), "only available for tun inbounds"});
             }
         }
+        detail::check_proxy_inbound(out, path, inbound);
         if (inbound.reality && inbound.type != "vless")
         {
             out.push_back({path + ".reality", "REALITY is only available for vless inbounds"});
@@ -540,6 +515,9 @@ std::vector<problem> validate(const edge_config& config)
         }
         check_outbound(out, path, outbound);
     }
+    detail::check_outbounds(out, config);
+    detail::check_route(out, config);
+    detail::check_dns(out, config);
     if (config.vnet)
     {
         if (config.vnet->per_account_prefix < 8 || config.vnet->per_account_prefix > 30)
@@ -548,6 +526,177 @@ std::vector<problem> validate(const edge_config& config)
         }
     }
     return out;
+}
+
+std::vector<std::string> outbound_tags(const edge_config& config)
+{
+    std::vector<std::string> tags;
+    if (!config.outbound || config.outbound->empty())
+    {
+        tags.emplace_back(implicit_outbound_tag);
+        return tags;
+    }
+    for (const auto& outbound : *config.outbound)
+    {
+        tags.push_back(outbound.tag);
+    }
+    return tags;
+}
+
+std::expected<server_address, std::string> parse_server(
+    std::string_view server,
+    std::optional<std::uint16_t> server_port
+)
+{
+    if (server.empty())
+    {
+        return std::unexpected("required");
+    }
+    auto parsed = tau::proxy::parse_destination(server);
+    if (!parsed)
+    {
+        return std::unexpected(parsed.error());
+    }
+    server_address result{
+        .host = tau::proxy::format_host(parsed->host),
+        .port = parsed->port,
+        .is_domain = parsed->is_domain()
+    };
+    if (result.host.empty())
+    {
+        return std::unexpected("needs a host");
+    }
+    if (server_port)
+    {
+        if (result.port != 0)
+        {
+            return std::unexpected("give the port in server or in server_port, not both");
+        }
+        if (*server_port == 0)
+        {
+            return std::unexpected("server_port must be between 1 and 65535");
+        }
+        result.port = *server_port;
+    }
+    else if (result.port == 0)
+    {
+        return std::unexpected("needs a port: \"host:port\", or set server_port");
+    }
+    return result;
+}
+
+std::expected<dns_server_address, std::string> parse_dns_address(std::string_view text)
+{
+    dns_server_address result;
+    if (text == "local")
+    {
+        result.scheme = dns_scheme::local;
+        return result;
+    }
+    std::string_view authority = text;
+    std::uint16_t default_port = 53;
+    if (const auto separator = text.find("://"); separator != std::string_view::npos)
+    {
+        const auto scheme = text.substr(0, separator);
+        authority = text.substr(separator + 3);
+
+        struct known
+        {
+            std::string_view name;
+            dns_scheme value;
+            std::uint16_t port;
+        };
+
+        constexpr known schemes[] = {
+            {"udp", dns_scheme::udp, 53},
+            {"tcp", dns_scheme::tcp, 53},
+            {"tls", dns_scheme::tls, 853},
+            {"https", dns_scheme::https, 443},
+            {"h3", dns_scheme::h3, 443},
+            {"quic", dns_scheme::quic, 853},
+        };
+        const auto* match = std::ranges::find(schemes, scheme, &known::name);
+        if (match == std::end(schemes))
+        {
+            return std::unexpected(
+                std::format(
+                    "unknown scheme \"{}\" (expected local, an IP address, or udp://, tcp://, tls://, https://, h3://, "
+                    "quic://)",
+                    scheme
+                )
+            );
+        }
+        result.scheme = match->value;
+        default_port = match->port;
+    }
+    if (const auto slash = authority.find('/'); slash != std::string_view::npos)
+    {
+        if (result.scheme != dns_scheme::https && result.scheme != dns_scheme::h3)
+        {
+            return std::unexpected("only https:// and h3:// addresses have a path");
+        }
+        result.path = std::string(authority.substr(slash));
+        authority = authority.substr(0, slash);
+    }
+    else if (result.scheme == dns_scheme::https || result.scheme == dns_scheme::h3)
+    {
+        result.path = "/dns-query";
+    }
+    if (authority.empty())
+    {
+        return std::unexpected("needs a host");
+    }
+    auto parsed = tau::proxy::parse_destination(authority);
+    if (!parsed)
+    {
+        return std::unexpected(parsed.error());
+    }
+    result.host = tau::proxy::format_host(parsed->host);
+    result.is_domain = parsed->is_domain();
+    result.port = parsed->port != 0 ? parsed->port : default_port;
+    if (result.host.empty())
+    {
+        return std::unexpected("needs a host");
+    }
+    return result;
+}
+
+std::expected<port_range, std::string> parse_port_range(std::string_view text)
+{
+    const auto colon = text.find(':');
+    if (colon == std::string_view::npos || text.find(':', colon + 1) != std::string_view::npos)
+    {
+        return std::unexpected(std::format("invalid port range \"{}\" (use e.g. 1000:2000, :3000 or 4000:)", text));
+    }
+    const auto port = [](std::string_view digits, std::uint16_t fallback) -> std::optional<std::uint16_t>
+    {
+        if (digits.empty())
+        {
+            return fallback;
+        }
+        unsigned value = 0;
+        const auto [next, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+        if (error != std::errc{} || next != digits.data() + digits.size() || value == 0 || value > 65535)
+        {
+            return std::nullopt;
+        }
+        return static_cast<std::uint16_t>(value);
+    };
+    const auto first = port(text.substr(0, colon), 1);
+    const auto last = port(text.substr(colon + 1), 65535);
+    if (colon == 0 && colon + 1 == text.size())
+    {
+        return std::unexpected("a port range needs at least one end");
+    }
+    if (!first || !last)
+    {
+        return std::unexpected(std::format("invalid port range \"{}\" (ports are 1-65535)", text));
+    }
+    if (*first > *last)
+    {
+        return std::unexpected(std::format("invalid port range \"{}\" (the first port is above the last)", text));
+    }
+    return port_range{.first = *first, .last = *last};
 }
 
 std::expected<std::string, std::string> to_toml(const edge_config& config)
