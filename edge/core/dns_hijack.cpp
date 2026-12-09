@@ -269,8 +269,16 @@ pace::task<std::optional<std::vector<std::byte>>> dns_forwarder::answer(
             std::error_code failure;
             try
             {
-                reply = over_tcp ? co_await pace::with_deadline(attempt, exchange_tcp(session, upstream, query))
-                                 : co_await pace::with_deadline(attempt, exchange_udp(session, upstream, query));
+                // Not `over_tcp ? co_await … : co_await …`: GCC hoists both awaits out of the conditional and runs
+                // both exchanges (seen with GCC 14), so every query also went out over the other transport.
+                if (over_tcp)
+                {
+                    reply = co_await pace::with_deadline(attempt, exchange_tcp(session, upstream, query));
+                }
+                else
+                {
+                    reply = co_await pace::with_deadline(attempt, exchange_udp(session, upstream, query));
+                }
             }
             catch (const std::system_error& error)
             {
