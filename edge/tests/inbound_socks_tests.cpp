@@ -59,7 +59,7 @@ TEST_CASE("socks inbound: SOCKS5 CONNECT without authentication hands the stream
                     CHECK(co_await tunnel.read_some(buffer) == 0);
 
                     REQUIRE(handler.streams.size() == 1);
-                    const auto& session = handler.streams.front();
+                    const auto session = handler.streams.front(); // a copy: the vector grows below
                     CHECK(session.id != 0);
                     CHECK(session.inbound_tag == "socks-in");
                     CHECK(session.transport == tau::edge::network::tcp);
