@@ -46,6 +46,10 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y g++-14
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
+      # A failed package install only names its log file: retry verbosely to print the compiler's errors.
+      - name: Package install diagnostics
+        if: failure()
+        run: xmake f -m debug -y -vD ${{ matrix.toolchain }}
       - name: Build
         run: xmake build -a -y
       - name: Test
