@@ -217,8 +217,9 @@ void connection_state::send_udp(std::uint32_t id, const destination& peer, std::
     const auto budget = transport().max_datagram_size();
     if (budget == 0)
     {
-        // Official clients since April 2026 omit max_datagram_frame_size and expect the server to assume 1200;
-        // PACE 1.0.0 cannot (TabNahida/PACE#54), so their UDP replies cannot be sent.
+        // The official client omits max_datagram_frame_size when its Chrome parrot is off (quic.disableChromeParrot)
+        // and expects the server to assume 1200; PACE 1.0.0 cannot (TabNahida/PACE#54), so its UDP replies cannot
+        // be sent. With the parrot (the default) it advertises Chrome's 65536.
         fail(std::errc::operation_not_supported, "the Hysteria 2 peer does not accept QUIC datagrams");
     }
     if (header + payload.size() <= budget)

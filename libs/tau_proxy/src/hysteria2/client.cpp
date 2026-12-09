@@ -223,6 +223,9 @@ struct client::impl : std::enable_shared_from_this<impl>
         request.headers.push_back(
             {"hysteria-padding", detail::random_padding(detail::random_length(256, 2048)), false}
         );
+        // PACE offers HTTP Datagrams in this exchange (SETTINGS_H3_DATAGRAM), so a quic-go server (official
+        // hysteria, sing-box) reads QUIC DATAGRAMs in its HTTP/3 layer too and loses about every other UDP message
+        // we send (TabNahida/PACE#54, item 6).
         auto exchange = co_await pace::http3::exchange_for_handoff(
             std::move(connection),
             std::string(auth_authority),

@@ -267,7 +267,9 @@ struct server::impl : std::enable_shared_from_this<impl>
         };
         // PACE 1.0.0 serves one request and then switches or closes (TabNahida/PACE#54): a masquerading server
         // closes the connection after each page, and UDP datagrams the client sends while the 233 response awaits
-        // its acknowledgement are dropped by the HTTP/3 layer, as if lost on the way.
+        // its acknowledgement are dropped by the HTTP/3 layer, as if lost on the way. It also offers HTTP Datagrams
+        // (SETTINGS_H3_DATAGRAM), so a quic-go client (official hysteria, sing-box) reads QUIC DATAGRAMs in its HTTP/3
+        // layer too and loses about every other UDP message we send it (TabNahida/PACE#54, item 6).
         auto handoff = co_await pace::http3::serve_for_handoff(std::move(connection), std::move(respond));
         if (!handoff)
         {
