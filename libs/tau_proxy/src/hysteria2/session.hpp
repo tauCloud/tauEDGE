@@ -64,6 +64,17 @@ public:
         return user_;
     }
 
+    /// Server: the client's address when the connection was accepted.
+    [[nodiscard]] const connection_info& from() const noexcept
+    {
+        return from_;
+    }
+
+    void set_from(connection_info from)
+    {
+        from_ = std::move(from);
+    }
+
     /// Parses one received QUIC datagram and queues its payload on its session. A message for an unknown
     /// session creates one when `create` is set (server) and is dropped otherwise (client); the new session is
     /// returned. Malformed messages are dropped, as by the reference.
@@ -88,6 +99,7 @@ private:
 
     pace::http3::handed_off_connection connection_;
     std::string user_;
+    connection_info from_;
     std::unordered_map<std::uint32_t, std::shared_ptr<session_state>> sessions_;
     std::vector<std::byte> send_buffer_;
     std::string last_peer_text_;

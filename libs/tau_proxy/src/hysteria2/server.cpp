@@ -207,7 +207,7 @@ struct server::impl : std::enable_shared_from_this<impl>
             co_return;
         }
         auto wrapped = std::make_unique<detail::server_stream>(state, std::move(stream), std::move(rest));
-        co_await handler.handle_stream(std::move(wrapped), std::move(*target), state->user());
+        co_await handler.handle_stream_from(std::move(wrapped), std::move(*target), state->user(), state->from());
     }
 
     pace::task<void> receive_datagrams(std::shared_ptr<detail::connection_state> state, pace::task_group& group)
@@ -220,7 +220,9 @@ struct server::impl : std::enable_shared_from_this<impl>
             if (created && !token.cancelled())
             {
                 auto session = std::make_unique<detail::udp_session>(state, std::move(created));
-                (void)group.spawn(guarded(handler.handle_datagram(std::move(session), state->user())));
+                (void)group.spawn(
+                    guarded(handler.handle_datagram_from(std::move(session), state->user(), state->from()))
+                );
             }
         }
     }
@@ -237,6 +239,15 @@ struct server::impl : std::enable_shared_from_this<impl>
     pace::task<void> serve_connection(quic_connection connection)
     {
         auto self = shared_from_this();
+        connection_info from;
+        try
+        {
+            const auto peer = connection.remote_endpoint();
+            from = connection_info::from(peer.address, peer.port);
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the source stays unknown
+        {
+        }
         // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
         // offers congestion() only on the typed connection (TabNahida/PACE#54). Path 0 keeps its controller
         // while the handoff runs, and select::reset_path() keeps it across later client migrations.
@@ -269,6 +280,7 @@ struct server::impl : std::enable_shared_from_this<impl>
             co_return;
         }
         auto state = std::make_shared<detail::connection_state>(std::move(*handoff), std::move(result.user));
+        state->set_from(std::move(from));
         co_await pace::with_task_group(
             [&](pace::task_group& group) -> pace::task<void>
             {

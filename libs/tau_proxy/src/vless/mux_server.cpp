@@ -36,11 +36,13 @@ public:
         std::shared_ptr<server::state> state,
         std::unique_ptr<tau::proxy::stream> connection,
         std::string user,
-        bool allow_tcp
+        bool allow_tcp,
+        connection_info from
     )
         : state_(std::move(state))
         , connection_(std::move(connection))
         , user_(std::move(user))
+        , from_(std::move(from))
         , allow_tcp_(allow_tcp)
         , writer_wake_(connection_->context())
         , rx_(8192)
@@ -135,6 +137,7 @@ private:
     std::shared_ptr<server::state> state_;
     std::unique_ptr<tau::proxy::stream> connection_;
     std::string user_;
+    connection_info from_;
     bool allow_tcp_;
     bool closed_ = false;
     event writer_wake_;
@@ -766,9 +769,9 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
         }
         auto session = std::make_shared<mux_tcp_session>(shared_from_this(), meta.session_id);
         bind(meta.session_id, session);
-        context().spawn(
-            guarded(state_->handler.handle_stream(std::make_unique<mux_stream>(session), meta.target, user_))
-        );
+        context().spawn(guarded(
+            state_->handler.handle_stream_from(std::make_unique<mux_stream>(session), meta.target, user_, from_)
+        ));
         if (!payload.empty())
         {
             co_await session->deliver(meta, payload);
@@ -812,7 +815,9 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
     flow->bind_to(shared_from_this(), meta.session_id);
     if (fresh)
     {
-        context().spawn(guarded(state_->handler.handle_datagram(std::make_unique<mux_datagram_session>(flow), user_)));
+        context().spawn(
+            guarded(state_->handler.handle_datagram_from(std::make_unique<mux_datagram_session>(flow), user_, from_))
+        );
     }
     if (meta.has_data())
     {
@@ -824,10 +829,17 @@ pace::task<void> run_mux(
     std::shared_ptr<server::state> state,
     std::unique_ptr<tau::proxy::stream> connection,
     std::string user,
-    bool allow_tcp
+    bool allow_tcp,
+    connection_info from
 )
 {
-    auto mux = std::make_shared<mux_connection>(std::move(state), std::move(connection), std::move(user), allow_tcp);
+    auto mux = std::make_shared<mux_connection>(
+        std::move(state),
+        std::move(connection),
+        std::move(user),
+        allow_tcp,
+        std::move(from)
+    );
     co_await mux->run();
 }
 } // namespace tau::proxy::vless::detail

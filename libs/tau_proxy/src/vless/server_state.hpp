@@ -32,7 +32,8 @@ pace::task<void> run_mux(
     std::shared_ptr<server::state> state,
     std::unique_ptr<tau::proxy::stream> connection,
     std::string user,
-    bool allow_tcp
+    bool allow_tcp,
+    connection_info from
 );
 } // namespace detail
 

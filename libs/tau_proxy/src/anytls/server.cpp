@@ -144,11 +144,12 @@ struct server::core
         if (uot || legacy)
         {
             auto datagrams = co_await detail::uot_session::accept(std::move(opened), legacy);
-            co_await self->handler.handle_datagram(std::move(datagrams), owner->user());
+            co_await self->handler.handle_datagram_from(std::move(datagrams), owner->user(), owner->from());
         }
         else
         {
-            co_await self->handler.handle_stream(std::move(opened), std::move(target), owner->user());
+            co_await self->handler
+                .handle_stream_from(std::move(opened), std::move(target), owner->user(), owner->from());
         }
     }
 
@@ -159,6 +160,15 @@ struct server::core
     )
     {
         const auto deadline = budget(self->handshake_timeout);
+        connection_info from;
+        try
+        {
+            const auto peer = connection.remote_endpoint();
+            from = connection_info::from(peer.address, peer.port);
+        }
+        catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the source stays unknown
+        {
+        }
         std::unique_ptr<stream> transport;
         bool failed = false;
         try
@@ -191,10 +201,10 @@ struct server::core
             }
             co_return;
         }
-        co_await serve(std::move(self), std::move(transport), deadline);
+        co_await serve(std::move(self), std::move(transport), deadline, std::move(from));
     }
 
-    static pace::task<void> accept_any(std::shared_ptr<core> self, std::unique_ptr<stream> raw)
+    static pace::task<void> accept_any(std::shared_ptr<core> self, std::unique_ptr<stream> raw, connection_info from)
     {
         const auto deadline = budget(self->handshake_timeout);
         std::unique_ptr<stream> transport;
@@ -225,13 +235,14 @@ struct server::core
             }
             co_return;
         }
-        co_await serve(std::move(self), std::move(transport), deadline);
+        co_await serve(std::move(self), std::move(transport), deadline, std::move(from));
     }
 
     static pace::task<void> serve(
         std::shared_ptr<core> self,
         std::unique_ptr<stream> transport,
-        pace::deadline deadline
+        pace::deadline deadline,
+        connection_info from
     )
     {
         detail::frame_reader reader(*transport);
@@ -291,6 +302,7 @@ struct server::core
         config.owner = std::weak_ptr<detail::session_owner>(self);
         config.receive_limit = self->receive_limit;
         config.user = std::move(*user);
+        config.from = std::move(from);
         auto running = std::make_shared<detail::session>(std::move(config), std::move(transport), std::move(reader));
         co_await running->run();
     }
@@ -356,14 +368,14 @@ pace::task<void> server::accept(pace::tcp::stream connection, std::vector<std::b
     return core::accept_tcp(core_, std::move(connection), std::move(pre_read));
 }
 
-pace::task<void> server::accept(std::unique_ptr<stream> transport)
+pace::task<void> server::accept(std::unique_ptr<stream> transport, connection_info from)
 {
-    return core::accept_any(core_, std::move(transport));
+    return core::accept_any(core_, std::move(transport), std::move(from));
 }
 
-pace::task<void> server::serve_session(std::unique_ptr<stream> plaintext)
+pace::task<void> server::serve_session(std::unique_ptr<stream> plaintext, connection_info from)
 {
-    return core::serve(core_, std::move(plaintext), budget(core_->handshake_timeout));
+    return core::serve(core_, std::move(plaintext), budget(core_->handshake_timeout), std::move(from));
 }
 
 void server::update_users(const std::vector<user>& users)

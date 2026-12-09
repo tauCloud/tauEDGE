@@ -114,6 +114,7 @@ public:
         std::weak_ptr<session_owner> owner;
         std::size_t receive_limit = 64 * 1024;
         std::string user;                       ///< Server: the authenticated user.
+        connection_info from;                   ///< Server: the connection the session runs on.
         std::string client_name;                ///< Client: the "client" setting.
         std::chrono::milliseconds heartbeat{0}; ///< Client: heartbeat interval, zero for none.
     };
@@ -137,6 +138,11 @@ public:
     [[nodiscard]] const std::string& user() const noexcept
     {
         return config_.user;
+    }
+
+    [[nodiscard]] const connection_info& from() const noexcept
+    {
+        return config_.from;
     }
 
     [[nodiscard]] bool closed() const noexcept

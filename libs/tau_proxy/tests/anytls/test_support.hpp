@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -100,12 +101,25 @@ public:
     };
 
     std::vector<record> streams;
+    /// The connection_info::source of every stream, in order.
+    std::vector<std::optional<destination>> sources;
     std::vector<std::string> datagram_users;
     /// When set, streams to this port are closed at once without being touched.
     std::uint16_t refuse_port = 0;
     /// When set, streams to this port are not read until `release` is set.
     std::uint16_t hold_port = 0;
     bool release = false;
+
+    pace::task<void> handle_stream_from(
+        std::unique_ptr<stream> client,
+        destination target,
+        std::string user,
+        connection_info from
+    ) override
+    {
+        sources.push_back(from.source);
+        return handle_stream(std::move(client), std::move(target), std::move(user));
+    }
 
     pace::task<void> handle_stream(std::unique_ptr<stream> client, destination target, std::string user) override
     {

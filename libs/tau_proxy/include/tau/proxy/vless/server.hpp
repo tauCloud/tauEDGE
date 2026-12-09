@@ -67,11 +67,18 @@ public:
     /// Returns the connection when it fails before authentication (see rejected_connection). After authentication,
     /// a request the user may not make (flow mismatch, Vision without an XTLS-capable connection, UDP with Vision, the
     /// reverse command) closes the connection and throws std::system_error(protocol_error); so do transport errors.
-    pace::task<std::optional<rejected_connection>> serve(std::unique_ptr<tau::proxy::stream> connection);
+    /// `from` is passed to the handler with every request of the connection.
+    pace::task<std::optional<rejected_connection>> serve(
+        std::unique_ptr<tau::proxy::stream> connection,
+        connection_info from = {}
+    );
 
     /// As above, on a TLS 1.3 or REALITY connection that XTLS Vision may leave for the raw transport: users with the
     /// xtls-rprx-vision flow are served here.
-    pace::task<std::optional<rejected_connection>> serve(std::unique_ptr<xtls_connection> connection);
+    pace::task<std::optional<rejected_connection>> serve(
+        std::unique_ptr<xtls_connection> connection,
+        connection_info from = {}
+    );
 
     /// Implementation state, shared with sessions that outlive a serve() call.
     struct state;

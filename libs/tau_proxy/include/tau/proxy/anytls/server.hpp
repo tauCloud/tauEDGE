@@ -95,14 +95,15 @@ public:
     /// Accepts connections until the listener fails or the task is cancelled, serving each in its own task.
     pace::task<void> serve(pace::tcp::listener& listener);
     /// Serves one accepted TCP connection: TLS handshake (when enabled), authentication, then the session until it
-    /// ends. `pre_read` is replayed before the socket (bytes a port multiplexer already consumed). Never throws for
-    /// protocol or network errors; cancellation propagates.
+    /// ends. `pre_read` is replayed before the socket (bytes a port multiplexer already consumed). The handler is told
+    /// the connection's remote endpoint. Never throws for protocol or network errors; cancellation propagates.
     pace::task<void> accept(pace::tcp::stream connection, std::vector<std::byte> pre_read = {});
-    /// As above over any transport (a QUIC stream, a WebSocket, a detour), with TLS when enabled.
-    pace::task<void> accept(std::unique_ptr<stream> transport);
+    /// As above over any transport (a QUIC stream, a WebSocket, a detour), with TLS when enabled. `from` is passed to
+    /// the handler.
+    pace::task<void> accept(std::unique_ptr<stream> transport, connection_info from = {});
     /// Serves a transport whose TLS the caller already terminated (or plaintext when TLS is disabled): reads the
     /// authentication request and runs the session.
-    pace::task<void> serve_session(std::unique_ptr<stream> plaintext);
+    pace::task<void> serve_session(std::unique_ptr<stream> plaintext, connection_info from = {});
 
     /// Replaces the user table (sing-anytls MultiService.UpdateUsers). Running sessions keep their user.
     void update_users(const std::vector<user>& users);

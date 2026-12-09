@@ -237,7 +237,8 @@ bool is_xudp_start(std::span<const std::byte> first)
 pace::task<void> serve_plain(
     std::shared_ptr<server::state> state,
     std::unique_ptr<tau::proxy::stream> connection,
-    authenticated request
+    authenticated request,
+    connection_info from
 )
 {
     auto& io = connection->context();
@@ -245,22 +246,24 @@ pace::task<void> serve_plain(
     switch (header.command)
     {
         case command::tcp:
-            io.spawn(guarded(state->handler.handle_stream(
+            io.spawn(guarded(state->handler.handle_stream_from(
                 std::make_unique<server_stream>(std::move(connection), std::move(request.leftover)),
                 header.target,
-                request.who.name
+                request.who.name,
+                std::move(from)
             )));
             co_return;
         case command::udp:
-            io.spawn(guarded(state->handler.handle_datagram(
+            io.spawn(guarded(state->handler.handle_datagram_from(
                 std::make_unique<server_udp_session>(std::move(connection), std::move(request.leftover), header.target),
-                request.who.name
+                request.who.name,
+                std::move(from)
             )));
             co_return;
         case command::mux:
         {
             auto wrapped = std::make_unique<server_stream>(std::move(connection), std::move(request.leftover));
-            co_await run_mux(std::move(state), std::move(wrapped), std::move(request.who.name), true);
+            co_await run_mux(std::move(state), std::move(wrapped), std::move(request.who.name), true, std::move(from));
             co_return;
         }
         case command::reverse:
@@ -346,7 +349,10 @@ void server::set_users(std::vector<user> users)
     state_->set_users(std::move(users));
 }
 
-pace::task<std::optional<rejected_connection>> server::serve(std::unique_ptr<tau::proxy::stream> connection)
+pace::task<std::optional<rejected_connection>> server::serve(
+    std::unique_ptr<tau::proxy::stream> connection,
+    connection_info from
+)
 {
     std::optional<rejected_connection> rejected;
     auto request = co_await detail::read_request(*state_, *connection, rejected);
@@ -363,11 +369,14 @@ pace::task<std::optional<rejected_connection>> server::serve(std::unique_ptr<tau
     {
         detail::refuse(*connection, "VLESS: xtls-rprx-vision needs a TLS 1.3 or REALITY connection");
     }
-    co_await detail::serve_plain(state_, std::move(connection), std::move(*request));
+    co_await detail::serve_plain(state_, std::move(connection), std::move(*request), std::move(from));
     co_return std::nullopt;
 }
 
-pace::task<std::optional<rejected_connection>> server::serve(std::unique_ptr<xtls_connection> connection)
+pace::task<std::optional<rejected_connection>> server::serve(
+    std::unique_ptr<xtls_connection> connection,
+    connection_info from
+)
 {
     std::optional<rejected_connection> rejected;
     auto request = co_await detail::read_request(*state_, *connection, rejected);
@@ -382,7 +391,7 @@ pace::task<std::optional<rejected_connection>> server::serve(std::unique_ptr<xtl
     }
     if (request->header.flow != flow_vision)
     {
-        co_await detail::serve_plain(state_, std::move(connection), std::move(*request));
+        co_await detail::serve_plain(state_, std::move(connection), std::move(*request), std::move(from));
         co_return std::nullopt;
     }
     if (!connection->is_tls13())
@@ -395,12 +404,15 @@ pace::task<std::optional<rejected_connection>> server::serve(std::unique_ptr<xtl
     if (request->header.command == command::tcp)
     {
         io.spawn(
-            detail::guarded(state_->handler.handle_stream(std::move(vision), request->header.target, request->who.name))
+            detail::guarded(
+                state_->handler
+                    .handle_stream_from(std::move(vision), request->header.target, request->who.name, std::move(from))
+            )
         );
         co_return std::nullopt;
     }
     // mux: Xray lets Vision users carry only UDP (XUDP) sessions in it.
-    co_await detail::run_mux(state_, std::move(vision), std::move(request->who.name), false);
+    co_await detail::run_mux(state_, std::move(vision), std::move(request->who.name), false, std::move(from));
     co_return std::nullopt;
 }
 } // namespace tau::proxy::vless

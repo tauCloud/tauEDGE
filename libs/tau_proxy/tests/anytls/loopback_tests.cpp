@@ -43,6 +43,11 @@ TEST_CASE("anytls: TCP round trip over TLS, multiple users")
             CHECK(running.handler->streams[0].user == "alice");
             CHECK(running.handler->streams[1].target.to_string() == "[2001:db8::1]:8443");
             CHECK(running.handler->streams[1].user == "bob");
+            // The handler learns the client's address (connection_info) for every stream.
+            REQUIRE(running.handler->sources.size() == 2);
+            REQUIRE(running.handler->sources[0]);
+            CHECK(format_host(running.handler->sources[0]->host) == "127.0.0.1");
+            CHECK(running.handler->sources[0]->port != 0);
 
             // A FIN from the client ends the stream: the server's echo loop sees end of stream and closes.
             co_await first->shutdown_write();
