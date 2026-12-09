@@ -15,6 +15,11 @@ if is_plat("windows") then
     -- rejects PACE 1.0.0's gateway in that combination (C4737 "unable to perform required tail call").
     set_runtimes("MD")
 end
+if is_plat("android") then
+    -- tauedge_core and the shared libraries are static archives linked into libtauedge.so. The NDK compiles PIE by
+    -- default, whose thread_local accesses (local-exec TLS) cannot be linked into a shared object.
+    add_cxflags("-fPIC")
+end
 
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 
