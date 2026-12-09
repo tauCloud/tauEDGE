@@ -571,7 +571,94 @@ pace::task<void> relay_udp(pace::udp::socket& front, pace::udp::socket& back, pa
         }
     );
 }
+
+// A caller's datagram path for the detour test: a plain UDP socket towards 127.0.0.1.
+class udp_detour final : public tau::proxy::datagram_session
+{
+public:
+    explicit udp_detour(pace::io_context& io)
+        : io_(io)
+        , socket_(io, loopback(0))
+    {
+    }
+
+    pace::task<received> receive(std::span<std::byte> buffer) override
+    {
+        const auto datagram = co_await socket_.receive_from(buffer);
+        co_return received{datagram.size, destination{tau::proxy::ipv4_address{{127, 0, 0, 1}}, datagram.sender.port}};
+    }
+
+    pace::task<void> send(const destination& peer, std::span<const std::byte> payload) override
+    {
+        ++sent;
+        (void)co_await socket_.send_to(payload, loopback(peer.port));
+    }
+
+    void close() noexcept override
+    {
+        socket_.close();
+    }
+
+    [[nodiscard]] pace::io_context& context() const noexcept override
+    {
+        return io_;
+    }
+
+    static inline int sent = 0;
+
+private:
+    pace::io_context& io_;
+    pace::udp::socket socket_;
+};
 } // namespace
+
+TEST_CASE("hysteria2 client over a caller's datagram transport (detour)")
+{
+    echo_handler handler;
+    int opened = 0;
+    udp_detour::sent = 0;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto options = server_settings();
+            options.obfs_password = "detoured";
+            hy2::server server(std::move(options), handler);
+            auto listener = server.listen(io, loopback(0));
+            auto settings = client_settings(0);
+            settings.obfs_password = "detoured";
+            hy2::datagram_transport detour;
+            detour.server = {tau::proxy::ipv4_address{{127, 0, 0, 1}}, listener->local_endpoint().port};
+            detour.open = [&]() -> pace::task<std::unique_ptr<tau::proxy::datagram_session>>
+            {
+                ++opened;
+                co_return std::make_unique<udp_detour>(io);
+            };
+            co_await pace::with_deadline(
+                pace::deadline::after(30s),
+                pace::with_task_group(
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        (void)group.spawn(server.serve(*listener));
+                        hy2::client client(io, settings, detour);
+                        auto stream = co_await client.connect({std::string("example.com"), 80});
+                        const auto echoed = co_await echo(*stream, "through a detour");
+                        CHECK(echoed == "through a detour");
+                        auto session = co_await client.open_datagram();
+                        std::vector<std::byte> buffer(4096);
+                        co_await session->send({std::string("example.net"), 53}, bytes("query"));
+                        const auto received =
+                            co_await pace::with_deadline(pace::deadline::after(5s), session->receive(buffer));
+                        CHECK(text(std::span(buffer).first(received.size)) == "query");
+                        client.close();
+                        listener->close();
+                    }
+                )
+            );
+        }
+    );
+    CHECK(opened == 1);
+    CHECK(udp_detour::sent > 0);
+}
 
 TEST_CASE("hysteria2 port hopping")
 {

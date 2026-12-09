@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -58,6 +59,16 @@ struct client_options
     pace::quic::transport_options transport = server_options::default_transport();
 };
 
+/// Carries the client's QUIC packets through another outbound (a detour) instead of the client's own UDP socket.
+struct datagram_transport
+{
+    /// Opens a fresh datagram path; called once per connection attempt. The client owns and closes the session.
+    std::function<pace::task<std::unique_ptr<datagram_session>>()> open;
+    /// The Hysteria 2 server as the detour addresses it (a domain is resolved by the detour). Every packet goes
+    /// there; client_options::server is ignored, and server_name defaults to this host.
+    destination server;
+};
+
 /// What the server granted.
 struct handshake_info
 {
@@ -74,6 +85,9 @@ class client
 public:
     /// Throws std::invalid_argument for a short obfs password or an invalid hop configuration.
     client(pace::io_context& io, client_options options);
+    /// A client whose QUIC packets travel through `transport` (outbound chaining). Port hopping is not available
+    /// then (std::invalid_argument), and the path MTU stays at QUIC's 1200 bytes.
+    client(pace::io_context& io, client_options options, datagram_transport transport);
     /// Closes the connection.
     ~client();
     client(const client&) = delete;

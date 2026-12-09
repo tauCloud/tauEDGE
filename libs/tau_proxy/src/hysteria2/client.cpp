@@ -1,6 +1,7 @@
 #include <pace/crypto/primitives.hpp>
 #include <pace/http3.hpp>
 #include <pace/runtime.hpp>
+#include "detour.hpp"
 #include "session.hpp"
 
 #include <algorithm>
@@ -52,10 +53,27 @@ pace::task<void> receive_datagrams(std::shared_ptr<detail::connection_state> sta
 
 struct client::impl : std::enable_shared_from_this<impl>
 {
-    impl(pace::io_context& context, client_options settings)
+    impl(pace::io_context& context, client_options settings, std::optional<datagram_transport> via = std::nullopt)
         : io(context)
         , options(std::move(settings))
+        , detour(std::move(via))
     {
+        if (detour)
+        {
+            if (!detour->open)
+            {
+                throw std::invalid_argument("Hysteria 2 detour without an open function");
+            }
+            if (!options.hop_ports.empty())
+            {
+                throw std::invalid_argument("Hysteria 2 port hopping needs the client's own UDP sockets");
+            }
+            if (detour->server.port == 0)
+            {
+                throw std::invalid_argument("Hysteria 2 server port must not be 0");
+            }
+            options.server.port = detour->server.port;
+        }
         tls.alpn = {"h3"};
         if (options.insecure)
         {
@@ -126,19 +144,73 @@ struct client::impl : std::enable_shared_from_this<impl>
 
     pace::task<std::shared_ptr<client_connection>> dial()
     {
+        if (detour)
+        {
+            // The QUIC peer address is nominal: every packet goes to detour->server through the session.
+            pace::udp::endpoint peer;
+            peer.port = detour->server.port;
+            std::string name = options.server_name;
+            if (detour->server.is_domain())
+            {
+                peer.address = "192.0.2.1";
+                if (name.empty())
+                {
+                    name = std::get<std::string>(detour->server.host);
+                }
+            }
+            else
+            {
+                peer.address = format_host(detour->server.host);
+            }
+            if (name.empty())
+            {
+                name = peer.address;
+            }
+            auto session = co_await detour->open();
+            if (!session)
+            {
+                fail(std::errc::network_unreachable, "the Hysteria 2 detour opened no datagram session");
+            }
+            detail::detour_socket::offer({std::move(session), detour->server, peer});
+            std::optional<detail::detour_connection> connection;
+            try
+            {
+                connection.emplace(io, tls, transform, options.transport);
+            }
+            catch (...)
+            {
+                detail::detour_socket::withdraw();
+                throw;
+            }
+            detail::detour_socket::withdraw();
+            co_return co_await authenticate(std::move(*connection), std::move(peer), std::move(name));
+        }
         auto peer = options.server;
         if (!options.hop_ports.empty())
         {
             peer.port = pick_port();
         }
-        const auto name = options.server_name.empty() ? peer.address : options.server_name;
-        quic_connection connection(io, tls, transform, options.transport);
+        auto name = options.server_name.empty() ? peer.address : options.server_name;
+        co_return co_await authenticate(
+            quic_connection(io, tls, transform, options.transport),
+            std::move(peer),
+            std::move(name)
+        );
+    }
+
+    template <class Connection>
+    pace::task<std::shared_ptr<client_connection>> authenticate(
+        Connection connection,
+        pace::udp::endpoint peer,
+        std::string name
+    )
+    {
         co_await connection.connect(peer, name);
         check_pin(connection);
         // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
         // offers congestion() only on the typed connection (TabNahida/PACE#53). Nothing moves path 0 before the
         // controller is chosen below.
-        auto* congestion = &connection.congestion();
+        congestion_controller* congestion = &connection.congestion();
 
         pace::http::request request;
         request.method = "POST";
@@ -356,10 +428,16 @@ struct client::impl : std::enable_shared_from_this<impl>
     bool closed = false;
     std::vector<pace::channel<bool>> waiters;
     std::size_t opened = 0;
+    std::optional<datagram_transport> detour;
 };
 
 client::client(pace::io_context& io, client_options options)
     : impl_(std::make_shared<impl>(io, std::move(options)))
+{
+}
+
+client::client(pace::io_context& io, client_options options, datagram_transport transport)
+    : impl_(std::make_shared<impl>(io, std::move(options), std::move(transport)))
 {
 }
 

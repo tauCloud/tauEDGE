@@ -1,6 +1,7 @@
 // Wire-format vectors. The UDP message, TCP request and TCP response bytes are those of the reference's
 // core/internal/protocol/proxy_test.go; the Salamander vectors were computed with Python's hashlib.blake2b.
 #include <cstddef>
+#include <random>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -394,4 +395,47 @@ TEST_CASE("hysteria2 Brutal controller")
     CHECK(selected.pacing_rate() == 5'000'000);
     selected.reset_path();
     CHECK(selected.pacing_rate() == 5'000'000);
+}
+
+TEST_CASE("hysteria2 parsers survive random and truncated input")
+{
+    std::mt19937 random(12345);
+    hy2::defragmenter defrag;
+    const hy2::obfuscator obfs("average_password");
+    std::vector<std::byte> valid;
+    hy2::encode_tcp_request(valid, "example.com:443", 40);
+    for (int round = 0; round < 20000; ++round)
+    {
+        std::vector<std::byte> input(random() % 64);
+        for (auto& b : input)
+        {
+            b = static_cast<std::byte>(random());
+        }
+        if (round % 4 == 0 && !input.empty())
+        {
+            // Plausible prefixes reach the deeper branches.
+            input[0] = std::byte{0x44};
+            if (input.size() > 1)
+            {
+                input[1] = std::byte{0x01};
+            }
+        }
+        (void)hy2::parse_tcp_request(input);
+        (void)hy2::parse_tcp_response(input);
+        if (const auto message = hy2::parse_udp_message(input))
+        {
+            (void)hy2::parse_address(message->address);
+            (void)defrag.feed(*message);
+        }
+        auto copy = input;
+        (void)obfs.decode(copy);
+        (void)hy2::detail::get_varint(input);
+    }
+    // Every truncation of a valid request needs more input.
+    for (std::size_t size = 0; size < valid.size(); ++size)
+    {
+        const auto parsed = hy2::parse_tcp_request(std::span(valid).first(size));
+        REQUIRE_FALSE(parsed);
+        CHECK(parsed.error() == hy2::parse_error::need_more);
+    }
 }
