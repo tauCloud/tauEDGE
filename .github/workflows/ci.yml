@@ -226,6 +226,65 @@ jobs:
           xmake f -o build-iossim -p iphoneos -a arm64 --appledev=simulator --target_minver=16.3 -m release --tests=n -y
           xmake build -a -y
 
+  # tauEDGE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
+  # where both ends exist (scripts/interop.sh, everything on 127.0.0.1). The binaries are pinned and checked against
+  # the SHA-256 digests GitHub reports for the release assets. Port 53 is opened to unprivileged sockets for Xray's
+  # udp command, and the Hysteria 2 port hopping cases run over a DNAT'ed range (iptables, sudo). Known failures are
+  # XFAIL in the script with their issues.
+  interop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SING_BOX_VERSION: 1.14.8
+      SING_BOX_SHA256: 6e8f1df4be5a483351e55a2e6ab24e21b7a2c804d2d787a7899c7a969ee9f9b7
+      XRAY_VERSION: 26.11.9
+      XRAY_SHA256: b651f7e1d9966ee2c1b1ee1bf8b52c72771824d3065dce96bbc8bcc19ed95f82
+      HYSTERIA_VERSION: 2.14.0
+      HYSTERIA_SHA256: fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+          actions-cache-folder: .xmake-cache-interop
+      - name: Install GCC 14 and tools
+        run: sudo apt-get update && sudo apt-get install -y g++-14 lsof iptables unzip
+      - name: Build tauedge (release)
+        run: |
+          xmake f -m release --tests=n -y --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
+          xmake build -y tauedge
+      - name: Fetch sing-box, Xray and hysteria
+        run: |
+          set -euo pipefail
+          mkdir -p interop-dl interop-bin
+          cd interop-dl
+          curl -fsSLo sing-box.tar.gz \
+            "https://github.com/SagerNet/sing-box/releases/download/v$SING_BOX_VERSION/sing-box-$SING_BOX_VERSION-linux-amd64.tar.gz"
+          curl -fsSLo xray.zip "https://github.com/XTLS/Xray-core/releases/download/v$XRAY_VERSION/Xray-linux-64.zip"
+          curl -fsSLo hysteria \
+            "https://github.com/HyNetworks/hysteria/releases/download/app/v$HYSTERIA_VERSION/hysteria-linux-amd64"
+          printf '%s  %s\n' "$SING_BOX_SHA256" sing-box.tar.gz "$XRAY_SHA256" xray.zip "$HYSTERIA_SHA256" hysteria \
+            | sha256sum -c -
+          tar -xzf sing-box.tar.gz
+          unzip -q xray.zip xray -d xray
+          install -m 755 "sing-box-$SING_BOX_VERSION-linux-amd64/sing-box" ../interop-bin/sing-box
+          install -m 755 xray/xray ../interop-bin/xray
+          install -m 755 hysteria ../interop-bin/hysteria
+          cd ..
+          interop-bin/sing-box version | head -1
+          interop-bin/xray version | head -1
+          interop-bin/hysteria version | grep Version
+      - name: Interop
+        timeout-minutes: 30
+        env:
+          INTEROP_PORT_HOPPING: "1"
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          # Xray sends UDP to port 53 with the udp command: let the echo there bind without root.
+          sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
+          bash scripts/interop.sh "$binary" interop-bin
+
   # libFuzzer with ASan/UBSan over everything that reads packets from the device (libs/tau_tun/fuzz).
   fuzz:
     runs-on: ubuntu-24.04
