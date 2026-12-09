@@ -3,9 +3,11 @@
 target("tauedge_core")
     set_kind("static")
     add_files("core/*.cpp", "config/*.cpp")
+    add_files("core/outbound/*.cpp")
     -- Headers are included as <edge/<module>/<file>.hpp>.
     add_includedirs("$(projectdir)", {public = true})
     add_deps("tau_proxy", "tau_vpn", {public = true})
+    add_deps("tau_tun", {public = true}) -- direct outbound: bind_to_interface for loop prevention
     add_packages("pace", "glaze", {public = true})
 target_end()
 
