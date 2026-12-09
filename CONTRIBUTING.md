@@ -31,8 +31,15 @@ xmake test
 
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
-`tests/toolchain/` is a standalone probe for platforms where the full build is not available yet
-(Android, iOS): `cd tests/toolchain && xmake f -P . -p <plat> -y && xmake -P .`.
+Mobile builds (see `.github/workflows/ci.yml`; tests are desktop only):
+
+```sh
+xmake f -p android -a arm64-v8a --ndk=/path/to/ndk --ndk_sdkver=30 -m release --tests=n -y && xmake build -a
+xmake f -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y && xmake build -a
+```
+
+On a macOS host, the Android build of OpenSSL (a PACE dependency) runs the host's `ranlib`, which breaks ELF
+archives: put a `ranlib` symlink to the NDK's `llvm-ranlib` first in `PATH` for the first configure.
 
 ## Style
 

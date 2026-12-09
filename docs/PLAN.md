@@ -61,7 +61,7 @@ v3 的变化：
 | [#39](https://github.com/TabNahida/PACE/issues/39) | 原生 TLS：在 record 边界脱离 TLS，交回未处理的传输层字节 | ⏳ XTLS Vision 依赖它 |
 | [#40](https://github.com/TabNahida/PACE/issues/40) | `pace::crypto` 补齐 SHA-1/MD5/SHA-512、BLAKE2s/b、BLAKE3、PBKDF2、AES-ECB/CFB/CBC、XChaCha20-Poly1305、MODP/ECP DH、raw Ed25519、增量哈希 | ⏳ WireGuard、IKEv2、Hy2 Salamander、SS、VMess、frp、VLESS 非 UUID id 依赖它 |
 | [#41](https://github.com/TabNahida/PACE/issues/41) | 包配置暴露 `cxxstandard` | ✅ 已关闭；包配方迁到 `TabNahida/repo-xmake`，tauEDGE 以 `cxxstandard = "cxx23"` 引入 |
-| [#42](https://github.com/TabNahida/PACE/issues/42) | 包支持 `android` / `iphoneos` 安装 | ⏳ 移动端构建依赖它 |
+| [#42](https://github.com/TabNahida/PACE/issues/42) | 包支持 `android` / `iphoneos` 安装 | ✅ 1.0.0；CI 构建 Android 与 iOS |
 
 ### 2.2 直接复用的 PACE 能力
 
@@ -492,7 +492,7 @@ add_requires("glaze")
 - **PACE 编译选项**（M0 核对结果）：
   - `certificate_compression = "brotli"` 已在包配置里暴露并启用。
   - `cxxstandard` 已由 #41 加入，tauEDGE 用 C++23 构建 PACE。
-  - 包还不支持 Android/iOS（#42），这两个平台目前只跑 `tests/toolchain` 的工具链探针。
+  - 包从 1.0.0 起支持 Android/iOS（#42）。CI 构建整个项目和 `libtauedge`：Android arm64-v8a 与 x86_64（API 30，NDK r28c），iOS arm64 真机与模拟器。iOS 最低 16.3，因为 libc++ 的浮点 `std::format` 从 16.3 起才可用。
 - **glaze**（M0 核对结果）：v9.1.0 能读写 TOML，`[[array]]`、嵌套可选表、未知键报错都正常。写出时可选子表输出为行内表。
 
 ---

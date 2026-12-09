@@ -12,5 +12,6 @@ module TauEdge {
     link "z"
     link framework "Security"
     link framework "CoreFoundation"
+    link framework "SystemConfiguration" // tau_tun on macOS; harmless on iOS
     export *
 }

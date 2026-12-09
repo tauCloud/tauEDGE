@@ -20,10 +20,10 @@ jobs:
   # 1. the whole project in debug with its tests;
   # 2. tau_tun on its own (no dependencies) in release, with the privileged test that creates a real TUN
   #    device and runs kernel TCP/UDP through the userspace stack;
-  # 3. on macOS, the iOS toolchain probe.
+  # 3. on macOS, the project for iOS devices and the arm64 simulator.
   build:
     name: build (${{ matrix.os }})
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -108,13 +108,24 @@ jobs:
           & $binary.FullName 1024 1 mtu=9000
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      # The PACE package cannot be installed for iOS yet (TabNahida/PACE#42): check the C++23 + glaze toolchain.
-      - name: iOS toolchain probe
+      # The whole project for iOS, with libtauedge_bundle.a (what a Network Extension links), then a Swift program
+      # that imports platform/ios/module.modulemap and links only the bundle. iOS 16.3 is the oldest whose libc++
+      # formats floating point (std::format). The simulator gets its own package directory: xmake's package hash
+      # ignores --appledev, so it would reuse PACE built for devices.
+      - name: iOS build
         if: runner.os == 'macOS'
-        working-directory: tests/toolchain
         run: |
-          xmake f -P . -p iphoneos -a arm64 -y
-          xmake -P . -y
+          xmake f -o build-ios -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y
+          xmake build -a -y
+          xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.3 -I platform/ios -L build-ios/iphoneos/arm64/release \
+            platform/ios/link_check.swift -o build-ios/link_check
+      - name: iOS simulator build
+        if: runner.os == 'macOS'
+        env:
+          XMAKE_PKG_INSTALLDIR: ${{ runner.temp }}/xmake-iossim-packages
+        run: |
+          xmake f -o build-iossim -p iphoneos -a arm64 --appledev=simulator --target_minver=16.3 -m release --tests=n -y
+          xmake build -a -y
 
   # libFuzzer with ASan/UBSan over everything that reads packets from the device (libs/tau_tun/fuzz).
   fuzz:
@@ -188,9 +199,16 @@ jobs:
             timeout 120 stdbuf -o0 ./tau_tun_tests -tc="full tunnel*" || status=1
             exit $status
 
-  # Same reason as the iOS probe (TabNahida/PACE#42).
-  toolchain-android:
+  # The whole project for Android (API 30, PACE's minimum), and libtauedge.so with the JNI shim, which must export
+  # the C API and the JNI functions and nothing of the static libraries inside it.
+  android:
+    name: android (${{ matrix.arch }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [arm64-v8a, x86_64]
     steps:
       - uses: actions/checkout@v4
       - uses: xmake-io/github-action-setup-xmake@v1
@@ -200,7 +218,19 @@ jobs:
         id: ndk
         with:
           ndk-version: r28c
-      - working-directory: tests/toolchain
+      - name: Configure
         run: |
-          xmake f -P . -p android -a arm64-v8a --ndk=${{ steps.ndk.outputs.ndk-path }} -y
-          xmake -P . -y
+          xmake f -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30 \
+            -m release --tests=n -y
+      - name: Build
+        run: xmake build -a -y
+      - name: Check libtauedge.so exports
+        run: |
+          library=$(find build -type f -name libtauedge.so | head -1)
+          test -n "$library"
+          nm=${{ steps.ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm
+          "$nm" -D --defined-only "$library" | awk '{print $3}' > exports.txt
+          grep -qx tauedge_create exports.txt
+          grep -qx Java_tau_edge_TauEdge_create exports.txt
+          if grep -E '^_ZN(3tau|4pace)' exports.txt; then echo "internal symbols exported"; exit 1; fi
+          ls -l "$library"
