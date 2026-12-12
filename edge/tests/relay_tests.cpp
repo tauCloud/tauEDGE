@@ -6,6 +6,7 @@
 #include <chrono>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <edge/core/outbound/direct.hpp>
@@ -128,6 +129,39 @@ TEST_CASE("relay handler: an idle UDP session times out and closes the client")
             const auto elapsed = std::chrono::steady_clock::now() - start;
             CHECK(elapsed >= 90ms);
             CHECK(elapsed < 2s);
+        }
+    );
+}
+
+TEST_CASE("pump_datagrams: each direction forwards only the received prefix, including empty datagrams")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            using tau::edge::testing::fake_datagram_session;
+            fake_datagram_session client(io), remote(io);
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto done = group.spawn(tau::edge::pump_datagrams(client, remote, 2s));
+                    for (const auto size : {65535U, 1U, 0U, 1400U, 42U})
+                    {
+                        const std::vector<std::byte> upstream(size, std::byte{0xa5});
+                        const std::vector<std::byte> downstream(size, std::byte{0x5a});
+                        client.inject({"127.0.0.1", 1234}, upstream);
+                        remote.inject({"127.0.0.1", 4321}, downstream);
+                        const auto request = co_await remote.next_sent();
+                        const auto reply = co_await client.next_sent();
+                        REQUIRE(request);
+                        REQUIRE(reply);
+                        CHECK(request->payload == upstream);
+                        CHECK(reply->payload == downstream);
+                    }
+                    client.close();
+                    co_await std::move(done);
+                    CHECK(remote.closed());
+                }
+            );
         }
     );
 }

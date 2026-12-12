@@ -369,6 +369,12 @@ named interface.
     DNS through a fake server) and reloads (inbounds added/removed/kept, rules changed under a running session,
     selector choice kept, a failing generation changing nothing);
   - `tun_*`: the engine.
+- The [Gateway capacity check](../scripts/e2e_gateway_capacity.py) runs with either profile on Linux and
+  macOS. It needs at least 1,152 descriptors per process, `ps`, and either `/proc` or `lsof`. Use
+  `python3 -I scripts/e2e_gateway_capacity.py /path/to/tauedge --cycles 3 --reloads 20`.
+  Each cycle fills 1,024 UDP mappings, checks admission and live TCP routing, waits 63 seconds for
+  idle expiry, then verifies descriptor recovery and admission of a previously rejected source.
+  RSS is reported for comparison across runs. Run separately from other network benchmarks.
 - The POSIX loopback scripts take a full `tauedge` executable path. Run them with `python3 -I`.
   [Backend](../scripts/e2e_backend.py) checks policy delivery, lost acknowledgements, crash recovery and
   offline startup. [Archive](../scripts/e2e_archive.py) checks exclusive access, removal and recovery.

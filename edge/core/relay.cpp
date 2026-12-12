@@ -3,10 +3,10 @@
 
 #include <cstddef>
 #include <exception>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <system_error>
-#include <vector>
 
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
@@ -40,14 +40,21 @@ struct pump_state
 
 pace::task<void> forward(pump_state& state, datagram_session& from, datagram_session& to, std::string_view direction)
 {
-    std::vector<std::byte> buffer(max_datagram);
+    // Each mapping has two outstanding receives. Avoid touching 128 KiB of
+    // pages per mapping when only a short prefix is ever filled by receive().
+    auto storage = std::make_unique_for_overwrite<std::byte[]>(max_datagram);
+    const std::span<std::byte> buffer(storage.get(), max_datagram);
     try
     {
         while (true)
         {
             const auto datagram = co_await from.receive(buffer);
+            if (datagram.size > buffer.size())
+            {
+                throw std::length_error("invalid datagram receive size");
+            }
             state.last = clock::now();
-            co_await to.send(datagram.peer, std::span<const std::byte>(buffer).first(datagram.size));
+            co_await to.send(datagram.peer, buffer.first(datagram.size));
         }
     }
     catch (const std::system_error& error)

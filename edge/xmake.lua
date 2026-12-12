@@ -29,7 +29,7 @@ if has_config("tests") then
         set_default(false)
         if has_config("gateway_only") then
             add_files("tests/backend_*tests.cpp", "tests/account_session_tests.cpp", "tests/management_config_tests.cpp")
-            add_files("tests/main.cpp", "tests/gateway_profile_tests.cpp", "tests/node_status_tests.cpp",
+            add_files("tests/main.cpp", "tests/relay_tests.cpp", "tests/gateway_profile_tests.cpp", "tests/node_status_tests.cpp",
                       "tests/gateway_tests.cpp", "tests/gateway_capacity_tests.cpp", "tests/session_tracking_tests.cpp", "tests/rate_limit_tests.cpp",
                       "tests/reverse_proxy_tests.cpp", "tests/tls_passthrough_tests.cpp", "tests/publishing_reload_tests.cpp")
         else
