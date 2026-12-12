@@ -31,7 +31,7 @@ xmake build -a
 xmake test
 ```
 
-If an existing package repository cannot find PACE 1.1.1, run `xmake repo -u tab-repo` and configure again.
+If an existing package repository cannot find PACE 1.2.0, run `xmake repo -u tab-repo` and configure again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
 Mobile builds (see `.github/workflows/ci.yml`; tests are desktop only):

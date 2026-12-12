@@ -1,7 +1,7 @@
 # tau_vpn
 
 IP packet tunnel protocols for tauCloud projects. The C++23 library depends only on
-[PACE 1.1.1](https://github.com/TabNahida/PACE/releases/tag/v1.1.1) for cryptography.
+[PACE 1.2.0](https://github.com/TabNahida/PACE/releases/tag/v1.2.0) for cryptography.
 Namespace `tau::vpn`, xmake target `tau_vpn`. Callers own sockets, timers, address policy and packet delivery.
 
 ## WireGuard

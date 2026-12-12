@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v4）
 
 > tauEDGE 是部署在边缘节点上的 Gateway。最小节点只需要监听端口、应用路由规则、把连接和数据报转给上游。
-> C++23 · xmake · PACE 1.1.1 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.2.0 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是可独立部署的转发节点。** 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)已在本机验收。验收顺序见 [§14](#14-里程碑)。
 
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.1.1）
+## 2. PACE 能力核对（1.2.0）
 
 ### 2.1 已提 issue 的状态
 
@@ -151,7 +151,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 | 优先级 | 协议 | 所在库 | 依赖 |
 |---|---|---|---|
 | M4–M5 | TCP/UDP 转发、HTTP 反向代理与 TLS | `edge/services/gateway` | 会话、路由、DNS |
-| M2 互通 | VLESS + REALITY + Vision | `tau_proxy` | PACE 1.1.1（#38/#39/#56） |
+| M2 互通 | VLESS + REALITY + Vision | `tau_proxy` | PACE 1.2.0（#38/#39/#56） |
 | M2 互通 | AnyTLS | `tau_proxy` | PACE TLS |
 | M2 互通 | Hysteria2（Salamander、端口跳跃、Brutal） | `tau_proxy` | PACE 原生 QUIC |
 | M8 | WireGuard | `tau_vpn` | `pace::crypto` |
@@ -541,7 +541,7 @@ tauEDGE/
 - **互通矩阵**：sing-box、Xray（REALITY/Vision）、官方 hysteria、官方 frp（双向）、wireguard-go/内核 WG、strongSwan 与各系统自带 IKEv2 客户端；Linux CI 用 netns 和容器。
   - M2 已接入：`scripts/interop.sh`（Linux、macOS，全部在 127.0.0.1 上，目标是本地 HTTP 服务、UDP 回显和作为 REALITY dest 的本地 TLS 1.3 服务）和 CI 的 `interop` job（固定 sing-box 1.14.8、Xray 26.11.9、hysteria 2.14.0，校验 SHA-256；放开 53 端口；用 iptables DNAT 测端口跳跃）。每个用例检查 TCP（6 MB 逐字节比对）和 UDP（含 3000 字节回包，回环上不允许丢包）。
   - 通过的互通组合包括 AnyTLS 双向、VLESS REALITY 服务端、普通 TLS 和 TLS 1.3 Vision 双向、Hysteria 2 TCP 与 UDP 双向、分片、Salamander、Brutal、认证与回环跳端口。macOS 验证使用单端口切换客户端 socket，跨端口 DNAT 留给 Linux CI。
-  - PACE 1.1.1 使用 QUIC PING 保活，HTTP/3 移交后由 Hysteria 2 独占数据报。普通 TLS Vision 测试包含内层 TLS 1.3、XUDP 和 udp 命令。
+  - PACE 1.2.0 使用 QUIC PING 保活，HTTP/3 移交后由 Hysteria 2 独占数据报。普通 TLS Vision 测试包含内层 TLS 1.3、XUDP 和 udp 命令。
   - [PACE #59](https://github.com/TabNahida/PACE/issues/59) 已作为常规必过用例。仅在 Hysteria 2 服务端对端未通告 `max_datagram_frame_size` 时按 1200 字节帧上限处理。显式协商的值仍有优先权。外部 HTTP/3 404 检查使用支持 HTTP/3 的 curl 或 [quic-go 检查程序](../scripts/h3check/main.go)。
 - **`tau_tun`**：与内核协议栈对测，跑脚本化的 TCP 行为测试，在丢包、乱序、限速条件下验证。
 - **抗探测**：REALITY 认证失败时的行为要和直连目标站一致。
@@ -558,7 +558,7 @@ tauEDGE/
 |---|---|---|
 | M0 ✅ | 脚手架：C++23 工具链实测、`tau_proxy`/`tau_vpn` 与 `edge/` 骨架、PACE/glaze 包接入、doctest、依赖越界检查、CI、CLA 草案 | 骨架能编译、能跑测试 |
 | M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
-| M2 已验证现有组合 | AnyTLS、VLESS（REALITY 服务端、TLS 1.3 Vision 双向、XUDP）、Hysteria 2 双向，已用 PACE 1.1.1 复测 | 官方客户端特殊模式已通过，REALITY 客户端另行安排 |
+| M2 已验证现有组合 | AnyTLS、VLESS（REALITY 服务端、TLS 1.3 Vision 双向、XUDP）、Hysteria 2 双向，已用 PACE 1.2.0 复测 | 官方客户端特殊模式已通过，REALITY 客户端另行安排 |
 | M3 本地验收 | 精简及完整构建、服务清单、节点装配、分层检查、配置状态、旧代际回收 | 自定义 QUIC detour 回收通过，跨平台回归待验证 |
 | M4 本地验收 | TCP/UDP、轮询与主备、探测、健康状态与热更新 | 队列与客户端超限恢复通过，长时运行与资源峰值待验证 |
 | M5 首批已实现 | TLS 透传、TLS 终结、HTTP/1.1 反向代理、按 SNI 或 Host 和路径发布 | 证书更新、错误回滚、策略拒绝和上游失败已做回环验证 |
@@ -592,5 +592,5 @@ tauEDGE/
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。已锁定 tab-repo 的 1.1.1。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。已锁定 tab-repo 的 1.2.0。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。

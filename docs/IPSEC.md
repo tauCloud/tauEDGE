@@ -29,7 +29,7 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 
 - [`tau::vpn::ikev2`](../libs/tau_vpn/include/tau/vpn/ikev2.hpp) 按 [RFC 7296 §3](https://www.rfc-editor.org/rfc/rfc7296.html#section-3) 处理四种基础交换。裸 IKE 报文可直接交给 `decode`。节点的 NAT-T 端口先按 [RFC 3948 §2](https://www.rfc-editor.org/rfc/rfc3948.html#section-2) 调用 `classify_nat_t`，忽略保活包，去掉 IKE 的四字节零标记，或按 ESP 的 SPI 查找候选入站 SA。分类结果不能证明对端身份。
 - `decode` 的视图借用原始字节，消息上限 65,535 字节、64 个载荷。未知的非关键载荷由调用方跳过，未知关键载荷会返回错误和类型。加密载荷 SK 必须在末尾，`inner` 指示密文中的首个载荷。`encode(header, payloads)` 自动填写长度与链接，输出不带 NAT-T 标记。后续认证应使用原始报文，重新编码会清除保留位。
-- [`tau::vpn::esp`](../libs/tau_vpn/include/tau/vpn/esp.hpp) 用 PACE 1.1.1 的 `pace::crypto::aead` 实现 [RFC 4106](https://www.rfc-editor.org/rfc/rfc4106.html) AES-128/256-GCM，标签长 16 字节。按方向分别构造 `outbound_sa(spi, keymat)` 和 `inbound_sa(spi, keymat)`。SPI 取 256 至 0xffffffff，KEYMAT 由 16 或 32 字节密钥和 4 字节盐拼接。每个方向、每次重建 SA 都要使用独立的新密钥材料，同一 SA 上的操作必须串行执行。
+- [`tau::vpn::esp`](../libs/tau_vpn/include/tau/vpn/esp.hpp) 用 PACE 1.2.0 的 `pace::crypto::aead` 实现 [RFC 4106](https://www.rfc-editor.org/rfc/rfc4106.html) AES-128/256-GCM，标签长 16 字节。按方向分别构造 `outbound_sa(spi, keymat)` 和 `inbound_sa(spi, keymat)`。SPI 取 256 至 0xffffffff，KEYMAT 由 16 或 32 字节密钥和 4 字节盐拼接。每个方向、每次重建 SA 都要使用独立的新密钥材料，同一 SA 上的操作必须串行执行。
 - `seal(packet, next_header)` 封装报文，内层 IPv4 用 4，IPv6 用 41。显式 IV 为 32 位序号向高位补零至 8 字节。序号从 1 开始，耗尽时返回 `rekey_required`，禁止回绕或重用密钥重置序号。`open(packet)` 验证标签后更新 [RFC 4303 §3.4.3](https://www.rfc-editor.org/rfc/rfc4303.html#section-3.4.3) 的 64 包回放窗，丢弃伪造、重复、过旧、填充错误的包和 Next Header 为 59 的伪装包。转发前，调用方还须校验内层 IP、流量选择器和账号授权，并按外层路径 MTU 限制包长。
 
 ## 限定组合的 IKEv2 响应方

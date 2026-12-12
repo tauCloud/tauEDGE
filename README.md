@@ -3,7 +3,7 @@
 tauEDGE forwards TCP connections and UDP datagrams to configured upstreams, publishes HTTP services and
 routes TLS by server name. The full build also includes proxy protocols, reverse tunnels, opt-in VPN
 services and a TUN client SDK.
-Built with C++23, xmake and [PACE 1.1.1](https://github.com/TabNahida/PACE/releases/tag/v1.1.1).
+Built with C++23, xmake and [PACE 1.2.0](https://github.com/TabNahida/PACE/releases/tag/v1.2.0).
 
 To forward encrypted datagrams to an existing VPN server, use the UDP gateway. The upstream server keeps
 its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the full CLI. [WireGuard](docs/WIREGUARD.md)
