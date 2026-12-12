@@ -194,6 +194,66 @@ TEST_CASE("IKEv2 SK: authenticate all bytes, handle arbitrary padding, reject ma
     CHECK_FALSE(sender.seal(probe, std::array{payload_view{payload_type::vendor_id, large}}));
 }
 
+TEST_CASE("IKEv2 responder: choose one complete proposal, verify alternatives and canonicalize its reply")
+{
+    const auto decoded = decode(init_request).value();
+    auto select = [&](bytes offer, bytes expected)
+    {
+        auto inner = decoded.payloads;
+        inner.front().body = offer;
+        psk_responder responder(aes_gcm_16::aes_128, spi_r, peer);
+        const auto request = encode(decoded.header, inner).value();
+        auto reply = responder.respond_init(request);
+        if (expected.empty())
+        {
+            CHECK_FALSE(reply);
+            return;
+        }
+        REQUIRE(reply);
+        auto result = decode(reply->packet);
+        REQUIRE(result);
+        CHECK(std::ranges::equal(result->payloads.front().body, expected));
+        auto retry = responder.respond_init(request);
+        REQUIRE(retry);
+        CHECK(retry->retransmission);
+        CHECK(std::ranges::equal(reply->packet, retry->packet));
+    };
+
+    const auto selected = hex("00000024020100030300000c01000014800e008003000008020000050000000804000013");
+    // The first proposal only offers AES-256. The second reverses transform order,
+    // offers two PRFs and two key lengths, and sets reserved bits in the matching PRF.
+    const auto choices =
+        hex("02000024010100030300000c01000014800e010003000008020000050000000804000013"
+            "00000038020100050300000804000013030000080200000603ff000802ff0005"
+            "0300000c01000014800e01000000000c01000014800e0080");
+    select(choices, selected);
+    const auto none = hex("0000002c010100040300000c01000014800e0080030000080200000503000008030000000000000804000013");
+    select(none, none);
+    auto separate_integrity = none;
+    separate_integrity[35] = std::byte{12};
+    select(separate_integrity, {});
+
+    auto mixed = choices;
+    mixed[36 + 8 + 7] = std::byte{20}; // Only the wrong-width proposal has group 19.
+    select(mixed, {});
+    auto first = choices;
+    first[18] = std::byte{};
+    first[19] = std::byte{128};
+    select(first, decoded.payloads[0].body);
+    for (auto i : {36U, 39U, 40U, 43U, 44U, 47U, 71U})
+    {
+        auto bad = first;
+        bad[i] ^= std::byte{1};
+        select(bad, {}); // A valid first proposal must not hide malformed trailing structures.
+    }
+    auto truncated = first;
+    truncated.pop_back();
+    select(truncated, {});
+    auto unknown = choices;
+    unknown[36 + 8 + 8 + 4] = std::byte{42};
+    select(unknown, {});
+}
+
 TEST_CASE("IKEv2 responder: reject invalid settings, proposals, groups, nonces and an off-curve peer")
 {
     constexpr auto aes = aes_gcm_16::aes_128;

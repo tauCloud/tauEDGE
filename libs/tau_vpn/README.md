@@ -26,8 +26,10 @@ initial IKE and first Child SA keys for HMAC-SHA-256 with AES-GCM-16. [`ike_sk`]
 protects and opens a single SK envelope, including authenticated inner payload parsing.
 
 [`ikev2::psk_responder`](include/tau/vpn/ike_responder.hpp) handles one initial exchange for a pinned peer.
-It accepts one fixed proposal with AES-128/256-GCM-16, HMAC-SHA-256 and ECP-256, checks ID_KEY_ID and
-PSK AUTH, and caches exact retransmissions. By default it declines the first Child SA. An explicit
+It selects the first proposal matching the configured AES-128/256-GCM-16 width, HMAC-SHA-256 and
+ECP-256. Both IKE and ESP accept alternatives within a proposal and return the chosen proposal number.
+The responder checks ID_KEY_ID and PSK AUTH, and caches exact retransmissions. By default it
+declines the first Child SA. An explicit
 `first_child_policy` can authorize one tunnel-mode ESP pair for a fixed IPv4 or IPv6 host at each end.
 The AES-GCM-16 width and both single-host selectors must match. A zero configured initiator SPI
 accepts the authenticated peer’s non-reserved SPI. Check `has_child()` before using `seal_ip` and `open_ip`.

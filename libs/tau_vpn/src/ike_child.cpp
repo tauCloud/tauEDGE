@@ -1,7 +1,8 @@
 #include "ike_child.hpp"
 
+#include "ike_proposal.hpp"
+
 #include <algorithm>
-#include <array>
 #include <stdexcept>
 #include <utility>
 
@@ -27,35 +28,6 @@ bool unicast(bytes ip)
     // Exclude unspecified, loopback, IPv4-compatible and IPv4-mapped addresses.
     return !std::ranges::all_of(ip.first(10), [](std::byte b) { return b == std::byte{}; })
            || (detail::load_be<std::uint16_t>(ip, 10) != 0 && detail::load_be<std::uint16_t>(ip, 10) != 0xffff);
-}
-
-std::array<std::byte, 32> proposal(aes_gcm_16 cipher, std::uint32_t spi)
-{
-    constexpr std::array<std::uint8_t, 32> shape{
-        0, 0, 0, 32, 1, 3, 4, 2,  0,    0,  0, 0, // One ESP proposal with a four-byte SPI
-        3, 0, 0, 12, 1, 0, 0, 20, 0x80, 14, 0, 0, // ENCR_AES_GCM_16
-        0, 0, 0, 8,  5, 0, 0, 0,                  // No extended sequence numbers
-    };
-    std::array<std::byte, 32> result{};
-    std::ranges::copy(std::as_bytes(std::span(shape)), result.begin());
-    detail::store_be(result, 8, spi);
-    detail::store_be(result, 22, static_cast<std::uint16_t>(cipher));
-    return result;
-}
-
-bool matches_proposal(bytes offer, aes_gcm_16 width, std::uint32_t spi)
-{
-    std::array<std::byte, 32> normalized{};
-    if (offer.size() != normalized.size())
-    {
-        return false;
-    }
-    std::ranges::copy(offer, normalized.begin());
-    for (const auto offset : {1U, 13U, 17U, 25U, 29U})
-    {
-        normalized[offset] = std::byte{};
-    }
-    return normalized == proposal(width, spi);
 }
 
 std::vector<std::byte> selector(bytes ip)
@@ -152,15 +124,18 @@ std::expected<wire::child_selection, wire::child_notify> wire::select_child(
     bytes tsr
 )
 {
-    const auto spi = offer.size() >= 12 ? detail::load_be<std::uint32_t>(offer, 8) : 0;
-    if (!policy || spi < 256 || (policy->initiator_spi && spi != policy->initiator_spi)
-        || !matches_proposal(offer, policy->cipher, spi))
+    if (!policy)
+    {
+        return std::unexpected(child_notify::no_proposal_chosen);
+    }
+    auto choice = select_proposal(offer, policy->cipher, esp_spis{policy->initiator_spi, policy->responder_spi});
+    if (!choice)
     {
         return std::unexpected(child_notify::no_proposal_chosen);
     }
     child_selection result{
-        spi,
-        proposal(policy->cipher, policy->responder_spi),
+        choice->peer_spi,
+        std::move(choice->response),
         selector(policy->initiator_ip),
         selector(policy->responder_ip)
     };

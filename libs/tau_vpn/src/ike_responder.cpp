@@ -1,6 +1,7 @@
 #include <pace/crypto/key_exchange.hpp>
 #include "ike_child.hpp"
 #include "ike_nat.hpp"
+#include "ike_proposal.hpp"
 
 #include <algorithm>
 #include <array>
@@ -61,37 +62,6 @@ secret_buffer auth_mac(bytes psk, const signed_octets& input)
     mac.update(input.peer_nonce);
     mac.update(id_hash);
     return mac.finish();
-}
-
-// One proposal with three transforms in ENCR, PRF, DH order. A separate INTEG transform is forbidden.
-std::array<std::byte, 36> proposal(aes_gcm_16 width)
-{
-    constexpr std::array<std::uint8_t, 36> layout{
-        0, 0, 0, 36, 1, 1, 0, 3,                  // Proposal #1, Protocol IKE, no SPI
-        3, 0, 0, 12, 1, 0, 0, 20, 0x80, 14, 0, 0, // AES-GCM-16, TV Key Length
-        3, 0, 0, 8,  2, 0, 0, 5,                  // PRF_HMAC_SHA2_256
-        0, 0, 0, 8,  4, 0, 0, 19,                 // ECP-256
-    };
-    std::array<std::byte, 36> result{};
-    std::ranges::copy(std::as_bytes(std::span(layout)), result.begin());
-    detail::store_be(result, 18, static_cast<std::uint16_t>(width));
-    return result;
-}
-
-bool matches_proposal(bytes input, const std::array<std::byte, 36>& selected)
-{
-    if (input.size() != selected.size())
-    {
-        return false;
-    }
-    std::array<std::byte, 36> normalized{};
-    std::ranges::copy(input, normalized.begin());
-    // Proposal and Transform reserved octets are ignored on receipt and cleared in the reply.
-    for (const auto offset : {1U, 9U, 13U, 21U, 25U, 29U, 33U})
-    {
-        normalized[offset] = std::byte{};
-    }
-    return normalized == selected;
 }
 
 template <std::size_t N>
@@ -200,12 +170,11 @@ std::optional<handshake_reply> psk_responder::respond_init(bytes request, std::o
     {
         return std::nullopt;
     }
-    const auto selected = proposal(cipher_);
+    const auto selected = wire::select_proposal(message->payloads[0].body, cipher_);
     const auto ke = message->payloads[1].body;
     const auto ni = message->payloads[2].body;
-    if (!matches_proposal(message->payloads[0].body, selected) || ke.size() != 4 + 64
-        || detail::load_be<std::uint16_t>(ke, 0) != static_cast<std::uint16_t>(group) || ni.size() < 16
-        || ni.size() > 256)
+    if (!selected || ke.size() != 4 + 64 || detail::load_be<std::uint16_t>(ke, 0) != static_cast<std::uint16_t>(group)
+        || ni.size() < 16 || ni.size() > 256)
     {
         return std::nullopt;
     }
@@ -237,7 +206,7 @@ std::optional<handshake_reply> psk_responder::respond_init(bytes request, std::o
     const auto spi_i = message->header.initiator_spi;
     auto keys = derive_ike_keys(cipher_, {ni, nr, spi_i, spi_r_, shared});
     std::vector<payload_view> payloads{
-        payload_view{payload_type::sa, selected},
+        payload_view{payload_type::sa, selected->response},
         payload_view{payload_type::ke, response_ke},
         payload_view{payload_type::nonce, nr},
     };

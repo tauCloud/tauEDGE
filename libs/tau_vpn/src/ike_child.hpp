@@ -1,6 +1,6 @@
 #pragma once
 
-#include <array>
+#include <cstdint>
 #include <expected>
 #include <span>
 #include <vector>
@@ -12,7 +12,7 @@ namespace tau::vpn::ikev2::wire
 struct child_selection
 {
     std::uint32_t initiator_spi;
-    std::array<std::byte, 32> proposal;
+    std::vector<std::byte> proposal;
     std::vector<std::byte> tsi;
     std::vector<std::byte> tsr;
 };

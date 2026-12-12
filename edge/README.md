@@ -140,7 +140,7 @@ The full CLI can also run an [IKEv2 responder](../docs/IPSEC.md) on a single UDP
 `vpn` and `vnet`, then configure `[ikev2]` and reciprocal `[[ikev2.peers]]` entries as in the
 [two-device example](../examples/ikev2.toml). Each device needs its own identity, PSK file and fixed
 host address. ESP forwarding is limited to the configured partner in the same account and address family.
-The prototype supports a single proposal and host selectors. Online rekeying, certificate authentication,
+The prototype chooses the configured suite from one or more proposals and requires exact host selectors. Online rekeying, certificate authentication,
 EAP and interoperability with standard VPN clients remain open. Reload to rotate PSKs
 in place. Changed peers must reconnect. Other configuration changes require a restart.
 

@@ -37,9 +37,11 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 [`psk_responder`](../libs/tau_vpn/include/tau/vpn/ike_responder.hpp) 每个实例维护一对身份的一次初始交换和后续受限的控制请求。**默认拒绝附带的 Child SA**。调用方可显式允许这对身份在指定的两个单主机地址之间建立一对 ESP 安全关联。库不创建套接字、不直接向网络转发报文。
 
 1. 用 `psk_responder(cipher, responder_spi, peer)` 创建实例。调用方分配唯一、非零的新响应方 SPI。`peer` 提供双方的 `ID_KEY_ID` 原始值（各 1 至 256 字节，不含类型和保留字段）及独立的随机 PSK（32 至 256 字节）。长度检查无法判断熵，不能直接填口令。对同一实例串行调用。
-2. `respond_init(request, endpoints)` 接收去掉 NAT-T 标记的原始 `IKE_SA_INIT` 请求，载荷以 `SA, KE, Ni` 开头，可附加非关键状态通知和厂商 ID。按 [RFC 7296 §3.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.3) 只匹配编号 1 的单个 IKE 提案，依次为 `ENCR_AES_GCM_16`（TV 格式 Key Length 与预设的 128 或 256 位相同）、`PRF_HMAC_SHA2_256`、ECP-256（组 19）。不接受额外变换或候选项。PACE 验证 [ECP 公钥](https://www.rfc-editor.org/rfc/rfc5903.html#section-7)，生成临时密钥对，响应方另生成 32 字节 Nr。此时尚未验证对端身份。
+2. `respond_init(request, endpoints)` 接收去掉 NAT-T 标记的原始 `IKE_SA_INIT` 请求，载荷以 `SA, KE, Ni` 开头，可附加非关键状态通知和厂商 ID。按 [RFC 7296 §3.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.3) 选择首个完整匹配的 IKE 提案，所需变换为 `ENCR_AES_GCM_16`（TV 格式 Key Length 与预设的 128 或 256 位相同）、`PRF_HMAC_SHA2_256`、ECP-256（组 19）。同类候选可以重复，变换顺序不限。PACE 验证 [ECP 公钥](https://www.rfc-editor.org/rfc/rfc5903.html#section-7)，生成临时密钥对，响应方另生成 32 字节 Nr。此时尚未验证对端身份。
 3. `respond_auth(request)` 只处理 SPI 对应、由发起方发送、消息 ID 为 1 的 `IKE_AUTH` 请求，密文内须依次为 `IDi, [IDr], AUTH, SA, TSi, TSr`。可选的 IDr 必须与本地身份匹配。验证 SK 后，检查固定身份并校验 PSK AUTH。成功时返回加密的 `IDr, AUTH` 和 Child SA 协商结果。按 [RFC 7296 §1.2](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.2)，附带的 Child SA 可单独失败。应检查 `has_child()` 再收发 ESP。
 4. 无响应时接口返回 `std::nullopt`。首次通过 SK 校验和载荷解析、且首部符合预期的认证请求会用掉本次机会，即使身份或 PSK 校验失败也需重新握手。最近一次成功交换的逐字节相同请求返回缓存结果并标记 `retransmission`，同一消息 ID 的其他报文不能替换缓存。`packet` 借用响应方实例的存储，请在下一次新交换前使用或复制。调用方负责端点绑定、并发和速率上限、超时回收及报文发送。
+
+**提案选择**。[解析与选择实现](../libs/tau_vpn/src/ike_proposal.cpp)逐个检查 IKE 和 ESP 提案的编号、长度、变换数量、链尾标记和属性边界。即使已找到可用组合，结构损坏的后续提案也会使整个 SA 失效。每个提案独立匹配，不能从不同提案拼凑参数。同一类型有多个候选时只取符合配置的一项。AEAD 可省略 INTEG，或显式提供一次 NONE。无法满足的变换类型淘汰当前提案。响应保留被选编号，清零保留字段，按 [RFC 7296 §3.3.6](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.3.6) 仅返回所选变换和属性。
 
 **共享监听器的身份查找**。也可先用 `psk_responder(cipher, responder_spi)` 初始化。完成初始交换后，用 `pending_identity(auth_request)` 取得不含头部的 `ID_KEY_ID` 原始值。此时发起方只证明了其持有临时密钥，**身份提示不能用来授权**。调用方据此查找预配置的身份、PSK 和流量策略，再一次性调用 `bind_peer(peer, policy)`。`respond_auth` 会重新验证密文、身份、PSK 和提案。已有身份绑定的实例无需再绑定。
 
@@ -62,7 +64,7 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 ```
 
 - 只支持隧道模式。地址为网络字节序的 4 或 16 字节，必须同族且不同。拒绝未指定地址、回环、组播和映射的 IPv4 地址等。ESP SPI 各为 256 至 0xffffffff，调用方保证本端入站 SPI 在有效期内唯一。请求携带发起方的入站 SPI，响应填写响应方的入站 SPI。`initiator_spi` 为 0 时，从已验证身份的请求中读取该值，仍会拒绝报文中小于 256 的 SPI。非零时必须精确匹配。两方向分别使用独立密钥。
-- ESP 仅接受编号 1 的单个提案，变换依次为 `ENCR_AES_GCM_16`（TV Key Length 为策略指定的 128 或 256 位）和 `NO_ESN`。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。不接受网段、多个选择器或自动缩小范围。选择器不匹配返回 `TS_UNACCEPTABLE`。
+- ESP 选择首个包含以下变换且 SPI 符合策略的提案，要求 `ENCR_AES_GCM_16`（TV Key Length 为策略指定的 128 或 256 位）和 `NO_ESN`。使用所选提案的发起方 SPI，回复本端分配的 SPI。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。不接受网段、多个选择器或自动缩小范围。选择器不匹配返回 `TS_UNACCEPTABLE`。
 - 身份和策略均通过时，响应中附带选中的 `SA, TSi, TSr`。首次安装后，逐字节重传只取回缓存，不重置序号或回放窗。`seal_ip(packet)` 检查响应方到发起方的地址后封装 ESP，`open_ip(packet)` 验证 ESP 和回放窗，再核对内层协议及发起方到响应方的地址。收发均只接受直接承载 TCP、UDP 或 ICMP 的未分片 IP 报文，拒绝 IPv4 选项和 IPv6 扩展头。检查 IP 长度、IPv4 头校验和及基本传输层长度，传输层校验和留给协议栈。
 - `open_ip` 遇到无效输入返回空值。`seal_ip` 返回 `not_established`、`invalid_packet`、`packet_too_large` 或 `rekey_required` 时不得发送。调用方控制实际路径 MTU、有效期和流量上限。需要换钥时须停止使用旧实例并重新握手，尚不支持在线换钥。
 
@@ -102,6 +104,6 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 go run scripts/ikev2-interop/main.go /path/to/tauedge
 ```
 
-[联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD 和两类删除。IPv4 另检查 2 秒空闲过期、仅删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。若本机没有 IPv6 回环，脚本会显示跳过 IPv6 的原因。Linux 和 macOS 无需 TUN 或管理员权限。
+[联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD 和两类删除。IPv4 另检查 2 秒空闲过期、仅删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。若本机没有 IPv6 回环，脚本会显示跳过 IPv6 的原因。Linux 和 macOS 无需 TUN 或管理员权限。
 
-待实现多提案协商、网段选择器、证书和 EAP、在线换钥、主动保活与存活探测、MOBIKE 及扩展序号。尚需使用标准 VPN 客户端和服务端分别完成互通验收。
+待实现更多密码套件、网段选择器、证书和 EAP、在线换钥、主动保活与存活探测、MOBIKE 及扩展序号。尚需使用标准 VPN 客户端和服务端分别完成互通验收。

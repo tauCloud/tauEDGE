@@ -190,8 +190,17 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	initiator := join(random(8), u64(0))
 	nonce := random(32)
 	sa := unhex("00000024010100030300000c01000014800e010003000008020000050000000804000013")
+	offer := sa
+	if id == "bob" {
+		// The first suite only offers AES-128. In proposal 2, group 19 comes
+		// first, followed by two candidate PRFs and both GCM key sizes.
+		sa[4] = 2
+		offer = unhex("02000024010100030300000c01000014800e008003000008020000050000000804000013" +
+			"0000003802010005030000080400001303000008020000060300000802000005" +
+			"0300000c01000014800e00800000000c01000014800e0100")
+	}
 	ke := join(u32(19<<16), key.PublicKey().Bytes()[1:])
-	body := join(payload(34, sa), payload(40, ke), payload(41, nonce),
+	body := join(payload(34, offer), payload(40, ke), payload(41, nonce),
 		payload(41, nat(initiator, 16388, c.conn.LocalAddr())), payload(0, nat(initiator, 16389, c.conn.RemoteAddr())))
 	init := join(header(initiator, 33, 34, 8, 0, len(body)), body)
 	response := c.ike(init)
@@ -215,10 +224,17 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	c.rxSPI = random(4)
 	c.rxSPI[0] |= 128
 	proposal := func(spi []byte) []byte {
-		return join(unhex("0000002001030402"), spi, unhex("0300000c01000014800e01000000000805000000"))
+		return join(unhex("00000020"), []byte{sa[4], 3, 4, 2}, spi, unhex("0300000c01000014800e01000000000805000000"))
+	}
+	espOffer := proposal(c.rxSPI)
+	if id == "bob" {
+		// Use distinct SPIs. The compatible proposal offers ESN and NO_ESN.
+		// Successful data transfer confirms use of the SPI from that proposal.
+		espOffer = join(unhex("0200002001030402010203040300000c01000014800e00800000000805000000"),
+			unhex("0000002802030403"), c.rxSPI, unhex("030000080500000103000008050000000000000c01000014800e0100"))
 	}
 	selectors := join(payload(45, selector(c.ip)), payload(0, selector(c.target)))
-	clear := join(payload(39, idi), payload(33, auth), payload(44, proposal(c.rxSPI)), selectors)
+	clear := join(payload(39, idi), payload(33, auth), payload(44, espOffer), selectors)
 	c.authRequest = c.sk(35, 1, 35, clear)
 	if !valid {
 		c.write(join(u32(0), c.authRequest))

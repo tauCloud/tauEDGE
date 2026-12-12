@@ -97,7 +97,7 @@ public:
     psk_responder(const psk_responder&) = delete;
     psk_responder& operator=(const psk_responder&) = delete;
 
-    /// Single IKE proposal: AES-GCM-16 with the configured width, PRF_HMAC_SHA2_256 and ECP-256.
+    /// Select a single offered suite containing the configured AES-GCM-16 width, PRF_HMAC_SHA2_256 and ECP-256.
     /// Success alone does not authenticate the initiator. Only byte-identical retries receive a cached reply.
     [[nodiscard]] std::optional<handshake_reply> respond_init(
         std::span<const std::byte> request,
@@ -116,7 +116,7 @@ public:
     [[nodiscard]] bool bind_peer(const psk_peer& peer, const first_child_policy& policy);
 
     /// Requires SK{IDi, [IDr], AUTH, SA, TSi, TSr}, message ID 1. Verifies the configured identity and PSK,
-    /// then accepts only an exact match for the optional ESP proposal and both host selectors.
+    /// then requires a compatible ESP proposal and both exact host selectors.
     /// The first well-formed authenticated SK for the expected exchange consumes the attempt even if peer AUTH fails.
     [[nodiscard]] std::optional<handshake_reply> respond_auth(std::span<const std::byte> request);
 
