@@ -163,7 +163,15 @@ tauedge archive -c /etc/tauedge/node.toml --period 202611 --output /var/lib/taue
 
 ### 离线恢复已归档的账期
 
-先正常停机并备份当前账本。以下命令把一个完整的历史账期恢复到导出它的原账本，保留归档文件。输入路径相对于命令工作目录，账期取自文件，无需再指定。
+先正常停机并备份当前账本及同目录的 `.lock` 文件。输入路径相对于命令工作目录，账期取自文件。可先用 `--dry-run` 预检。
+
+```sh
+tauedge restore -c /etc/tauedge/node.toml --input /var/lib/tauedge/history/202611.json --dry-run
+```
+
+预检独占已有锁文件，检查归档与收据，在内存中合并全部记录并按正式格式序列化。成功时显示账期、即将恢复的记录数与恢复后账本的总字节数。预检不会创建或改写文件，也不会消耗收据。锁文件缺失或为空时预检会拒绝，请核对备份。预检结束即释放锁，不预留磁盘空间，也无法确认目标目录的写入、替换和同步能否成功。
+
+核对结果后，去掉 `--dry-run` 执行恢复。节点重新获取锁并完整校验当时的账本与归档。恢复成功后保留原归档文件。
 
 ```sh
 tauedge restore -c /etc/tauedge/node.toml --input /var/lib/tauedge/history/202611.json
@@ -202,7 +210,7 @@ python3 scripts/e2e_backend.py /path/to/tauedge
 
 脚本还会在重启时切换账期，确认跨期重放、历史分行、账期回退保护以及绑定失败时保留原账本。
 
-[归档与恢复验收脚本](../scripts/e2e_archive.py) 仅在临时目录中使用本地回环 SOCKS 节点，检查跨期记账、独占锁、拒绝旧版或损坏的归档、一次性收据、重复导入保护及重启后用量。
+[归档与恢复验收脚本](../scripts/e2e_archive.py) 仅在临时目录中使用本地回环 SOCKS 节点，检查跨期记账、独占锁、拒绝旧版或损坏的归档、一次性收据、预检大小与正式结果一致、重复导入保护及重启后用量。在 macOS 和 Linux 上还通过子进程的文件大小限制模拟短写，分别覆盖归档写入中断、归档已发布但账本替换失败、恢复写入中断。脚本检查原账本和收据不变，并在解除限制后重试。这些测试没有实际耗尽磁盘或模拟断电。
 
 ```sh
 python3 scripts/e2e_archive.py /path/to/tauedge

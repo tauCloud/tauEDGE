@@ -747,13 +747,22 @@ TEST_CASE("ledger restore: acknowledged history joins a newer pending batch with
         state.checkpoint({newest});
         state.set_policy("keep encrypted");
         const auto before = contents(path);
+        CHECK_THROWS_AS((void)ledger::preview_restore(path, "edge", url, archive), std::system_error);
         CHECK_THROWS_AS((void)ledger::restore_period(path, "edge", url, archive), std::system_error);
         CHECK(contents(path) == before);
     }
+    const auto before = contents(path);
+    const auto preview = ledger::preview_restore(path, "edge", url, archive);
+    CHECK(preview.period == 1);
+    CHECK(preview.records == 2);
+    CHECK(contents(path) == before);
+    CHECK(contents(archive) == original);
     REQUIRE(ledger::restore_period(path, "edge", url, archive) == 2);
     CHECK(contents(archive) == original);
     const auto restored = contents(path);
+    CHECK(preview.file_bytes == restored.size());
     CHECK_FALSE(restored.contains("archive_receipts"));
+    CHECK_THROWS((void)ledger::preview_restore(path, "edge", url, archive));
     CHECK_THROWS((void)ledger::restore_period(path, "edge", url, archive));
     CHECK(contents(path) == restored);
     ledger state(path, "edge", url);
@@ -769,6 +778,52 @@ TEST_CASE("ledger restore: acknowledged history joins a newer pending batch with
     auto changed = a;
     ++changed.sessions;
     CHECK_THROWS_AS(state.checkpoint({changed, b, newest}), std::invalid_argument);
+}
+
+TEST_CASE("ledger restore preview: read-only checks never create or repair files or reserve a receipt")
+{
+    temp_directory dir;
+    const auto path = dir.path() / "usage";
+    const auto lock = dir.path() / "usage.lock";
+    const auto archive = dir.path() / "legacy";
+    const auto preview = [&] { return ledger::preview_restore(path, "edge", "", archive); };
+    CHECK_THROWS((void)preview());
+    CHECK(fs::is_empty(dir.path()));
+    {
+        ledger original(path, "edge");
+        original.checkpoint({{"team", "phone", "in", "alice", 1, 2, 3}});
+        original.set_billing_period(1);
+    }
+    REQUIRE(ledger::archive_period(path, "edge", "", 0, archive) == 1);
+    const auto before = contents(path);
+    const auto original = contents(archive);
+    const auto projected = preview();
+    CHECK(projected.period == 0);
+    CHECK(projected.records == 1);
+    CHECK(preview().file_bytes == projected.file_bytes);
+    CHECK_THROWS((void)ledger::preview_restore(path, "other", "", archive));
+    CHECK_THROWS((void)ledger::preview_restore(path, "edge", "https://other.test", archive));
+    CHECK(contents(path) == before);
+    CHECK(contents(archive) == original);
+
+    // Simulate an incomplete backup. Preview must not create a missing marker or initialize an empty one.
+    REQUIRE(fs::remove(lock));
+    CHECK_THROWS((void)preview());
+    CHECK_FALSE(fs::exists(lock));
+    dir.write("usage.lock", "");
+    CHECK_THROWS((void)preview());
+    CHECK(contents(lock).empty());
+    CHECK(contents(path) == before);
+    CHECK(contents(archive) == original);
+
+    // A real restore verifies the latest archive even after an earlier successful preview.
+    dir.write("usage.lock", "1");
+    dir.write("legacy", original + " ");
+    CHECK_THROWS((void)ledger::restore_period(path, "edge", "", archive));
+    CHECK(contents(path) == before);
+    dir.write("legacy", original);
+    REQUIRE(ledger::restore_period(path, "edge", "", archive) == 1);
+    CHECK(fs::file_size(path) == projected.file_bytes);
 }
 
 TEST_CASE("ledger restore: legacy and numeric periods are independent, ordered and excluded from the current quota")
@@ -906,6 +961,7 @@ TEST_CASE("ledger restore: a filled record budget leaves the receipt and active 
         journal.checkpoint(std::move(rows));
     }
     const auto before = contents(path);
+    CHECK_THROWS_AS((void)ledger::preview_restore(path, "edge", "", archive), std::length_error);
     CHECK_THROWS_AS((void)ledger::restore_period(path, "edge", "", archive), std::length_error);
     CHECK(contents(path) == before);
     CHECK(before.contains("archive_receipts"));
@@ -945,6 +1001,7 @@ TEST_CASE("ledger restore: archive invariants still apply after recomputing both
         const auto bound = change_field(snapshot, digest(exported), digest(invalid));
         dir.write("usage", bound);
         dir.write("history", invalid);
+        CHECK_THROWS((void)ledger::preview_restore(path, "edge", url, archive));
         CHECK_THROWS((void)ledger::restore_period(path, "edge", url, archive));
         CHECK(contents(path) == bound);
     }

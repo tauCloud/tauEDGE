@@ -356,16 +356,27 @@ void verify_archive(const fs::path& file, std::string_view expected)
 
 struct ledger::storage
 {
-    storage(fs::path path, std::string node_id, std::string_view reporting_url, bool allow_create = true)
-        : file(prepare(std::move(path), node_id, allow_create))
-        , lock(fs::path(file) += ".lock", local_file::mode::lock, "ledger")
+    enum class access
+    {
+        runtime,
+        offline,
+        preview
+    };
+
+    storage(fs::path path, std::string node_id, std::string_view reporting_url, access mode = access::runtime)
+        : file(prepare(std::move(path), node_id, mode == access::runtime))
+        , lock(
+              fs::path(file) += ".lock",
+              mode == access::preview ? local_file::mode::editor : local_file::mode::lock,
+              "ledger"
+          )
     {
         footprint usage;
         const auto status = fs::symlink_status(file);
         // Keep a stable marker even when the data inode is replaced by a checkpoint.
         const bool first_start = lock.size() == 0;
         const auto destination = reporting_url.empty() ? std::string{} : checksum(reporting_url);
-        if (allow_create && !fs::exists(status) && first_start)
+        if (mode == access::runtime && !fs::exists(status) && first_start)
         {
             current.node_id = std::move(node_id);
             current.reporting_url_sha256 = destination;
@@ -385,9 +396,13 @@ struct ledger::storage
         }
         if (first_start)
         {
+            if (mode == access::preview)
+            {
+                throw std::runtime_error("ledger: restore preview requires an initialized lock file");
+            }
             lock.write_and_sync("1");
         }
-        if (allow_create)
+        if (mode == access::runtime)
         {
             warn_capacity(usage);
         }
@@ -471,7 +486,7 @@ std::size_t ledger::archive_period(
 {
     output = absolute_path(std::move(output));
     // Keep the node's exclusive lock from loading the source up to and including the final directory sync.
-    storage owner(std::move(file), std::move(node_id), reporting_url, false);
+    storage owner(std::move(file), std::move(node_id), reporting_url, storage::access::offline);
     auto& state = owner.current;
     if (period >= state.billing_period.value_or(0))
     {
@@ -537,16 +552,16 @@ std::size_t ledger::archive_period(
     return archive.records.size();
 }
 
-std::size_t ledger::restore_period(fs::path file, std::string node_id, std::string_view reporting_url, fs::path input)
+namespace
 {
-    input = absolute_path(std::move(input));
-    storage owner(std::move(file), std::move(node_id), reporting_url, false);
-    auto& state = owner.current;
+// Merge only into the caller's private snapshot. Preview and publication must apply exactly the
+// same checks, including one-time receipt binding and any existing pending acknowledgement.
+std::pair<std::uint64_t, std::size_t> merge_archive(snapshot& state, const local_file& source)
+{
     if (!state.archive_receipts)
     {
         throw std::invalid_argument("ledger: no outstanding archive receipts");
     }
-    const local_file source(input, local_file::mode::reader, "ledger archive");
     std::string digest;
     auto archive = decode_document<ledger_format::period_archive>(source.read(max_file_bytes), &digest);
     if (archive.version != 2 || archive.node_id != state.node_id
@@ -594,10 +609,36 @@ std::size_t ledger::restore_period(fs::path file, std::string node_id, std::stri
     {
         state.archive_receipts.reset();
     }
+    return {archive.period, archive.records.size()};
+}
+} // namespace
+
+restore_preview ledger::preview_restore(
+    fs::path file,
+    std::string node_id,
+    std::string_view reporting_url,
+    fs::path input
+)
+{
+    input = absolute_path(std::move(input));
+    storage owner(std::move(file), std::move(node_id), reporting_url, storage::access::preview);
+    const local_file source(input, local_file::mode::reader, "ledger archive");
+    const auto [period, records] = merge_archive(owner.current, source);
+    footprint usage;
+    (void)serialize(owner.current, usage);
+    return {period, records, usage.file_bytes};
+}
+
+std::size_t ledger::restore_period(fs::path file, std::string node_id, std::string_view reporting_url, fs::path input)
+{
+    input = absolute_path(std::move(input));
+    storage owner(std::move(file), std::move(node_id), reporting_url, storage::access::offline);
+    const local_file source(input, local_file::mode::reader, "ledger archive");
+    const auto records = merge_archive(owner.current, source).second;
     // Existing rows retain their exact pending deltas and acknowledged baselines. Commit the restored
     // history and consume its receipt in one validated publication under the node's exclusive lock.
-    owner.commit(std::move(state));
-    return archive.records.size();
+    owner.commit(std::move(owner.current));
+    return records;
 }
 
 std::uint64_t ledger::billing_period() const noexcept

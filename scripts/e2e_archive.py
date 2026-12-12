@@ -94,12 +94,26 @@ def running(binary, root):
 def exercise(binary, root, target):
     state = root / "usage.json"
 
-    def offline(command, code, *args):
-        result = subprocess.run([binary, command, "-c", "node.toml", *args],
-                                cwd=root, capture_output=True, timeout=10)
+    def offline(command, code, *args, limit=None):
+        argv = [binary, command, "-c", "node.toml", *args]
+        if limit is not None:
+            # Limit only this subprocess. A Python launcher avoids preexec_fn in the threaded test.
+            launcher = """
+import os, resource, signal, sys
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[1]), resource.getrlimit(resource.RLIMIT_FSIZE)[1]))
+os.execv(sys.argv[2], sys.argv[2:])
+"""
+            argv = [sys.executable, "-I", "-c", launcher, str(limit), *argv]
+        result = subprocess.run(argv, cwd=root, capture_output=True, timeout=10)
         test.check_private(result.stdout + result.stderr)
         require(result.returncode == code, f"{command} returned {result.returncode} instead of {code}: "
                 + result.stderr.decode(errors="replace"))
+        if limit is not None and code:
+            require(b"ledger: write" in result.stderr or b"ledger: short write" in result.stderr,
+                    "expected ledger write failure, not an unrelated failure")
+            require(not list(root.glob("*.tmp-*")), "temporary file left behind by a failed write")
+        return result.stdout
 
     def archive(period, output, code):
         offline("archive", code, "--period", str(period), "--output", output)
@@ -107,10 +121,16 @@ def exercise(binary, root, target):
     def restore(source, code):
         before = state.read_bytes()
         original = (root / source).read_bytes()
+        preview = offline("restore", code, "--input", source, "--dry-run")
+        require(state.read_bytes() == before and (root / source).read_bytes() == original,
+                "a restore preview modified the ledger or the archive")
         offline("restore", code, "--input", source)
         require((root / source).read_bytes() == original, "restore modified its input")
         if code:
             require(state.read_bytes() == before, "a rejected restore modified usage")
+        else:
+            expected = f"restore preview: period {OLD}, 1 record, {state.stat().st_size} bytes after restore"
+            require(expected.encode() in preview, "preview disagrees with the actual restore")
 
     def rewrap(name, data):
         # Independently recompute the checksum. The ledger receipt must still reject other content.
@@ -145,6 +165,10 @@ def exercise(binary, root, target):
     archive(CURRENT, "active.json", 1)
     (root / "exists.json").write_bytes(b"keep")
     archive(OLD, "exists.json", 1)
+    offline("archive", 2, "--period", str(OLD), "--output", "bad.json", "--dry-run")
+    if sys.platform in ("linux", "darwin"):
+        offline("archive", 1, "--period", str(OLD), "--output", "failed.json", limit=64)
+        require(not (root / "failed.json").exists(), "a short write published an incomplete archive")
     require((root / "exists.json").read_bytes() == b"keep", "existing destination overwritten")
     require(not (root / "active.json").exists() and not (root / "bad.json").exists(), "unexpected output")
     require(state.read_bytes() == before, "a rejected archive modified usage")
@@ -162,6 +186,7 @@ def exercise(binary, root, target):
     archive(OLD, "duplicate.json", 1)
     require(not (root / "duplicate.json").exists(), "historical records exported twice")
     offline("restore", 2)
+    offline("restore", 2, "--input", "history.json", "--dry-run", "--dry-run")
     offline("restore", 2, "--input", "history.json", "--period", str(OLD))
     offline("restore", 1, "--input", "missing.json")
     old_format = {**exported, "version": 1}
@@ -177,10 +202,26 @@ def exercise(binary, root, target):
         test.socks(stack, proxy, target)
     check_state(CURRENT, usage(CURRENT, 2))
 
+    if sys.platform in ("linux", "darwin"):
+        before = state.read_bytes()
+        original = (root / "history.json").read_bytes()
+        offline("restore", 0, "--dry-run", "--input", "history.json", limit=64)
+        offline("restore", 1, "--input", "history.json", limit=64)
+        require(state.read_bytes() == before and (root / "history.json").read_bytes() == original,
+                "a short write damaged the snapshot, consumed a receipt or modified the archive")
     restore("history.json", 0)
     check_state(CURRENT, usage(OLD), usage(CURRENT, 2))
     require("archive_receipts" not in read_checked(state), "receipt was not consumed")
     restore("history.json", 1)
+    if sys.platform in ("linux", "darwin"):
+        # A second export of this unchanged period has the same encoded length. Let the archive
+        # reach disk, but fail the larger ledger replacement, as if storage ran out between writes.
+        before = state.read_bytes()
+        limit = (root / "history.json").stat().st_size
+        offline("archive", 1, "--period", str(OLD), "--output", "uncommitted.json", limit=limit)
+        require(read_checked(root / "uncommitted.json")["records"] == [usage(OLD)], "archive was not published")
+        require(state.read_bytes() == before, "failed replacement pruned usage or added an archive receipt")
+        restore("uncommitted.json", 1)
     archive(OLD, "replacement.json", 0)
     require(read_checked(root / "replacement.json")["archive_id"] != exported["archive_id"],
             "a new export reused the old archive ID")
@@ -205,7 +246,7 @@ def main():
             finally:
                 echo.shutdown()
                 thread.join()
-    print("PASS offline archive and restore, receipt binding, locks, refusal cases and restart")
+    print("PASS offline archive, restore preview, failed writes, receipt binding, locks and restart")
 
 
 if __name__ == "__main__":

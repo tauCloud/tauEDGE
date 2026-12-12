@@ -21,6 +21,13 @@ struct traffic_batch
     friend bool operator==(const traffic_batch&, const traffic_batch&) = default;
 };
 
+struct restore_preview
+{
+    std::uint64_t period;   ///< Zero denotes legacy cumulative usage.
+    std::size_t records;    ///< Number of archived rows to insert.
+    std::size_t file_bytes; ///< Exact encoded size of the resulting ledger, including the checksum.
+};
+
 /// One writer per file. Hold for the lifetime of the node and serialize calls. The sibling .lock file
 /// remains across restarts. Invalid or unreadable state and failed writes throw.
 class ledger
@@ -48,6 +55,15 @@ public:
     /// Offline only. Restore a complete older period only against this ledger's unconsumed archive
     /// receipt. The archive stays intact. Current usage, outstanding batches and sequences are unchanged.
     [[nodiscard]] static std::size_t restore_period(
+        std::filesystem::path file,
+        std::string node_id,
+        std::string_view reporting_url,
+        std::filesystem::path input
+    );
+
+    /// Validate the whole restore against an existing, exclusively locked ledger and serialize the
+    /// result in memory. No files are created or written. A later restore revalidates from scratch.
+    [[nodiscard]] static restore_preview preview_restore(
         std::filesystem::path file,
         std::string node_id,
         std::string_view reporting_url,

@@ -56,8 +56,8 @@ constexpr std::string_view usage =
   tauedge run -c <file>            run a node
   tauedge archive -c <file> --period N --output <new-file>
                                    export and remove a settled, closed billing period while offline
-  tauedge restore -c <file> --input <archive-file>
-                                   restore an archived period to its original offline ledger
+  tauedge restore -c <file> --input <archive-file> [--dry-run]
+                                   restore a period to its original offline ledger or preview without writing
   tauedge check -c <file> [--dump] validate a configuration with its conf.d/*.toml drop-ins (--dump prints the
                                    merged configuration as TOML)
 )"
@@ -80,6 +80,7 @@ struct options
     bool dump = false;
     bool addresses = false;
     bool initialize_leases = false;
+    bool dry_run = false;
     std::optional<std::uint64_t> period;
     std::optional<std::filesystem::path> output;
     std::optional<std::filesystem::path> input;
@@ -141,6 +142,10 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
         else if (result.command == "restore" && i + 1 < arguments.size() && argument == "--input" && !result.input)
         {
             result.input = arguments[++i];
+        }
+        else if (result.command == "restore" && argument == "--dry-run" && !result.dry_run)
+        {
+            result.dry_run = true;
         }
         else
         {
@@ -218,6 +223,23 @@ int maintain_ledger(const options& opts)
     const auto url = backend && backend->enabled ? std::string_view(backend->url) : std::string_view{};
     if (opts.command == "restore")
     {
+        if (opts.dry_run)
+        {
+            const auto preview = tau::edge::backend::ledger::preview_restore(
+                loaded->accounting->state_file,
+                loaded->node.id,
+                url,
+                *opts.input
+            );
+            std::println(
+                "restore preview: period {}, {} record{}, {} bytes after restore",
+                preview.period,
+                preview.records,
+                preview.records == 1 ? "" : "s",
+                preview.file_bytes
+            );
+            return 0;
+        }
         const auto restored = tau::edge::backend::ledger::restore_period(
             loaded->accounting->state_file,
             loaded->node.id,
