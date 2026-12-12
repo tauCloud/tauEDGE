@@ -560,11 +560,11 @@ tauEDGE/
 | M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
 | M2 已验证现有组合 | AnyTLS、VLESS（REALITY 服务端、TLS 1.3 Vision 双向、XUDP）、Hysteria 2 双向，已用 PACE 1.2.0 复测 | 官方客户端特殊模式已通过，REALITY 客户端另行安排 |
 | M3 本地验收 | 精简及完整构建、服务清单、节点装配、分层检查、配置状态、旧代际回收 | 自定义 QUIC detour 回收通过，跨平台回归待验证 |
-| M4 本地验收 | TCP/UDP、轮询与主备、探测、健康状态与热更新 | 队列与客户端超限恢复通过，长时运行与资源峰值待验证 |
+| M4 本地验收 | TCP/UDP、轮询与主备、探测、健康状态与热更新 | 已验证 1,024 个 UDP 映射、重载时的 TCP 连接保持与空闲回收。跨平台长时间压力待验证 |
 | M5 首批已实现 | TLS 透传、TLS 终结、HTTP/1.1 反向代理、按 SNI 或 Host 和路径发布 | 证书更新、错误回滚、策略拒绝和上游失败已做回环验证 |
 | M6 已有可用版本 | 完整与增量策略、用量持久化、账期归档、只读预检与原账本恢复、容量预警和分权管理 | 已验证跨期重试、短写失败重试、一次性恢复收据、管理密钥轮换和防重放。跨后端迁移仍待设计 |
 | M7 进行中 | 原生反向 TCP/UDP、共享端口多标签注册、重连与撤销，独立端点 frp v1 | 官方 frpc/frps 0.71.0、0.72.1 双向互通，已验证四种代理、复用背压隔离与断线重注册。长时间压力待验证 |
-| M8 实验性 | 独立 WireGuard 服务、双栈地址分配、可选持久租约、账号隔离与子网路由 | wireguard-go 验证租约、授权、密钥轮换与失败回退。已接入 Linux 内核对端 CI。出口待做 |
+| M8 实验性 | 独立 WireGuard 服务、双栈地址分配、可选持久租约、账号隔离与子网路由 | wireguard-go 验证租约、授权、密钥轮换与失败回退。[Linux 内核对端](https://github.com/tauCloud/tauEDGE/actions/runs/49009856991/job/150746206391)通过双栈与 MTU 测试。出口待做 |
 | M9 节点原型 | IKEv2 PSK 响应端、多提案选择、单主机配对、NAT-T、ESP、DPD 与删除 | 独立 Go 发起方通过双栈回环、PSK 轮换、超时与重连测试。标准客户端和在线换钥待做 |
 
 **并行支线。** v3 的 M4 归入 TUN 客户端与 SDK，保留 §6 的设备、协议栈、桌面实现和移动端编译成果，补足 Android 与 iOS 真机验证及内存预算。v3 的 M5 归入可选的 REALITY/uTLS 客户端。FreeBSD 整机、导入导出、P2 和多节点互联单独评估。拆仓不作为发布条件。
@@ -575,8 +575,8 @@ tauEDGE/
 
 | 顺序 | 交付内容 | 验收方式 |
 |---|---|---|
-| M3–M5 回归 | 精简构建的 Linux CI、长时间压力、异常关闭 | 验证内存和文件描述符收敛、持续 UDP 过载、反复证书轮换和活动探测器关闭 |
-| M6 计量 | 后端迁移与灾备恢复演练 | 已验证服务端提交后确认丢失、节点崩溃重试、恢复预检及文件短写回退。继续验证磁盘写满、旧备份恢复和跨账期计量精度 |
+| M3–M5 回归 | 精简构建的 Linux 容量回归、长时间压力、异常关闭 | 复用[容量脚本](../scripts/e2e_gateway_capacity.py)核对 Linux 内存和描述符回收、持续 UDP 过载、反复证书轮换和活动探测器关闭 |
+| M6 计量 | 后端迁移与灾备恢复演练 | 已验证服务端提交后确认丢失、节点崩溃重试、恢复预检及文件短写回退。Linux CI 新增隔离卷写满测试，继续验证旧备份恢复和跨账期计量精度 |
 | M6 控制面 | 跨进程幂等指令与后端密钥轮换 | 验证重复投递、乱序、身份撤销、断线恢复和权限隔离 |
 | M7 | 共享端点与 frp 复用长时间压力 | 叠加多客户端慢读、长时丢包、连接池耗尽与反复重连，检查资源回收 |
 | M8 | 持续验证内核 WireGuard 对端、租约灾备与出口策略 | 保持 Gateway 独立构建，先验证跨平台重启和并发更新的一致性 |
