@@ -24,6 +24,7 @@
 |---|---|
 | [账号计量](../edge/core/sessions.cpp) | 先预留剩余额度，成功传输才记入快照。跨入口共享并发和字节上限。降额或改绑时先标记会话撤销，再唤醒限速等待者，取消回调在锁外执行 |
 | [账本](../edge/backend/ledger.cpp) | 账本绑定节点 ID 和上报 URL 摘要，拒绝把历史身份和未确认批次发往其他目标。按转义后的身份字节数限制准入。切换账期保留历史和未确认批次，拒绝回退到旧账期 |
+| [账本线程](../edge/backend/client.cpp) | Android NDK r28c 和 macOS 15 CI 的 libc++ 缺少 `std::jthread`。改用 `std::thread`，完成配置读取后才启动，销毁前显式停止存储上下文并等待线程退出。[回归用例](../edge/tests/backend_policy_tests.cpp)验证构造失败后重新打开和连续 16 次快速启停 |
 | [策略应用](../edge/node/control.cpp) | 托管用户表不得导致匿名回退。先验证并绑定，后保存加密策略，最后上报已应用版本。运行代际变化后重新注册。恢复到仅上报模式时清除已撤销的托管缓存 |
 | [本机管理](../edge/node/management.cpp) | 回环监听与后端同步使用独立密钥。状态、指标、查询和操作接口均校验签名、时间窗和 nonce。重载接口仅触发读取，应用结果需查状态 |
 | [反向隧道](../edge/services/tunnel/tunnel.cpp) | TLS 主机名、协议、服务标签与令牌分别核验。每条工作连接承载一条 TCP 流或一个 UDP 会话。失败的重载保留现有连接，成功轮换后撤销旧连接和活动流 |
@@ -49,24 +50,24 @@
 
 ## 验证范围
 
-本机验证环境为 macOS arm64、PACE 1.1.1。完整构建与精简构建共享部分测试。以下按行为列出覆盖范围，独立脚本与单元测试分别执行。
+本机验证环境为 macOS arm64、[PACE 1.2.0](https://github.com/TabNahida/PACE/releases/tag/v1.2.0)。完整构建与精简构建共享部分测试。以下按行为列出覆盖范围，独立脚本与单元测试分别执行。
 
-完整版 Debug 与 Release 各通过 29 组 xmake 测试，精简版通过 5 组。完整版核心 345 项、代理 86 项、VPN 34 项、TUN 76 项通过。3 项 TUN 测试跳过，核心测试中的真实设备分支也因未启用特权而跳过。未更改本机系统路由或 DNS。
+完整版 Debug 与 Release 各通过 29 组 xmake 测试，精简版通过 5 组。精简版核心 90 项，完整版核心 347 项、代理 86 项、VPN 35 项、TUN 76 项通过。3 项 TUN 测试跳过，核心测试中的真实设备分支也因未启用特权而跳过。未更改本机系统路由或 DNS。
 
 | 范围 | 验证方法与边界 |
 |---|---|
 | Gateway 与代理 | [核心测试](../edge/README.md#tests)覆盖 UDP 超限恢复、证书轮换与回滚、上游失败恢复、账号改绑、封禁与过期、跨线程限速及旧代际回收。[互通脚本](../scripts/interop.sh)使用 sing-box、Xray 和官方 Hysteria 对端，执行项必须通过，按本机工具能力记录跳过项 |
-| 后端与账本 | [回环脚本](../scripts/e2e_backend.py)在后端提交但未返回确认时结束临时节点，重启后验证相同序号和内容重发、去重、确认落盘与再次离线启动。[账本单测](../edge/tests/backend_ledger_tests.cpp)覆盖跨账期重试、损坏、锁、容量预警和写入失败。[离线归档](../scripts/e2e_archive.py)另验证文件独占、当前账期保护、一次性恢复、篡改拒绝和重启后数据 |
+| 后端与账本 | [回环脚本](../scripts/e2e_backend.py)在后端提交但未返回确认时结束临时节点，重启后验证相同序号和内容重发、去重、确认落盘与再次离线启动。[账本单测](../edge/tests/backend_ledger_tests.cpp)覆盖跨账期重试、损坏、锁、容量预警和写入失败。[离线归档](../scripts/e2e_archive.py)另验证文件独占、当前账期保护、只读预检、一次性恢复、篡改拒绝和重启后数据。POSIX 子进程用文件大小上限触发实际短写，确认原账本和收据仍可用。未模拟断电或整盘耗尽 |
 | 本机管理 | [管理脚本](../scripts/e2e_management.py)覆盖签名、只读权限、非 GET 审计、同路径密钥轮换与失败回退、跨角色防重放、连接与设备取消、账期筛选、分页、指标和重载。接口定义见[本机管理契约](../api/management.yaml)，与[后端同步契约](../api/openapi.yaml)分开维护 |
-| 隧道 | [多进程回环脚本](../scripts/e2e_tunnel.py)比对并发 TCP 字节流，验证半关闭、UDP 独立来源映射、数据报边界、共享端点注册和跨标签拒绝、frp 令牌轮换与重连。[官方 frp 互通](../scripts/e2e_frp.py)在 0.71.0 和 0.72.1 上各验证 43 项，包括四类代理、复用流取消与重用、负例。两版本另测了 95 秒空闲保活 |
-| WireGuard 与 VNet | [wireguard-go 互通测试](../scripts/wireguard-interop/wireguard_test.go)在回环 UDP 和内存 TUN 上验证握手、自动分配、子网路由、IPv4/IPv6 双向转发、MTU 边界、校验和、伪造源与跨账号隔离。[轮换测试](../scripts/wireguard-interop/reload_test.go)验证无效密钥回退、同路径轮换和设备公钥变更。[租约测试](../scripts/wireguard-interop/leases_test.go)核对清单锁、损坏处理和旧备份冲突。[设备转发表测试](../edge/tests/vnet_tests.cpp)另覆盖 IPv6、地址重叠、单向授权和分片拒绝 |
-| IKEv2 与 ESP | [IKEv2 用例](../libs/tau_vpn/tests/ikev2_tests.cpp)核对完整 IKE 报文和 NAT-T 分类。[密钥派生用例](../libs/tau_vpn/tests/ike_keys_tests.cpp)对照 NIST 向量。[ESP 用例](../libs/tau_vpn/tests/esp_tests.cpp)使用独立 AES-GCM 向量核对认证、填充、回放和计数器边界。[响应端测试](../libs/tau_vpn/tests/ike_responder_tests.cpp)覆盖双向 PSK AUTH、选择器校验和重传。[独立 Go 发起方](../scripts/ikev2-interop/main.go)连接真实节点，核对 IPv4/IPv6 双向 ESP、加密删除、空闲和硬过期、PSK 轮换及未改设备会话保留 |
+| 隧道 | [多进程回环脚本](../scripts/e2e_tunnel.py)比对并发 TCP 字节流，验证半关闭、UDP 独立来源映射、数据报边界、共享端点注册和跨标签拒绝、frp 令牌轮换与重连。[官方 frp 互通](../scripts/e2e_frp.py)在 0.71.0 和 0.72.1 上各验证 45 项，包括四类代理、复用流取消与重用、慢读背压隔离、共享连接中断后重新注册及负例。此前两版本另测了 95 秒空闲保活 |
+| WireGuard 与 VNet | [wireguard-go 互通测试](../scripts/wireguard-interop/wireguard_test.go)在回环 UDP 和内存 TUN 上验证握手、自动分配、子网路由、IPv4/IPv6 双向转发、MTU 边界、校验和、伪造源与跨账号隔离。[轮换测试](../scripts/wireguard-interop/reload_test.go)验证无效密钥回退、同路径轮换和设备公钥变更。[租约测试](../scripts/wireguard-interop/leases_test.go)核对清单锁、损坏处理和旧备份冲突。[设备转发表测试](../edge/tests/vnet_tests.cpp)另覆盖 IPv6、地址重叠、单向授权和分片拒绝。[内核对端脚本](../scripts/e2e_wireguard_kernel.py)仅在 Linux 网络命名空间运行，本机未执行内核测试 |
+| IKEv2 与 ESP | [IKEv2 用例](../libs/tau_vpn/tests/ikev2_tests.cpp)核对完整 IKE 报文和 NAT-T 分类。[密钥派生用例](../libs/tau_vpn/tests/ike_keys_tests.cpp)对照 NIST 向量。[ESP 用例](../libs/tau_vpn/tests/esp_tests.cpp)使用独立 AES-GCM 向量核对认证、填充、回放和计数器边界。[响应端测试](../libs/tau_vpn/tests/ike_responder_tests.cpp)覆盖双向 PSK AUTH、选择器校验和重传。[独立 Go 发起方](../scripts/ikev2-interop/main.go)连接真实节点，核对 多提案选择、对应 SPI、IPv4/IPv6 双向 ESP、加密删除、空闲和硬过期、PSK 轮换及未改设备会话保留 |
 
 ### 工具与平台限制
 
 [分层检查](../scripts/check_layering.py)验证模块依赖方向。[契约检查](../scripts/check_openapi.py)校验 OpenAPI 结构、示例和 HMAC 向量。本机 curl 缺少 HTTP/3 时，互通脚本可使用 [quic-go 检查程序](../scripts/h3check/main.go) 在回环地址验证本地 CA 证书链、h3 协商及预期的 404 响应。使用 `go build -C scripts/h3check -mod=readonly -o /path/to/interop-bin/h3check .` 构建后放在参考程序目录，本机 32 项均已通过。
 
-协议栈、VNet、WireGuard 和 IPsec 做过 ASan 和 UBSan 定向检查。将带检测的核心测试与未插桩的 PACE 静态包链接时，HTTP 头容器的创建、扩容和插入使用了不同的 libc++ 容器标注。本次重编 PACE 1.1.1 的所有链接模块，与核心测试一同启用 ASan 和 UBSan，保持容器检测开启，345 项测试、11074 条断言通过。外部 OpenSSL 和 Brotli 沿用已有包。
+协议栈、VNet、WireGuard 和 IPsec 做过 ASan 和 UBSan 定向检查。将带检测的核心测试与未插桩的 PACE 静态包链接时，HTTP 头容器的创建、扩容和插入使用了不同的 libc++ 容器标注。本次重编 PACE 1.2.0 的所有链接模块，与核心和 VPN 测试一同启用 ASan 和 UBSan，保持容器检测开启，核心 347 项、11116 条断言通过，VPN 35 项、1614 条断言通过。外部 OpenSSL 和 Brotli 沿用已有包。
 
 本次在 macOS 观察到一次 UDP 轮询测试收到正确内容但源端口错误。用独立的系统套接字复现了双栈通配地址自动选中已有 IPv4 回环端口、回包直达客户端的情形。固定 IPv4 目标改用 IPv4 套接字，其他 Darwin 出站先从 IPv4 获取候选端口，再显式绑定双栈套接字并有限重试。新增[回归测试](../edge/tests/direct_outbound_tests.cpp)同时保留 64 个客户端端口，核对 1025 次出站绑定。Gateway 轮询用例连续 100 次通过。另一次 AnyTLS UDP 超时未确认同源，修复后对应节点用例连续 30 次通过。
 
