@@ -1,15 +1,11 @@
-# tauEDGE 项目规划（v3）
+# tauEDGE 项目规划（v4）
 
-> Edge Distributed Gateway Engine：一个二进制同时承担代理（sing-box）、账号级虚拟组网（headscale 类能力）、出口与内网穿透（frp）。
-> C++23 · xmake · PACE 1.0 · glaze · AGPLv3 + 独立商业授权。
+> tauEDGE 是部署在边缘节点上的 Gateway。最小节点只需要监听端口、应用路由规则、把连接和数据报转给上游。
+> C++23 · xmake · PACE 1.1.1 · glaze · AGPLv3 + 独立商业授权。
 
-v3 的变化：
+**当前主线是可独立部署的转发节点。** 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)已在本机验收。验收顺序见 [§14](#14-里程碑)。
 
-- **共享库只放真正可复用的部分**，合并成三个：`tau_tun`、`tau_proxy`、`tau_vpn`。共享库之间互不依赖，也没有公共的 core。
-- **业务逻辑全部归 tauEDGE 自己**：路由、虚拟网、网关、计量、后端对接、配置、tau 协议，以及 edge 专属的 core。
-- **配置和 REST 改用 glaze**，全项目升到 C++23。
-- **`tau_tun` 不依赖 PACE**（v3.1）：设备层只交出 fd/句柄，协议栈是无 I/O 的纯逻辑；与 PACE 的对接放在 `edge/core`。
-- **`tau_tun` 提前开工**（v3.2）：因为上游 PACE 还在变，先做不依赖 PACE 的协议栈。已完成包层和 TCP/UDP/ICMP 协议栈（§6.2 状态），设备层待做。
+Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务可以组合部署，也可以由不同进程或不同机器承担。仓库、构建产物、运行时服务是三个独立的决定。保留 v3 的协议栈实现记录和互通结论，下面的目标设计与已交付范围以 §14 区分。
 
 ---
 
@@ -17,36 +13,38 @@ v3 的变化：
 
 | 项 | 决定 |
 |---|---|
-| 平台 | macOS / Windows / Linux / Android 同时支持客户端和服务端；iOS 只做客户端；**FreeBSD 放到最后**（M9），在此之前不进 CI、不保证可用 |
+| 平台 | macOS / Windows / Linux / Android 同时支持客户端和服务端；iOS 只做客户端；FreeBSD 的 `tau_tun` 已进 CI，整机支持单独排期 |
 | 虚拟组网 | 同一账号的设备接入同一 EDGE 节点后组成该账号的虚拟网络；不兼容 Tailscale |
-| 标准 VPN | IKEv2/IPsec，自研 |
+| 标准 VPN | 按需在独立服务中实现 WireGuard（M8）和 IKEv2/IPsec（M9） |
 | frp | 兼容控制协议与传输层：服务端可接官方 frpc，客户端可连官方 frps；代理类型 tcp/udp/http/https；stcp/xtcp 和打洞暂不做 |
 | PACE 缺口 | 向上游提 issue（§2） |
 | TUN | 设备层 + 用户态协议栈自研，合在 `tau_tun` 一个库里 |
 | TUN MTU | 代理模式下 TUN 入口默认 MTU 9000；VPN 模式按外层路径计算（§6.1） |
-| 库划分 | 只有可复用的协议能力做成共享库（§3.1），先放本仓库，之后迁到 `tauCloud/` 下单独存放；edge 专属部分不做共享库（§3.2） |
+| 库划分 | 只有可复用的协议能力做成共享库（§3.1），先放本仓库，暂不安排拆仓；edge 专属部分不做共享库（§3.2） |
 | 语言 | C++23 |
 | 配置 | TOML，用 glaze 读写；支持热替换；不做控制面板 |
-| 后端对接 | EDGE 与后端之间用双向 REST API，JSON 也用 glaze（§9） |
+| 后端对接 | 优先由 EDGE 主动注册、拉取与上报。后续评估管理入口。JSON 用 glaze（§9） |
 | License | AGPLv3 + 独立商业授权：依赖必须是宽松许可，外部贡献需签 CLA（§12） |
 
 ---
 
-## 1. 定位
+## 1. 定位与部署
 
-| 主线 | 对标 | 在 tauEDGE 里的形态 |
+| 节点需要做什么 | 服务组合 | 由谁处理协议与状态 |
 |---|---|---|
-| 代理协议 | sing-box | 标准协议的 inbound/outbound，外部客户端（sing-box、Xray、Hysteria、mihomo、系统自带 IKEv2）可以直接连 |
-| 虚拟组网 | headscale 类 | 按账号隔离的虚拟网络，EDGE 节点负责交换和出口 |
-| 出口网关 | frp + 反代 | 一个端口复用多种协议；把虚拟网络中的服务发布出去；做虚拟网络的 Internet 出口；兼容 frps/frpc |
+| 端口转发，含把 VPN 密文送到已有服务端 | `gateway` | 网关维护 TCP 连接或 UDP 客户端映射。远端持有 VPN 密钥和设备状态 |
+| 转发经过代理出口，或同时提供代理入口 | `gateway` + `proxy` | Proxy 负责代理握手、认证、封装与解封装。单独的代理节点只开 `proxy` |
+| 本地全局代理 | `tun`，按需加 `proxy` | 客户端接入系统设备，由用户态栈把 IP 包转换成流与数据报 |
+| 终结 WireGuard 并组网（实验性） | `vpn` + `vnet` | VPN 处理握手、密钥、对端与加解密。VNet 管理账号地址、ACL 和 IP 转发 |
+| 发布内网 TCP/UDP 服务 | 边缘节点用 `gateway` + `tunnel`，内网设备用 `tunnel` | Tunnel 管理工作连接与授权，Gateway 选择公开端口与上游 |
 
-核心思路：**代理协议只当外壳**。外壳决定流量在公网上像什么，并负责认证；壳里统一跑 tau 交换协议，承载代理流、UDP、虚拟网 IP 包、控制消息和反向隧道。
+部署例子为「客户端 → 边缘 UDP 端口 → 独立 WireGuard 服务端」。这条路径只要求普通 UDP 转发，后端看到网关的出口地址。网关不创建 TUN，也不需要 VPN 凭据。裸 ESP 等非 TCP/UDP 流量超出这条路径的范围。在同一台机器上终结 VPN 时，由 VPN 服务直接拥有监听端口，避免重复绑定。
 
-同一个二进制按配置开启 `client`、`server`、`gateway` 三种角色。
+**接口分两层。** TCP 流与 UDP 数据报继续走 `session_handler`、路由和出站。VPN 解密后的原始 IP 包通过独立接口交给 VNet。后续可扩展系统 TUN 和客户端协议栈。Gateway 不解析 VPN 握手。只有显式配置的协议终结服务才能接触相应凭据。tau 自有帧仅用于可选的设备和隧道协议。
 
 ---
 
-## 2. PACE 能力核对（1.0.0）
+## 2. PACE 能力核对（1.1.1）
 
 ### 2.1 已提 issue 的状态
 
@@ -62,12 +60,14 @@ v3 的变化：
 | [#40](https://github.com/TabNahida/PACE/issues/40) | `pace::crypto` 补齐 SHA-1/MD5/SHA-512、BLAKE2s/b、BLAKE3、PBKDF2、AES-ECB/CFB/CBC、XChaCha20-Poly1305、MODP/ECP DH、raw Ed25519、增量哈希 | ✅ 1.0.0；WireGuard、IKEv2、Hy2 Salamander、SS、VMess、frp、VLESS 非 UUID id 用它 |
 | [#41](https://github.com/TabNahida/PACE/issues/41) | 包配置暴露 `cxxstandard` | ✅ 已关闭；包配方迁到 `TabNahida/repo-xmake`，tauEDGE 以 `cxxstandard = "cxx23"` 引入 |
 | [#42](https://github.com/TabNahida/PACE/issues/42) | 包支持 `android` / `iphoneos` 安装 | ✅ 1.0.0；CI 构建 Android 与 iOS |
-| [#47](https://github.com/TabNahida/PACE/issues/47) | `directory_watch`：监视目录里新增、删除的文件 | ⏳ `conf.d` 热替换暂时靠定期重新扫描 |
-| [#48](https://github.com/TabNahida/PACE/issues/48) | SOCKS5、HTTP CONNECT 客户端和 UDP ASSOCIATE 跑在调用方提供的流或数据报通道上 | ⏳ 出站 detour 链暂时用 PACE 的帧编解码自己实现握手 |
-| [#49](https://github.com/TabNahida/PACE/issues/49) | HTTP/1 客户端连接跑在任意字节流上 | ⏳ urltest 暂时手写 HTTP/1.1 GET |
-| [#50](https://github.com/TabNahida/PACE/issues/50) | SOCKS5 服务端握手 API：交出流、目标和用户，延迟回复，交出 UDP 关联 | ⏳ socks/mixed 入站暂时自己实现握手 |
-| [#51](https://github.com/TabNahida/PACE/issues/51) | HTTP/1 正向代理：保留原始请求目标形式、可转移的隧道、Basic 认证工具 | ⏳ http 入站交出的流不能超出 `handle_stream()` |
-| [#52](https://github.com/TabNahida/PACE/issues/52) | DNS 查询走调用方提供的传输；原始报文交换；`resolve()` 带 TTL | ⏳ 明文 UDP/TCP DNS 自己实现；加密 DNS 暂不支持 detour |
+| [#47](https://github.com/TabNahida/PACE/issues/47) | 目录事件 | 已用 `directory_watch` 监视 conf.d，保留单文件监听和定期扫描兜底 |
+| [#48](https://github.com/TabNahida/PACE/issues/48)–[#51](https://github.com/TabNahida/PACE/issues/51) | 调用方提供传输、HTTP/1 客户端和正向代理、SOCKS5 握手 | 1.1.0 已提供。HTTP 反代使用 `basic_connection<any_stream>`。既有代理适配器仍需逐项迁移并验证握手时机、读前缀与取消语义 |
+| [#52](https://github.com/TabNahida/PACE/issues/52) | DNS 自定义传输、原始报文与 TTL | 已接入 DoT、DoH（HTTP/2）、DoQ 的指定出站及原始报文交换，域名上游需提供 bootstrap |
+| [#53](https://github.com/TabNahida/PACE/issues/53) | 异步同步原语 | UDP 共享 socket 已使用 `async_mutex`，AnyTLS 使用原生互斥锁和事件 |
+| [#54](https://github.com/TabNahida/PACE/issues/54)、[#58](https://github.com/TabNahida/PACE/issues/58) | HTTP/3 移交、QUIC 保活与端口切换 | 已使用原生 handoff、PING 和 `switch_route`。双向 UDP、分片和回环端口跳跃通过 |
+| [#55](https://github.com/TabNahida/PACE/issues/55)、[#57](https://github.com/TabNahida/PACE/issues/57) | REALITY 服务端钩子与 ML-DSA-65 | 1.1.0 已提供，现有服务端仍使用原记录层 |
+| [#56](https://github.com/TabNahida/PACE/issues/56) | TLS 1.3 独立切换读写方向 | 已用于普通 TLS 上的 Vision。Xray 双向互通通过 |
+| [#59](https://github.com/TabNahida/PACE/issues/59) | 官方 Hysteria 2 客户端关闭 Chrome 模拟时服务端无法发送 UDP 回包 | 1.1.1 已接入服务端的兼容选项，官方对端双向 UDP 通过 |
 
 ### 2.2 直接复用的 PACE 能力
 
@@ -92,16 +92,16 @@ v3 的变化：
 
 1. **依赖**：每个共享库最多依赖 PACE 和宽松许可的第三方库（`tau_tun` 连 PACE 都不依赖），**共享库之间互不依赖，也没有公共的 core 库**。词汇类型直接用 PACE 的（`pace::byte_stream`、`pace::tcp::endpoint`/`udp::endpoint`、`pace::relay` 的 observer 等）。各库需要的少量自有类型（比如“域名或 IP 的目标地址”）放在本库的命名空间里。
 2. **没有业务概念**：不解析配置文件，不知道账号、后端或路由。输入是 C++ 配置结构体；用户校验、流量计数、日志通过回调注入。
-3. **独立构建**：每个库是自包含目录（`include/tau/<name>/`、`src/`、`tests/`、`xmake.lua`、`README.md`），命名空间 `tau::<name>`，xmake target `tau_<name>`。库内用 xmake option 按协议裁剪，便于 iOS 出小体积产物。
-4. **迁出**：先放在本仓库 `libs/` 下；稳定后整个目录搬到 `tauCloud/tau_<name>/` 作为独立仓库，仓库本身也做 xmake 包仓库（和 PACE 一样），tauEDGE 改用 `add_requires`。
+3. **独立构建**：每个库是自包含目录（`include/tau/<name>/`、`src/`、`tests/`、`xmake.lua`、`README.md`），命名空间 `tau::<name>`，xmake target `tau_<name>`。按协议裁剪是后续构建目标，优先验证最小 Gateway 和移动端产物。
+4. **仓库边界**。三个库保留在本仓库 `libs/` 下。当有第二个实际使用方、独立发布周期或权限隔离需求时，再评估独立包或仓库。
 
 | 库 | 内容 | 对外接口 |
 |---|---|---|
 | `tau_tun` | **TUN 设备 + 用户态协议栈**，不依赖 PACE：六个平台的设备创建、地址/路由/DNS 配置；IPv4/IPv6/ICMP/UDP/TCP 协议栈（§6） | `device`（交出原生 fd/句柄，非阻塞批量读写 IP 包）、`stack`（无 I/O：输入 IP 包和时间，输出要写回的 IP 包、连接事件和定时器截止时间；TCP 连接是带收发缓冲的句柄，支持主动发起）。由 `edge/core` 用 PACE 的 `wait_readable`/`wait_handle` 驱动，并把 TCP 连接包装成 `pace::byte_stream` |
 | `tau_proxy` | **所有加密代理协议、外壳传输和 frp**：<br>• 协议：VLESS(+Vision)、AnyTLS、Hysteria2、Trojan、Shadowsocks、VMess、TUIC、ShadowTLS、Naive…<br>• REALITY 与 uTLS 指纹预设<br>• 传输：WS、gRPC、HTTPUpgrade、H2、QUIC<br>• 多路复用：smux、yamux、h2mux、sing-mux<br>• frp：控制协议、kcp/quic/ws 传输、加密与压缩，frps/frpc 两端 | 每个协议的 `client`（拨号：给目标地址，返回流或数据报会话）和 `server`（接受：解析协议头后回调 `(流, 目标, 用户)`）；“认证后接管原始流”的钩子（tau 协议用） |
-| `tau_vpn` | **IP 包隧道协议**：WireGuard（Noise IK、数据面、计时器、对端表），IKEv2/IPsec（IKEv2、EAP、ESP、NAT-T、MOBIKE） | 收发 IP 包的隧道会话与对端管理；不依赖 `tau_tun`，由 edge 负责把两者接起来 |
+| `tau_vpn` | **IP 包隧道协议**。WireGuard 对端、握手与计时器，受限 IKEv2 PSK 响应、NAT-T 分流和 ESP | 提供 IP 包收发与密钥状态机。节点监听、账号映射与设备间转发由 edge 负责，库不依赖 `tau_tun` |
 
-frp 放进 `tau_proxy`，因为它和其他协议共用 yamux、TLS、WS/QUIC 传输。socks/http/mixed 直接用 PACE proxy 模块，不再自写。
+`tau_proxy` 负责 frp v1 帧和控制通道密码操作。`tunnel` 服务负责注册、授权和连接生命周期。socks/http/mixed 复用 PACE 编解码与网络能力，握手和会话适配见 §2.1。
 
 ### 3.2 tauEDGE 专属部分（不作为共享库）
 
@@ -109,23 +109,26 @@ frp 放进 `tau_proxy`，因为它和其他协议共用 yamux、TLS、WS/QUIC �
 
 | 模块 | 内容 |
 |---|---|
-| `edge/core` | edge 内部的统一抽象：`session_meta`、inbound/outbound 适配（把 `tau_proxy`、`tau_vpn`、`tau_tun`、PACE proxy 包装成统一的入口和出口）、日志、指标 |
-| `edge/route` | 路由规则、rule-set（`.srs`）、GeoIP、fakeip、DNS 规则 |
-| `edge/vnet` | 账号虚拟网：地址池、交换表、ACL、子网路由、出口（§7.1） |
-| `edge/gateway` | 端口复用嗅探、服务发布、出口策略（§7.2–7.3） |
-| `edge/tau` | tau 交换协议（§10） |
-| `edge/accounting` | 用户、限速、流量计数与汇总 |
-| `edge/backend` | 双向 REST API、落盘缓存（§9.2） |
-| `edge/config` | glaze 读写 TOML、校验、`conf.d` 合并、热替换、导入导出（§9.1） |
-| `edge/node` | 由配置组装运行中的节点：会话 pipeline、桌面 TUN 客户端（§6.2，v3.12）；可 include `config` 和 `core` |
-| `apps/tauedge` | 可执行文件：组装角色，处理信号，提供 Windows 服务 |
-| `apps/libtauedge` | 移动端与嵌入用的 C API |
+| `edge/core` | 会话、流、数据报、入出站契约、转发和日志。现有代理适配器与 TUN 引擎暂在此，按服务逐步迁移 |
+| `edge/route` | 路由、嗅探与 DNS 客户端。DNS 独立演进时再抽到 `edge/dns` |
+| `edge/services/gateway` | TCP/UDP、上游组、健康检查、TLS 透传和 HTTP/HTTPS 反代 |
+| `edge/services/proxy`、`tun` | 代理协议和客户端设备适配。由节点装配，迁移时保持原配置与 SDK 兼容 |
+| `edge/services/tunnel` | 原生反向 TCP/UDP 隧道和 frp v1，处理注册、授权与重连 |
+| `edge/services/vpn`、`vnet` | WireGuard 响应端、手动或自动双栈地址、账号内转发与子网授权 |
+| `edge/core/sessions`、`edge/backend` | 会话索引、按身份计量与配额。后端模块独立处理持久化和签名同步，由节点装配 |
+| `edge/config` | TOML 读写、能力与字段校验、多文件合并、快照发布 |
+| `edge/node` | 组装服务、上下文与路由，管理启动、重载、停止和资源释放 |
+| `apps/tauedge`、`apps/libtauedge` | 边缘节点 CLI 和嵌入式客户端 SDK。客户端有独立发布需求时再评估 `apps/tauclient` |
 
-模块之间用目录和 include 规则分层，不必各自建 target。依赖方向为 `config/backend → gateway/vnet/route/accounting → core → 共享库 + PACE`，CI 检查有没有反向 include。
+依赖方向由 [分层检查](../scripts/check_layering.py) 约束。node 组装 config、route、各 service 和 core。service 之间通过 core 契约协作，互不包含。config 和 route 均只依赖 core。协议库不反向引用 edge。
+
+运行时用 `node.services` 声明服务。精简构建 `xmake f -m debug -o build-gateway --gateway_only=y -y` 只编译网关、路由、配置、DNS 与所需的地址和网卡工具。无法通过旧配置推导或声明其他服务启动 Proxy、TUN 或 VPN。完整构建使用 `--gateway_only=n`。
 
 ---
 
-## 4. 平台矩阵
+## 4. 平台矩阵（目标）
+
+当前验证范围见 §13–14。移动端交叉编译、真机运行和整机互通分别验收。
 
 | | Linux | macOS | Windows | FreeBSD | Android | iOS |
 |---|---|---|---|---|---|---|
@@ -136,7 +139,7 @@ frp 放进 `tau_proxy`，因为它和其他协议共用 yamux、TLS、WS/QUIC �
 | 产物 | 可执行文件 | 可执行文件 / 库 | 可执行文件 / 服务 | 可执行文件 | `.so` + JNI | 静态库 + C API |
 
 工具链：
-- **C++23 + glaze 抬高了最低编译器版本**。glaze 只承诺最新三个大版本的 GCC/Clang，以及最新的 MSVC 和 Apple Clang。M0 要实测 Android NDK 和 FreeBSD 自带 Clang 能否编译，再定最低版本表。
+- **C++23 + glaze 抬高了最低编译器版本**。glaze 只承诺最新三个大版本的 GCC/Clang，以及最新的 MSVC 和 Apple Clang。已验证的工具链见 §11 和 CONTRIBUTING.md。FreeBSD 目前只验证了 `tau_tun`。
 - **PACE 用同一语言标准编译**（PACE 有 `cxxstandard` 选项）。
 
 iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议栈内存池都要能配置上限，CI 里加内存预算测试。
@@ -147,14 +150,16 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 | 优先级 | 协议 | 所在库 | 依赖 |
 |---|---|---|---|
-| **P0** | VLESS + REALITY + Vision | `tau_proxy` | PACE 1.0.0 已具备（#38/#39） |
-| **P0** | AnyTLS | `tau_proxy` | PACE TLS |
-| **P0** | Hysteria2（Salamander、端口跳跃、Brutal） | `tau_proxy` | PACE 原生 QUIC |
-| **P0** | WireGuard | `tau_vpn` | `pace::crypto` |
-| **P0** | IKEv2/IPsec | `tau_vpn` | 先做服务端，后做客户端（§8） |
+| M4–M5 | TCP/UDP 转发、HTTP 反向代理与 TLS | `edge/services/gateway` | 会话、路由、DNS |
+| M2 互通 | VLESS + REALITY + Vision | `tau_proxy` | PACE 1.1.1（#38/#39/#56） |
+| M2 互通 | AnyTLS | `tau_proxy` | PACE TLS |
+| M2 互通 | Hysteria2（Salamander、端口跳跃、Brutal） | `tau_proxy` | PACE 原生 QUIC |
+| M8 | WireGuard | `tau_vpn` | `pace::crypto` |
+| M9 | IKEv2/IPsec | `tau_vpn` | 先做服务端，后做客户端（§8） |
 | P1 | socks / http / mixed / direct / block / selector / urltest | PACE proxy + `edge/core` | |
 | P1 | TUN（自研协议栈）、redirect、tproxy | `tau_tun` + `edge/core` | §6 |
-| P1 | frp | `tau_proxy` | §7.3 |
+| M7 | 固定目标反向 TCP/UDP | `edge/services/tunnel` | §7.3 |
+| M7 已互通 | frp v1 TCP、UDP、HTTP、HTTPS | `tau_proxy`、`edge/services/tunnel` | TLS 上双向验证，见 §7.3 |
 | P2 | Trojan、Shadowsocks（AEAD 与 2022）、VMess、TUIC、ShadowTLS v3、Naive、Hysteria v1、SSH | `tau_proxy` | |
 | P2 | WS、gRPC、HTTPUpgrade、H2、QUIC 传输；smux/yamux/h2mux 多路复用、UoT；ECH | `tau_proxy` | 底层大多 PACE 已有 |
 | P2 | DNS 规则、fakeip、rule-set、GeoIP | `edge/route` | 上游解析用 PACE DNS |
@@ -271,13 +276,13 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
     - 扫描结果：4 → 2.8，8 和 16 → 5.9，32 → 4.7，128 → 3.4，1024 → 0.6 Gbit/s。设备现在设为 16。
     - 现在读端受限于每包一次 `recv`（约 1.2 µs）。
     - 基准现在按方向输出栈线程 CPU、每次唤醒读到的包数、每包读耗时、内核 socket 的 cwnd 和重传数，以及接口丢包计数。
-  - FreeBSD（tau_tun 部分，提前于 M9 完成）：
+  - FreeBSD（tau_tun 部分）：
     - CI 在 FreeBSD 14.3 虚拟机里用系统自带 clang 编译，单测、真实设备特权测试、`set_routes`、全隧道路由和吞吐基准全部通过。
     - 修复：关闭时先关描述符再销毁接口。tun 接口在被打开期间，销毁调用会一直阻塞，原来的顺序会死锁。
     - DNS：用 resolvconf 的独占模式做全隧道；分流 DNS 不支持。
     - 不支持按 socket 绑定网卡，隧道自身的流量靠 `excluded_routes` 排除。
-    - M9 剩下的是 FreeBSD 上的 PACE 包和 edge 整体。
-- **TUN 客户端全局模式（v3.12，M4）**：
+    - 另行排期的是 FreeBSD 上的 PACE 包和 edge 整体。
+- **TUN 客户端全局模式（v3.12，客户端支线）**：
   - 配置：`[[inbound]] type = "tun"`，字段参照 sing-box 的 tun 入口：
     - `address`、`mtu`（默认 9000）、`auto_route`（按有地址的协议族装 /0）、`route_address`、`route_exclude_address`；
     - `dns_hijack`（上游列表）、`dns_mode`（`global`/`split`，配 `dns_server`、`dns_match_domains`）；
@@ -285,8 +290,8 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
     tun 入口不需要 `listen`。新增 `[[outbound]] type = "direct"`：`bind_interface`（网卡名、`auto` 或 `none`）、`routing_mark`、`connect_timeout`。第一个出站是默认出站，没有出站时隐含一个 direct。所有校验错误都带 TOML 路径。
   - 组装放在新模块 `edge/node`（include 方向：node → config → core，`check_layering.py` 检查）。
-    - `plan_tun()` 由配置算出设备的地址、路由、排除路由、策略路由和系统 DNS 设置。代理出站的服务器地址以后通过 `bypass_prefixes()` 进入排除路由；现在只有 direct，所以为空。
-    - `pipeline` 把会话依次交给：调试日志 → `dns_hijack` → `relay_handler` → direct 出站。
+    - `plan_tun()` 由配置算出设备的地址、路由、排除路由、策略路由和系统 DNS 设置。无 detour 的代理出站通过 `bypass_prefixes()` 把数字服务器地址加入排除路由。
+    - `pipeline` 将会话交给日志、可选 DNS 劫持和路由器，再按规则选择出站。
     - `tun_client` 依次：
       1. 创建设备，没有权限时直接提示要用 root/管理员，Windows 缺 `wintun.dll` 时也明确报错；
       2. 运行引擎，Linux 上 `workers > 1` 时每个设备队列配一个引擎；
@@ -339,11 +344,11 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
   - Linux 用 systemd-resolved，没有时回退为改写 resolv.conf；Windows 用接口 DNS 加 NRPT 规则。
   - macOS 只做分流（SystemConfiguration 补充解析器，进程退出即消失）。全局模式不改系统设置：改写主服务 DNS 在进程崩溃后无法恢复，CI 里一次超时就让 runner 彻底断网。全隧道改由路由把 DNS 流量导进 TUN，在协议栈里劫持 53 端口（与 sing-box 的做法相同）。
   - 特权测试验证系统解析器确实把查询送进了 TUN。
-  - Android/iOS 由系统 VPN 框架负责；FreeBSD 留到 M9。
+  - Android/iOS 由系统 VPN 框架负责。FreeBSD 已支持全隧道 DNS。
 
 **设备层（v3.3）**：
 - **六个平台都已实现**，具体做法见 §6.1。Windows 用 mingw 做过编译检查，iOS 做过语法检查，macOS 本机构建和单测通过。
-- **CI 里跑真实设备的特权测试**，覆盖 Linux、macOS 和 Windows（Wintun），FreeBSD 留到 M9：创建 TUN、配置地址和路由，然后用内核的 TCP（2 MiB 回显）和 UDP，走 IPv4/IPv6 经过本协议栈。这同时也是与内核协议栈的对测。
+- **CI 里跑真实设备的特权测试**，覆盖 Linux、macOS、Windows（Wintun）和 FreeBSD 虚拟机。测试会创建 TUN、配置地址和路由，然后用内核的 TCP（2 MiB 回显）和 UDP，走 IPv4/IPv6 经过本协议栈。这同时也是与内核协议栈的对测。
 
 测试：
 - 在 Linux netns 里与内核协议栈对测。
@@ -355,49 +360,42 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 ## 7. 账号虚拟网络与出口网关（edge 专属）
 
-### 7.1 账号虚拟网络（`edge/vnet`）
+### 7.1 账号虚拟网络（`edge/services/vnet`）
+
+[当前实现](WIREGUARD.md)在完整版节点直接监听 WireGuard UDP，独立于 Gateway。每个对端公钥绑定一个账号和一台设备。可手动配置 IPv4、IPv6 地址，或通过 `auto_address` 由账号和设备 ID 从 `[vnet]` 池确定性分配。使用 `tauedge check -c node.toml --addresses` 查看结果。默认模式下增删设备可能影响分配。需要稳定地址时设置 `vnet.lease_file`，先运行 `tauedge leases -c node.toml --init`，拓扑变化后停机执行 `tauedge leases -c node.toml`。刷新会保留仍在使用的地址并释放已删除设备的租约。节点在账号内校验源地址和选路，设备地址优先，`subnets` 按最长前缀匹配。经子网收发时要求发送方显式 `allow`。只在已认证且密钥有效的设备之间交换简单、未分片的 IP 包。未接入代理计量、系统 TUN 或公网出口。
+
+后续目标如下。
 
 - **一个账号就是一张虚拟网**。账号下的设备——tauEDGE 客户端、标准 WireGuard 设备、系统自带 IKEv2 客户端——接入同一个 EDGE 节点后处在同一网段，互相可达。
-- **地址**：每个账号分配一个网段（IPv4 CGNAT 段内划分 + IPv6 ULA）；设备按设备密钥或凭据拿到稳定地址。
+- **地址持久化**。维护账号网段和设备租约，让变更较大的设备清单也能保留原地址。
 - **交换**：节点按账号维护“虚拟 IP → 设备会话”的表并转发 IP 包。账号之间严格隔离，账号内可配 ACL。
-- **子网路由**：设备可以把自己背后的局域网网段声明进账号网。
+- **子网路由**。以已配置的私有前缀为授权上限，补充设备在线状态变化及路由收回机制。
 - **暂不做**：P2P 直连/打洞，多个 EDGE 节点之间的账号网互联。
 
-### 7.2 端口复用嗅探（`edge/gateway`）
+### 7.2 边缘端口转发与服务发布（`edge/services/gateway`）
 
-TCP 连接先 peek 开头字节（有超时和字节上限），再按特征分流：
-
-| 首字节/特征 | 处理 |
-|---|---|
-| `0x16` ClientHello | 用 `inspect_client_hello` 解析：<br>① REALITY 认证通过 → 走 REALITY；<br>② SNI 命中本地证书 → 终结 TLS 后再嗅探一次：HTTP 交给 PACE 网关，VLESS/Trojan/AnyTLS/tau 按凭据分流；<br>③ 都不符合 → 原样转发 |
-| HTTP 方法 | PACE 网关 |
-| `0x05` | PACE SOCKS5 |
-| frpc 特征 | `tau_proxy` 的 frps |
-| 无可识别特征 | 按 Shadowsocks 试解密，失败则拒绝 |
-
-UDP：借助 PACE QUIC 的注入式 socket 共用一个端口，按包分流：
-- **QUIC Initial**：按 SNI/ALPN 分到 HTTP/3、Hysteria2 或 TUIC。
-- **Salamander**：试解混淆。
-- **WireGuard**：Initiation 包长 148 字节，校验 mac1。
-- **IKE/ESP**：500 端口走 IKE；4500 端口用 non-ESP marker 区分 IKE 和 ESP。
-- **KCP**：交给 frp。
+1. 一个监听器对应一个固定目标。TCP 每连接独立转发，UDP 按客户端端点维护有界会话。目标从配置读取，嗅探只能用于规则匹配。TCP 共用 `tcp_inbound` 的连接上限和任务组。UDP 每个监听器最多 1,024 个映射，每个客户端的队列上限为 32 包或 64 KiB，默认空闲一分钟回收。更新目标时，已有连接和 UDP 映射继续使用原目标。`edge_node::udp_status(tag)` 可读取当前映射数、收包数、总丢包数、队列和客户端上限分别造成的丢包数。
+2. [上游组](../examples/gateway-pool.toml)由 `[[upstream]]` 声明。TCP/UDP 以 `upstream` 引用组，可选轮询或优先顺序。TCP 在拨号失败且尚未中继数据时最多再选两个健康目标，每次重做路由。策略拒绝不会重试。UDP 只在新映射时选一次。健康检查按连续失败和成功次数摘除或恢复，全部不可用时关闭新连接。主动 TCP 探测为显式启用的直连，仅允许未使用代理出站和 TUN 的 TCP 服务。组定义不变时保留轮询和探测状态。
+3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，每次请求独立路由）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。反代当前两段均使用 HTTP/1.1，后端明文，每监听器 64 个连接，请求体和响应体上限分别为 1 MiB 和 8 MiB。端口复用、流式传输及 Upgrade 另行验收。
+4. 需要代理握手、隧道控制或 VPN 认证时，由对应服务拥有协议处理。普通网关监听器不试探这些协议，也不自动启用其他服务。
 
 ### 7.3 发布、出口与 frp 兼容
 
-- **发布**：按（端口、协议、SNI/Host/路径）把流量发到账号网内的服务、本机上游或某个代理 inbound。目标在 NAT 后面时，用 tau REVERSE 帧让设备主动连出来。
+[反向 TCP/UDP 隧道](TUNNEL.md)支持内网客户端主动连接、TLS 1.3、每服务独立的共享密钥挑战、连接池、断线重连、热撤销和凭据轮换。Gateway 将原协议流量发往服务端回环端口，客户端只访问指定的本机服务。UDP 按源端点分配工作连接，通过独立 ALPN 和长度帧保留报文边界。同一 TLS 端点最多管理 32 个授权标签，TCP 与 UDP 可以共用端口。客户端按标签动态注册工作连接，退出后独立重连。每个标签的独立令牌和回环地址由本地配置指定。回环端口只能部署在可信主机或隔离的网络命名空间。精简网关无需链接隧道实现。
+
+[frp 兼容模式](FRP.md)已用官方 frpc 和 frps 0.71.0、0.72.1 验证双向的 TCP、UDP、HTTP 和 HTTPS。控制与工作连接走 TLS 1.3，启用 v1 令牌认证，按需创建工作连接。默认每条连接独立，`tcp_mux = true` 通过 yamux 在同一 TLS 连接上承载控制流和工作流。每个服务独占端点，只接受指定端口或单个域名。HTTP Host 和 TLS SNI 由 Gateway 匹配。兼容模式与原生协议分开配置。
+
+后续按使用场景扩展。
+
+- **发布**。在固定标签授权基础上按需增加带租约的远程发布和账号网内目标，继续由 Gateway 控制访客入口。
 - **出口**：每个账号网配置出口策略——经 EDGE 节点 NAT 上网、经代理链，或按规则分流。
-- **frp 兼容**（协议在 `tau_proxy`，与发布表的对接在 `edge/gateway`）：
-  - 控制协议：登录鉴权、消息帧、心跳、work conn、UDP 封装。
-  - 传输：tcp、kcp、quic、ws/wss；TLS 自定义首字节；yamux；可选的加密（AES-128-CFB）和压缩（snappy）。
-  - 代理类型：tcp、udp、http、https。
-  - frps 和 frpc 两端都做。
-  - 与最近几个 frp 大版本做互通测试。
+- **frp 扩展**。下一步验证高并发和慢读条件下的复用流控、连接丢失和重注册。按实际需求评估 v2、代理层加密和压缩，以及 KCP、QUIC、WS 和 WSS。
 
 ---
 
 ## 8. IKEv2/IPsec（`tau_vpn`，自研）
 
-不用 strongSwan 或 libreswan，因为它们是 GPL，与商业授权冲突。
+[当前范围](IPSEC.md)包括独立的 [IKEv2 节点服务](../examples/ikev2.toml)。单端口 UDP 直接收发 NAT-T，支持双向 PSK 身份认证、动态分配首对 Child SA 的 SPI、ESP AES-GCM、加密保活和删除、空闲回收与硬期限。一个账号可配置多对设备，每台仅与指定伙伴交换单主机地址间的 IP 包。与 WireGuard 各自持有转发表。已用独立的 Go 发起方联调 IPv4 和 IPv6，尚未验证系统客户端。以下是后续目标，strongSwan 仅作为外部测试对端。
 
 - **IKEv2**（RFC 7296）：先做服务端，覆盖各系统自带的客户端：
   - iOS/macOS：证书 + EAP-MSCHAPv2，或双向证书
@@ -405,7 +403,7 @@ UDP：借助 PACE QUIC 的注入式 socket 共用一个端口，按包分流：
   - Android：系统 IKEv2，或 strongSwan App
   - 还要支持配置载荷、MOBIKE、NAT-T、DPD 和重新协商。
 - **算法**：AES-GCM、ChaCha20-Poly1305、AES-CBC+HMAC-SHA2；DH 组 14/19/20/31；全部基于 `pace::crypto`。
-- **ESP**：在用户态加解密。`tau_vpn` 只负责收发 IP 包，进入账号网由 `edge/vnet` 处理。
+- **ESP**：在用户态加解密。`tau_vpn` 只负责收发 IP 包，进入账号网由 `edge/services/vnet` 处理。
 - **测试**：与 strongSwan（只作测试对端）和各系统自带客户端做互通。
 
 ---
@@ -414,98 +412,62 @@ UDP：借助 PACE QUIC 的注入式 socket 共用一个端口，按包分流：
 
 ### 9.1 配置（`edge/config`）
 
+最小转发配置见 [examples/gateway.toml](../examples/gateway.toml)。`services` 声明当前进程允许的能力，常规入口由 `[[inbound]]` 配置，反向隧道由 `[[tunnel]]` 配置。未列出的能力不会隐式启用。Gateway 经代理出站时需同时列出 `proxy`。启用 `[wireguard]` 或 `[ikev2]` 需要 `vpn` 与 `vnet`。WireGuard 服务端私钥、对端公钥和预共享密钥支持[热轮换](WIREGUARD.md#轮换密钥)。IKEv2 可在相同路径轮换 PSK。设备归属、监听、MTU、路由与地址池变更需要重启。精简构建只接受 Gateway 服务。保留旧 `roles` 配置，省略清单时按入站和出站类型推导。
+
 - **glaze**（MIT，C++23）：
   - TOML 用 `glaze/toml.hpp` 读入，配置直接映射到 C++ 聚合结构体，不用手写解析。
   - REST 的 JSON、sing-box JSON 的导入导出也用 glaze，一套反射元数据就够了。
-  - M0 要确认 glaze 写 TOML 的能力（导出配置时用）。
+  - glaze 的 TOML 读写已验证，见 §11。
 - **文件组织**：主文件 `tauedge.toml`，再合并 `conf.d/*.toml` 片段。
 - **热替换**：
-  1. 由 SIGHUP、`pace::file_watch` 或后端推送触发；
+  1. 由 SIGHUP、文件或目录事件、已签名的本机重载请求触发。后端策略独立轮询。
   2. 解析并校验，生成不可变快照；
   3. 通过 `pace::snapshot` 发布出去；
-  4. 监听器做差异更新，旧连接继续用旧快照；被删除或封禁的用户主动断开。
-- **后端托管与降级**：本地文件里声明哪些段由后端托管；后端下发的内容落盘缓存，后端不可达时用缓存启动。
+  4. 节点另行构建运行代际并绑定监听器。新端口绑定失败时保留旧代际，重新加载同一配置可重试。同端口替换需要先停旧监听器，失败时尝试恢复，已中断的连接不能恢复。
+  5. `edge_node::status()` 分开展示发布版本、实际应用版本、代际、待重启项、最近错误及待回收数量。禁用运行中的 TUN 需要重启。DNS、URLTest、AnyTLS 和 Hysteria 2 客户端按所属上下文回收。关闭 QUIC 自定义传输时，先拒绝新的 DNS 请求，再等待在途数据报释放引用，最后回收依赖的出站。
+  6. 网关目标、映射表和反代证书可原地更换。证书沿用原路径时主动重载配置。AnyTLS 和 VLESS 可原地替换普通凭据表，复用连接上的新子流重新校验凭据。账号或设备映射变化时重启相应监听，防止旧连接继承新权限。
+  7. [本地用户策略](../examples/proxy-access.toml)由入口标签与认证名唯一定位。可选 `account_id` 和 `device_id` 由节点提供，可在路由规则中联合匹配。设备标识表示凭据绑定，未做硬件证明。UDP 会话若改发其他目标，需重新匹配并使用同一出口。需要其他出口时新建会话。
+  8. `blocked = true` 撤销存量会话，`max_sessions` 约束新建会话。`expires_at` 使用 UTC Unix 秒，到期即拒绝新会话，节点每秒检查应撤销的旧会话。改动限速、并发和过期策略可复用监听。
+- **账号额度**。与本地凭据限速叠加的 `[[account]]` 支持跨入口共享并发上限、封禁和双向累计用量。历史用量保留原身份。持久化由 `[accounting]` 启用，`billing_period` 可指定节点级递增账期，默认保持旧累计模式。切换账期需要重启，不影响旧批次重试。记录数、身份字节和文件大小分别在 80%、95% 和 100% 提醒。停机后可执行 [`tauedge archive`](CONTROL.md#离线归档并移除旧账期) 导出并移除已结清的历史账期。 第 2 版归档支持用 [`tauedge restore`](CONTROL.md#离线恢复已归档的账期) 恢复到持有未使用收据的原账本，不改变当前账期和在途批次。
+- **管理密钥**。本机管理的管理员和只读签名密钥支持同路径[热轮换](MANAGEMENT.md)。一次本地重载验证整组，失败保留旧密钥，成功后仍保留本进程的 nonce 缓存。
+- **后端托管与离线启动**。显式启用 `backend.enabled` 后，按 `managed` 接管用户表、账号限额或路由。策略无法加载时需先在线获取有效策略再开放端口。已应用策略支持离线重启，修订号与本地配置版本分开维护。配置示例和故障恢复见[操作说明](CONTROL.md)。
+- **隧道配置**。参考[边缘端](../examples/tunnel-server.toml)和[内网端](../examples/tunnel-client.toml)。只需转发 VPN 密文时使用普通 UDP 入口。
 
-```toml
-[node]
-id = "racknerd1"
-roles = ["server", "gateway"]
-
-[backend]
-url = "https://panel.example.com/api/v1"
-token_file = "/etc/tauedge/node.token"
-managed = ["users", "limits", "routes"]
-sync_interval = "60s"
-report_interval = "60s"
-
-[[inbound]]
-tag = "reality-443"
-type = "vless"
-listen = "[::]:443"
-flow = "xtls-rprx-vision"
-[inbound.reality]
-dest = "www.example.com:443"
-server_names = ["www.example.com"]
-private_key_file = "/etc/tauedge/reality.key"
-
-[[inbound]]
-tag = "hy2-443"
-type = "hysteria2"
-listen = "[::]:443/udp"
-obfs = { type = "salamander", password_file = "/etc/tauedge/obfs" }
-bandwidth = { up = "200mbps", down = "1gbps" }
-
-[vnet]
-ipv4_pool = "100.80.0.0/12"
-per_account_prefix = 24
-ipv6_pool = "fd7a:7a75::/48"
-
-[[publish]]
-listen = "[::]:443"
-host = "nas.example.com"
-to = "account:tab/nas:8080"
-```
+后续导入导出计划如下。
 
 - **导出**：sing-box JSON、mihomo、WireGuard conf、IKEv2 mobileconfig、分享链接。
 - **导入**：sing-box JSON 和 frp toml 的子集。
 
 ### 9.2 双向 REST API（`edge/backend`）
 
-规范放在 `api/openapi.yaml`，路径前缀 `/api/v1`，JSON over HTTPS（HTTP 用 PACE，序列化用 glaze）。
-
-**EDGE → 后端**：
+[OpenAPI 契约](../api/openapi.yaml)描述当前已实现的四个请求。EDGE 主动建立 HTTPS 连接，使用时间戳、随机 nonce 和逐请求 HMAC-SHA256。默认不开启。表中路径相对于自定义 URL 前缀。
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| POST | `/edge/register` | 上报版本、能力、监听，返回配置版本 |
-| GET | `/edge/{node}/config` | 拉取后端托管的配置段；用 ETag，未变化返回 304 |
-| GET | `/edge/{node}/users?since={rev}` | 增量拉取用户：凭据、账号、限速、配额、到期、设备数上限、路由策略 |
-| POST | `/edge/{node}/auth` | 遇到未知凭据时即时询问（结果带 TTL 缓存，并限频） |
-| POST | `/edge/{node}/traffic` | 按用户批量上报流量，带单调递增的 `seq`，后端据此去重 |
-| POST | `/edge/{node}/online` | 在线用户、设备、来源 IP |
-| POST | `/edge/{node}/status` | 负载、连接、带宽、健康 |
-| GET | `/edge/{node}/commands` | SSE 指令流，给处在 NAT 后的 EDGE 用 |
+| POST | `/edge/register` | 上报节点 ID、版本、服务清单、入口与后端修订号，接受 2xx |
+| GET | `/edge/{node}/config` | 拉取完整策略，带 ETag 时也支持 304 和按基准版本更新入口凭据表、限额或路由。基准不符时重试一次全量请求 |
+| POST | `/edge/{node}/traffic` | 持久化单个在途增量批次。接收端按节点和序号去重并确认对应序号 |
+| POST | `/edge/{node}/status` | 上报已应用的后端修订号、本地版本、代际、待重启项、进程计数和同步健康状态 |
 
-**后端 → EDGE**（管理 API，用 mTLS 或签名鉴权）：
+[本机管理接口](MANAGEMENT.md)默认关闭。配置 `[management]` 后仅允许数字回环地址，使用独立密钥、时间窗口和防重放校验。可配置只读密钥 `read_only_token_file`，只允许 GET。已认证的非 GET 请求记录角色、操作和状态码。接口路径相对于 `/api/v1`，详见[管理契约](../api/management.yaml)。
 
 | 方法 | 路径 | 作用 |
 |---|---|---|
-| GET | `/status`、`/config` | 查看状态、配置和版本 |
-| PUT / PATCH | `/config` | 整体替换或按段修改（用 `If-Match` 防并发覆盖），成功后热替换 |
-| POST | `/config/reload` | 重新读本地文件 |
-| PUT / DELETE | `/users/{id}` | 增删改用户 |
-| POST | `/users/{id}/kick` | 断开该用户所有连接 |
-| GET / DELETE | `/connections`、`/connections/{id}` | 查看、断开连接 |
-| GET | `/stats/users`、`/metrics` | 用户统计、Prometheus 指标 |
+| GET | `/status` | 查看运行代际、配置和后端修订号、同步状态与进程计数 |
+| POST | `/config/reload` | 请求重读本地配置，随后查询实际应用版本 |
+| POST | `/users/kick` | 按账号或账号内的指定设备撤销会话 |
+| GET / DELETE | `/connections`、`/connections/{id}` | 分页查看或断开指定连接 |
+| GET | `/stats/users`、`/metrics` | 按账期分页查看已映射用量、读取 Prometheus 进程指标 |
 
-- **鉴权**：每个节点一个 token，请求带时间戳 + nonce + HMAC 签名，可叠加 mTLS。
-- **降级**：后端不可达时用落盘缓存继续服务；流量上报放进有界队列，恢复后补报。
-- **限速**：用 `pace::relay` 的 observer 实现。
-- **计数**：每个 worker 本地累加，再定期汇总上报。
+本机管理接口不返回原始配置或凭据。远端写配置、在线鉴权、SSE 指令与 mTLS 留待独立评估。
+
+- **降级与重试**。托管策略加密缓存。账本绑定节点和上报目标，离线时累积总量，未确认批次保持不变。进程异常中断后可能损失上次成功检查点之后的用量。
+- **本地限速**。每个入口下的同一认证名跨 worker、TCP 和 UDP 共享上下行额度。`uplink_bytes_per_second`、`downlink_bytes_per_second` 以客户端为参照，单位为有效载荷字节每秒。按方向独立累计，空闲最多积攒约 100 ms 额度。大报文等够额度再放行。
+- **计数**。会话入口按读写方向分别累计，HTTP 反代按后端请求连接计量。进程内保留活动会话和最多 1,024 个空闲用户的累计数据。另按账期、账号、设备、入口和用户名保留累计值。仅已映射账号进入持久化账本和增量上报。
 
 ---
 
-## 10. tau 自有协议（`edge/tau`）
+## 10. 可选的 tau 自有协议（规划）
 
 ```
  外壳（tau_proxy）：REALITY-TLS │ Hysteria2(QUIC) │ AnyTLS │ TLS/WS/gRPC …
@@ -521,37 +483,31 @@ to = "account:tab/nas:8080"
 
 ---
 
-## 11. 仓库结构
+## 11. 仓库结构与构建
 
 ```
 tauEDGE/
 ├─ xmake.lua                 # set_languages("cxx23")；includes 共享库、edge、apps
-├─ api/openapi.yaml
-├─ libs/                     # 共享库，之后迁到 tauCloud/tau_<name>/
+├─ api/                      # openapi.yaml 后端同步，management.yaml 本机管理
+├─ libs/                     # 独立协议库，保留在本仓库
 │  ├─ tau_tun/    { include/tau/tun/    src/  tests/  xmake.lua  README.md }
 │  ├─ tau_proxy/  { include/tau/proxy/  src/  tests/  xmake.lua  README.md }
 │  └─ tau_vpn/    { include/tau/vpn/    src/  tests/  xmake.lua  README.md }
 ├─ edge/                     # tauEDGE 专属，编译为 tauedge_core
-│  ├─ core/ route/ vnet/ gateway/ tau/ accounting/ backend/ config/
+│  ├─ core/ route/ config/ node/ bench/
+│  ├─ services/               # gateway、tunnel、vpn、vnet
+│  ├─ backend/                # 账本、策略和后端客户端
 │  └─ tests/
 ├─ apps/
 │  ├─ tauedge/
 │  └─ libtauedge/
-├─ platform/{android,ios,windows}/
-├─ tests/{interop,fuzz}/
+├─ platform/{android,ios}/
+├─ scripts/                  # 端到端与互通测试，fuzz 入口在各库目录下
 └─ docs/
 ```
 
-```lua
-set_languages("cxx23")
-add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace", {configs = {tls = true, native_tls = true, crypto = "openssl",
-                                 quic = true, quic_backend = "native", http2 = true, http3 = true,
-                                 websocket = true, dns = true, proxy = true}})
-add_requires("glaze")
-```
+依赖版本和编译选项以 [根目录 xmake.lua](../xmake.lua) 为准。使用本地 PACE 时，在 `xmake f` 前设置 `PACE_PACKAGE_SOURCEDIR`，详见 [CONTRIBUTING.md](../CONTRIBUTING.md)。
 
-- **开发时**把 PACE 仓库地址指向本地 `../../PACE`。
 - **PACE 编译选项**（M0 核对结果）：
   - `certificate_compression = "brotli"` 已在包配置里暴露并启用。
   - `cxxstandard` 已由 #41 加入，tauEDGE 用 C++23 构建 PACE。
@@ -584,14 +540,14 @@ add_requires("glaze")
 
 - **互通矩阵**：sing-box、Xray（REALITY/Vision）、官方 hysteria、官方 frp（双向）、wireguard-go/内核 WG、strongSwan 与各系统自带 IKEv2 客户端；Linux CI 用 netns 和容器。
   - M2 已接入：`scripts/interop.sh`（Linux、macOS，全部在 127.0.0.1 上，目标是本地 HTTP 服务、UDP 回显和作为 REALITY dest 的本地 TLS 1.3 服务）和 CI 的 `interop` job（固定 sing-box 1.14.8、Xray 26.11.9、hysteria 2.14.0，校验 SHA-256；放开 53 端口；用 iptables DNAT 测端口跳跃）。每个用例检查 TCP（6 MB 逐字节比对）和 UDP（含 3000 字节回包，回环上不允许丢包）。
-  - 通过：AnyTLS 双向（含 UoT、自定义 padding_scheme、错误密码）；VLESS：Xray 客户端（REALITY、chrome 指纹，Vision 与无 flow，XUDP、udp 命令、Mux）、sing-box 客户端（REALITY、uTLS chrome、Vision，xudp 与无 packet_encoding）、REALITY 探测（无认证、错误 SNI）拿到 dest 的证书、普通 TLS 下双向；Hysteria2：双向 TCP（密码与 user:password、Salamander、Brutal 与 BBR）、错误密码得到 404、官方客户端跳端口到我们的服务端、我们的客户端空闲 25 秒不断线。
-  - 互通中修掉的问题：Hysteria2 客户端的保活原来发空 DATAGRAM，官方服务端的 HTTP/3 层解析失败，10 秒后以 H3_DATAGRAM_ERROR 断开连接，现在改发一个零字节；AnyTLS 入站认证失败时记一条 debug 日志。REALITY 的 dest 若把 EncryptedExtensions 单独放一个记录，必须像 Go 一样确认 SNI，否则记录比我们的小、握手失败（与参考实现一致），测试用的 dest 已照此配置。
-  - 已知失败（脚本里记为 XFAIL）：与 quic-go 对端（官方 hysteria、sing-box）之间的 Hysteria2 UDP 约一半丢失、分片几乎全丢——PACE 的 HTTP/3 移交会通告 SETTINGS_H3_DATAGRAM，quic-go 的 HTTP/3 层随即也读 QUIC DATAGRAM，和应用抢数据（PACE #54 第 6 项）；关掉 Chrome 伪装的官方客户端不发 max_datagram_frame_size，我们的服务端发不了 UDP 回包（#54 第 5 项）；我们的客户端用 `migrate()` 跳端口，而 quic-go 服务端（DisablePathManager）不回 PATH_CHALLENGE，每次跳都被放弃、连接一直留在第一个端口（PACE #58）。
+  - 通过的互通组合包括 AnyTLS 双向、VLESS REALITY 服务端、普通 TLS 和 TLS 1.3 Vision 双向、Hysteria 2 TCP 与 UDP 双向、分片、Salamander、Brutal、认证与回环跳端口。macOS 验证使用单端口切换客户端 socket，跨端口 DNAT 留给 Linux CI。
+  - PACE 1.1.1 使用 QUIC PING 保活，HTTP/3 移交后由 Hysteria 2 独占数据报。普通 TLS Vision 测试包含内层 TLS 1.3、XUDP 和 udp 命令。
+  - [PACE #59](https://github.com/TabNahida/PACE/issues/59) 已作为常规必过用例。仅在 Hysteria 2 服务端对端未通告 `max_datagram_frame_size` 时按 1200 字节帧上限处理。显式协商的值仍有优先权。外部 HTTP/3 404 检查使用支持 HTTP/3 的 curl 或 [quic-go 检查程序](../scripts/h3check/main.go)。
 - **`tau_tun`**：与内核协议栈对测，跑脚本化的 TCP 行为测试，在丢包、乱序、限速条件下验证。
 - **抗探测**：REALITY 认证失败时的行为要和直连目标站一致。
 - **Fuzz**：所有面向公网的解析器，以及 IP/TCP 包解析。
 - **共享库独立性**：每个共享库单独构建、单独测试；CI 检查共享库之间没有 include，也不引用 `edge/`。
-- **平台 CI**：四个桌面平台构建 + 单测；Android/iOS 交叉编译 + 内存预算测试。
+- **平台 CI**：Linux、macOS、Windows 整体构建与单测，FreeBSD 单测和设备测试限 `tau_tun`。Android/iOS 已做交叉编译，内存预算测试待补。
 - **性能基线**：与 sing-box 对比吞吐、延迟、CPU 和内存。
 
 ---
@@ -600,26 +556,41 @@ add_requires("glaze")
 
 | 阶段 | 内容 | 交付物 |
 |---|---|---|
-| M0 ✅ | 脚手架：C++23 工具链实测、`tau_proxy`/`tau_vpn` 与 `edge/` 骨架、PACE/glaze 包接入、doctest、依赖越界检查、CI、CLA 草案（`tau_tun` 推迟到 M4；互通 harness 随 M2 第一个协议一起做） | 骨架能编译、能跑测试 |
-| M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、加密 DNS 的 detour（PACE #52）、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
-| M2 | `tau_proxy`：AnyTLS、VLESS + REALITY 服务端（含 Vision、XUDP）、Hysteria2（Brutal、Salamander、端口跳跃）。已完成：`tau_proxy` 三种协议；`edge/core` 的入站（anytls、vless 走 TCP/TLS/REALITY 并支持 fallback、hysteria2 走 QUIC）与出站（anytls、无 REALITY 的 vless、hysteria2 含端口跳跃与 detour）；配置（sing-box 字段名）、校验、仅改用户时热更新不断连；`tauedge generate reality-keypair`；回环测试与 CI 端到端测试 `scripts/e2e_protocols.*`；与 sing-box、Xray、官方 hysteria 的互通测试 `scripts/interop.sh` 与 CI `interop` job（§13）：AnyTLS、VLESS 全部通过，Hysteria2 的 TCP、认证、Salamander、Brutal 通过。未做：Hysteria2 与 quic-go 对端的 UDP（PACE #54）、客户端对官方服务端的端口跳跃（PACE #58）；Vision 走普通 TLS（PACE #56） | 服务端可以替换现有 VPS 上的三种协议 |
-| M3 | `edge/accounting` + `edge/backend` | 可以接入后端运营 |
-| M4 | `tau_tun`（六个平台的设备 + 协议栈）+ 客户端全局模式；`libtauedge`。已完成：`tau_tun` 设备与协议栈（v3.2–v3.10）；`edge/core` 的 TUN 引擎、direct 出站与 DNS 劫持；`edge/node` 和 `tauedge run` 的桌面 TUN 客户端（v3.12，§6.2）；`libtauedge` 接上引擎。CI 端到端测试已在 Linux、macOS、Windows 上通过，Android（arm64-v8a、x86_64）和 iOS（真机、模拟器）在 CI 里编译通过。剩下：移动端真机验证、内存预算测试 | 客户端可用，含移动端 |
-| M5 | `tau_proxy`：REALITY 客户端与 uTLS、Vision 客户端（#38/#39 已在 1.0.0） | VLESS 客户端完整 |
-| M6 | `tau_vpn` 的 WireGuard + `edge/vnet` + `edge/tau` | headscale 类能力 |
-| M7 | `edge/gateway` + `tau_proxy` 的 frp | frp 能力和端口复用 |
-| M8 | `tau_vpn` 的 IKEv2/ESP/MOBIKE，之后做发起方 | 系统自带 VPN 客户端可接入 |
-| M9 | P2 协议与传输、system 栈、导入导出、多 EDGE 互联；FreeBSD 支持（TUN 设备验证、CI、PACE 包）；三个共享库迁到 `tauCloud/` | 协议补齐，FreeBSD 可用，共享库独立 |
+| M0 ✅ | 脚手架：C++23 工具链实测、`tau_proxy`/`tau_vpn` 与 `edge/` 骨架、PACE/glaze 包接入、doctest、依赖越界检查、CI、CLA 草案 | 骨架能编译、能跑测试 |
+| M1 ✅ | `edge/core` + PACE proxy 的 mixed/socks/http + direct + `edge/route` + DNS + `relay`；`edge/config`（glaze TOML）与热替换。已完成：入站 mixed/socks/http（`edge/core/inbound`）；出站 socks/http/block/selector/urltest 与出站注册表（`edge/core/outbound`）；`edge/route` 的规则、嗅探（TLS/HTTP/DNS/QUIC）、路由器和 DNS 客户端；配置的 `[route]`/`[dns]`、`conf.d` 合并、`config_source` 热替换；`edge/node` 按配置组装节点，热替换时按代际切换，已有连接用旧代际；`tauedge run` 跟随文件变化和 SIGHUP；CI 端到端测试 `scripts/e2e_proxy.*`。未做：DNS `address_resolver`、`h3://` DNS、rule-set/GeoIP/fakeip（P2）；TUN 入站的改动要重启才生效 | 可用的本地代理 |
+| M2 已验证现有组合 | AnyTLS、VLESS（REALITY 服务端、TLS 1.3 Vision 双向、XUDP）、Hysteria 2 双向，已用 PACE 1.1.1 复测 | 官方客户端特殊模式已通过，REALITY 客户端另行安排 |
+| M3 本地验收 | 精简及完整构建、服务清单、节点装配、分层检查、配置状态、旧代际回收 | 自定义 QUIC detour 回收通过，跨平台回归待验证 |
+| M4 本地验收 | TCP/UDP、轮询与主备、探测、健康状态与热更新 | 队列与客户端超限恢复通过，长时运行与资源峰值待验证 |
+| M5 首批已实现 | TLS 透传、TLS 终结、HTTP/1.1 反向代理、按 SNI 或 Host 和路径发布 | 证书更新、错误回滚、策略拒绝和上游失败已做回环验证 |
+| M6 已有可用版本 | 完整与增量策略、用量持久化、账期归档与原账本恢复、容量预警和分权管理 | 已验证跨期重试、一次性恢复收据、管理密钥轮换和防重放。跨后端迁移仍待设计 |
+| M7 进行中 | 原生反向 TCP/UDP、共享端口多标签注册、重连与撤销，独立端点 frp v1 | 官方 frpc/frps 0.71.0、0.72.1 双向互通，覆盖四种代理类型和可选 TCP 多路复用。持续压力待验证 |
+| M8 实验性 | 独立 WireGuard 服务、双栈地址分配、可选持久租约、账号隔离与子网路由 | wireguard-go 验证租约、授权、密钥轮换与失败回退。内核对端和出口待验收 |
+| M9 节点原型 | IKEv2 PSK 响应端、单主机配对、NAT-T、ESP、DPD 与删除 | 独立 Go 发起方通过双栈回环、PSK 轮换、超时与重连测试。标准客户端和在线换钥待做 |
 
-可以并行推进的部分：M2 中的各个协议；M4 的 `tau_tun` 与 M2/M3。M5 不再等上游（#38/#39 已在 1.0.0）。
+**并行支线。** v3 的 M4 归入 TUN 客户端与 SDK，保留 §6 的设备、协议栈、桌面实现和移动端编译成果，补足 Android 与 iOS 真机验证及内存预算。v3 的 M5 归入可选的 REALITY/uTLS 客户端。FreeBSD 整机、导入导出、P2 和多节点互联单独评估。拆仓不作为发布条件。
+
+### 14.1 下一阶段建议与验收条件
+
+**2026-12-12 进展**。macOS arm64 上已验证进程异常退出后跨账期重放原批次、离线恢复、管理请求防重放、并发 TCP 与多源 UDP 隧道，另用三台内存虚拟设备与 wireguard-go 验证账号隔离。两套 1,000 次重载测试覆盖纯转发及带 DNS、URLTest 的节点。保留首代长连接，关闭后检查旧代际全部回收。端到端代理与协议脚本通过。代理互通 32 项通过，含 #59 和 quic-go 的 HTTP/3 证书与 404 检查。官方 frp 0.71.0 和 0.72.1 分别通过 43 项回环测试。详见[验证范围](REVIEW.md#验证范围)。
+
+| 顺序 | 交付内容 | 验收方式 |
+|---|---|---|
+| M3–M5 回归 | 精简构建的 Linux CI、长时间压力、异常关闭 | 验证内存和文件描述符收敛、持续 UDP 过载、反复证书轮换和活动探测器关闭 |
+| M6 计量 | 后端迁移与灾备恢复演练 | 已验证服务端提交后确认丢失与节点崩溃重试。继续验证磁盘写满、旧备份恢复和跨账期计量精度 |
+| M6 控制面 | 跨进程幂等指令与后端密钥轮换 | 验证重复投递、乱序、身份撤销、断线恢复和权限隔离 |
+| M7 | 共享端点与 frp 复用长时间压力 | 覆盖流控背压、连接池耗尽、标签冲突、异常断线与跨服务拒绝 |
+| M8 | 验证内核 WireGuard 对端、租约灾备与出口策略 | 保持 Gateway 独立构建，先验证跨平台重启和并发更新的一致性 |
+| M9 | strongSwan 互通、在线换钥和证书认证 | 先用受限的 PSK 配置核对提案、NAT 和会话删除，再扩展到系统客户端 |
+| 并行 | M2 对端互通与客户端实机 | §13 按传输方式保留已知失败。真机测试覆盖切网、休眠恢复、反复挂接及内存峰值 |
 
 ---
 
 ## 15. 主要风险
 
-1. **自研 TCP/IP 栈**：正确性和性能都要靠长期压测与 fuzz 保证，移动端还受内存限制。
-2. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
-3. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
-4. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。M0 实测；如果卡住，edge 层的配置解析可以单独换库，共享库不受影响。
-5. **PACE 版本**：已锁定 1.0.0（1.x 内源码 API 不变）。升级时跟进 release notes。
-6. **范围大**：按里程碑推进，P2 协议按需求驱动。
+1. **网关资源与可用性**。重点验证 UDP 映射、慢客户端、队列上限、重载回收和失败回滚。上游不可用时须有明确的行为与指标。
+2. **自研 TCP/IP 栈**：正确性和性能都要靠长期压测与 fuzz 保证，移动端还受内存限制。
+3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
+4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
+5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
+6. **PACE 版本**。已锁定 tab-repo 的 1.1.1。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+7. **范围大**：按里程碑推进，P2 协议按需求驱动。

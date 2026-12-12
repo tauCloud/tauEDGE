@@ -13,11 +13,13 @@ OpenSSL license). GPL/LGPL software may only be used as an external test peer, n
 
 | Path | What lives there | May depend on |
 |---|---|---|
-| `libs/tau_<name>/` | Shared libraries meant to move to `tauCloud/tau_<name>/` later | PACE and permissive third-party code only; never another `tau_*` library, `edge/`, or glaze |
+| `libs/tau_<name>/` | Independently built libraries kept in this repository | PACE and permissive third-party code only; never another `tau_*` library, `edge/`, or glaze |
 | `edge/` | tauEDGE-only logic, built as `tauedge_core` | Shared libraries, PACE, glaze; `edge/core` must not include other `edge/` modules |
-| `apps/` | Executables | Everything |
+| `edge/services/<name>/` | One service, composed by `edge/node` | Its own headers and `edge/core` within `edge/` |
+| `apps/` | Executables and SDKs | Node composition and shared libraries |
 
-`python3 -I scripts/check_layering.py` enforces the include rules; CI runs it on every change.
+Gateway uses core contracts for forwarding. Protocol-specific libraries belong in their own adapters.
+CI runs `python3 -I scripts/check_layering.py` on every change.
 
 ## Building
 
@@ -29,6 +31,7 @@ xmake build -a
 xmake test
 ```
 
+If an existing package repository cannot find PACE 1.1.1, run `xmake repo -u tab-repo` and configure again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
 Mobile builds (see `.github/workflows/ci.yml`; tests are desktop only):

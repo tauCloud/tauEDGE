@@ -1,25 +1,59 @@
 # tauEDGE
 
-Edge Distributed Gateway Engine: one binary for edge proxying (sing-box class protocols), per-account
-virtual networks, and an egress gateway with frp compatibility. Built with C++23, xmake and
-[PACE](https://github.com/TabNahida/PACE).
+tauEDGE forwards TCP connections and UDP datagrams to configured upstreams, publishes HTTP services and
+routes TLS by server name. The full build also includes proxy protocols, reverse tunnels, opt-in VPN
+services and a TUN client SDK.
+Built with C++23, xmake and [PACE 1.1.1](https://github.com/TabNahida/PACE/releases/tag/v1.1.1).
 
-Status: milestone M0 (scaffold). See [docs/PLAN.md](docs/PLAN.md) for the plan and milestones.
+To forward encrypted datagrams to an existing VPN server, use the UDP gateway. The upstream server keeps
+its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the full CLI. [WireGuard](docs/WIREGUARD.md)
+supports [persistent address leases](docs/WIREGUARD.md#离线维护地址租约). The [IKEv2 PSK prototype](docs/IPSEC.md)
+forwards ESP traffic between paired devices. See the [two-device loopback example](examples/ikev2.toml).
 
 ```sh
 xmake f -m debug -y
 xmake build -a
 xmake test
-xmake run tauedge check -c examples/tauedge.toml
+xmake run tauedge check -c examples/gateway.toml
+xmake run tauedge run -c examples/gateway.toml
 ```
+
+For a gateway-only executable, configure with `xmake f -m debug -o build-gateway --gateway_only=y -y`
+before building. Use `xmake f -m debug -o build --gateway_only=n -y` to restore the full build.
+See [upstream groups and probes](examples/gateway-pool.toml) and
+[HTTPS reverse proxying and TLS passthrough](examples/gateway-web.toml).
+The full build supports [proxy account quotas and device rules](examples/proxy-access.toml),
+[reverse TCP and UDP service publishing](docs/TUNNEL.md) and
+[frp v1 over TLS](docs/FRP.md) with official frpc and frps 0.71.0 and 0.72.1. Set `tcp_mux = true`
+to match the official default. Existing configurations use separate TLS connections.
+
+Both CLI builds support optional [backend synchronization and durable accounting](docs/CONTROL.md)
+([backend API](api/openapi.yaml)) and a separate [loopback management listener](docs/MANAGEMENT.md)
+([local API](api/management.yaml)). Use a separate read-only key for monitoring. Reload after replacing
+key files at the same paths. Keep the management listener off public networks.
+The offline [archive command](docs/CONTROL.md#离线归档并移除旧账期) exports and removes a settled
+historical period. [Restore](docs/CONTROL.md#离线恢复已归档的账期) imports a v2 archive back into
+its original ledger using the matching unused receipt.
+
+[The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
+It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Set `node.services`
+to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configurations keep working.
 
 | Path | Contents |
 |---|---|
-| `libs/tau_tun` | TUN devices and a userspace IPv4/IPv6/ICMP/UDP/TCP stack, no dependencies (shared library) |
-| `libs/tau_proxy` | Encrypted proxy protocols, shell transports, multiplexing, REALITY/uTLS, frp (shared library) |
-| `libs/tau_vpn` | WireGuard and IKEv2/IPsec (shared library) |
-| `edge/` | tauEDGE-only logic: configuration, routing, virtual networks, gateway, accounting, backend API |
+| `libs/tau_tun` | TUN devices and a userspace IPv4/IPv6/ICMP/UDP/TCP stack with no dependencies |
+| `libs/tau_proxy` | AnyTLS, VLESS with TLS Vision and server-side REALITY, Hysteria 2, frp v1 framing and yamux |
+| `libs/tau_vpn` | [WireGuard peers, restricted IKEv2 PSK responder, NAT-T dispatch and ESP AES-GCM](libs/tau_vpn/README.md) |
+| `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, HTTP/1.1 reverse proxy and SNI passthrough |
+| `edge/services/tunnel` | Native multi-service TLS endpoints and dedicated frp services with fixed loopback targets |
+| `edge/services/vpn`, `edge/services/vnet` | WireGuard and IKEv2 responders, device forwarding, address leases and authorized subnet routes |
+| `edge/backend` | Policy cache, durable traffic ledger and signed HTTP client |
+| `edge/` | Node assembly, configuration, hot reload, local management, DNS, routing and session handlers |
 | `apps/tauedge` | The `tauedge` executable |
+| `apps/libtauedge` | Embedded C API and mobile TUN engine |
 
-Licensed under the [GNU AGPL-3.0](LICENSE); a separate commercial license is available from the copyright
+See [runtime limits and tests](edge/README.md), [implementation review](docs/REVIEW.md)
+and [the roadmap](docs/PLAN.md#14-里程碑).
+
+Licensed under the [GNU AGPL-3.0](LICENSE). A separate commercial license is available from the copyright
 holder. See [CONTRIBUTING.md](CONTRIBUTING.md).
