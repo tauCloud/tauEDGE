@@ -71,6 +71,20 @@ jobs:
           python3 -I scripts/e2e_archive.py "$binary"
           python3 -I scripts/e2e_management.py "$binary"
           python3 -I scripts/e2e_tunnel.py "$binary"
+      - name: Ledger ENOSPC recovery on an isolated 1 MiB tmpfs
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          volume=$(mktemp -d)
+          trap 'rmdir "$volume"' EXIT
+          # Only the mount setup needs privileges. Drop them before running the test.
+          sudo unshare --mount --propagation private bash -euc '
+            mount -t tmpfs -o "size=1m,mode=0700,uid=$1,gid=$2,nodev,nosuid,noexec" tmpfs "$3"
+            exec setpriv --reuid="$1" --regid="$2" --clear-groups --no-new-privs \
+              python3 -I scripts/e2e_archive.py "$4" --small-tmpfs "$3"
+          ' _ "$(id -u)" "$(id -g)" "$volume" "$binary"
       - uses: actions/setup-go@v5
         if: runner.os != 'Windows'
         with:
@@ -277,6 +291,14 @@ jobs:
           xmake f -o build-gateway -m debug --gateway_only=y -y ${{ matrix.toolchain }}
           xmake build -a -y
           xmake test -v
+      - name: Gateway UDP capacity, reload and idle recovery
+        if: runner.os == 'Linux'
+        timeout-minutes: 4
+        run: |
+          ulimit -Sn 4096
+          binary=$(find build-gateway -type f -name tauedge | head -1)
+          test -n "$binary"
+          python3 -I scripts/e2e_gateway_capacity.py "$binary"
 
   # tauEDGE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
   # where both ends exist (scripts/interop.sh, everything on 127.0.0.1). The binaries are pinned and checked against

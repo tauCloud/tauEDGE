@@ -5,6 +5,7 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import runpy
 import signal
@@ -91,10 +92,27 @@ def running(binary, root):
             proc.wait(timeout=5)
 
 
-def exercise(binary, root, target):
+@contextmanager
+def reserve_volume(root, free_blocks):
+    # Only the isolated Linux test volume may be exhausted. Never reserve
+    # space on a shared temporary directory or on the host filesystem.
+    volume = root.parent
+    require(sys.platform == "linux" and volume.is_mount(), "expected a dedicated Linux mount")
+    kind = subprocess.check_output(["findmnt", "-n", "-o", "FSTYPE", "--target", volume], timeout=5)
+    require(kind.strip() == b"tmpfs", "expected tmpfs")
+    with tempfile.TemporaryFile(dir=root) as reserved:
+        info = os.fstatvfs(reserved.fileno())
+        require(0 < info.f_blocks * info.f_frsize <= 1024 * 1024, "expected at most 1 MiB")
+        require(info.f_bavail > free_blocks, "insufficient test space")
+        os.posix_fallocate(reserved.fileno(), 0, (info.f_bavail - free_blocks) * info.f_frsize)
+        require(os.fstatvfs(reserved.fileno()).f_bavail == free_blocks, "unexpected available space")
+        yield
+
+
+def exercise(binary, root, target, restricted_volume):
     state = root / "usage.json"
 
-    def offline(command, code, *args, limit=None):
+    def offline(command, code, *args, limit=None, enospc=False):
         argv = [binary, command, "-c", "node.toml", *args]
         if limit is not None:
             # Limit only this subprocess. A Python launcher avoids preexec_fn in the threaded test.
@@ -105,11 +123,14 @@ resource.setrlimit(resource.RLIMIT_FSIZE, (int(sys.argv[1]), resource.getrlimit(
 os.execv(sys.argv[2], sys.argv[2:])
 """
             argv = [sys.executable, "-I", "-c", launcher, str(limit), *argv]
-        result = subprocess.run(argv, cwd=root, capture_output=True, timeout=10)
+        result = subprocess.run(argv, cwd=root, capture_output=True, timeout=10,
+                                env={**os.environ, "LC_ALL": "C"})
         test.check_private(result.stdout + result.stderr)
         require(result.returncode == code, f"{command} returned {result.returncode} instead of {code}: "
                 + result.stderr.decode(errors="replace"))
-        if limit is not None and code:
+        if enospc:
+            require(b"No space left on device" in result.stderr, "expected ENOSPC during publication")
+        if (limit is not None or enospc) and code:
             require(b"ledger: write" in result.stderr or b"ledger: short write" in result.stderr,
                     "expected ledger write failure, not an unrelated failure")
             require(not list(root.glob("*.tmp-*")), "temporary file left behind by a failed write")
@@ -166,6 +187,10 @@ os.execv(sys.argv[2], sys.argv[2:])
     (root / "exists.json").write_bytes(b"keep")
     archive(OLD, "exists.json", 1)
     offline("archive", 2, "--period", str(OLD), "--output", "bad.json", "--dry-run")
+    if restricted_volume:
+        with reserve_volume(root, 0):
+            offline("archive", 1, "--period", str(OLD), "--output", "full.json", enospc=True)
+        require(not (root / "full.json").exists(), "a full volume published an incomplete archive")
     if sys.platform in ("linux", "darwin"):
         offline("archive", 1, "--period", str(OLD), "--output", "failed.json", limit=64)
         require(not (root / "failed.json").exists(), "a short write published an incomplete archive")
@@ -205,6 +230,12 @@ os.execv(sys.argv[2], sys.argv[2:])
     if sys.platform in ("linux", "darwin"):
         before = state.read_bytes()
         original = (root / "history.json").read_bytes()
+        if restricted_volume:
+            with reserve_volume(root, 0):
+                offline("restore", 0, "--dry-run", "--input", "history.json")
+                offline("restore", 1, "--input", "history.json", enospc=True)
+            require(state.read_bytes() == before and (root / "history.json").read_bytes() == original,
+                    "a full volume damaged the ledger or its recovery data")
         offline("restore", 0, "--dry-run", "--input", "history.json", limit=64)
         offline("restore", 1, "--input", "history.json", limit=64)
         require(state.read_bytes() == before and (root / "history.json").read_bytes() == original,
@@ -218,6 +249,13 @@ os.execv(sys.argv[2], sys.argv[2:])
         # reach disk, but fail the larger ledger replacement, as if storage ran out between writes.
         before = state.read_bytes()
         limit = (root / "history.json").stat().st_size
+        if restricted_volume:
+            # A single block accepts the archive, leaving none for the new ledger.
+            with reserve_volume(root, 1):
+                offline("archive", 1, "--period", str(OLD), "--output", "orphan.json", enospc=True)
+            require(read_checked(root / "orphan.json")["records"] == [usage(OLD)], "archive was not published")
+            require(state.read_bytes() == before, "ENOSPC pruned usage or added an archive receipt")
+            restore("orphan.json", 1)
         offline("archive", 1, "--period", str(OLD), "--output", "uncommitted.json", limit=limit)
         require(read_checked(root / "uncommitted.json")["records"] == [usage(OLD)], "archive was not published")
         require(state.read_bytes() == before, "failed replacement pruned usage or added an archive receipt")
@@ -235,17 +273,21 @@ os.execv(sys.argv[2], sys.argv[2:])
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tauedge", type=Path)
-    binary = parser.parse_args().tauedge.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="tauedge-archive-") as tmp:
+    parser.add_argument("--small-tmpfs", type=Path, help="private Linux tmpfs mount of at most 1 MiB")
+    args = parser.parse_args()
+    binary = args.tauedge.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="tauedge-archive-", dir=args.small_tmpfs) as tmp:
         with socketserver.ThreadingTCPServer((test.HOST, 0), test.Echo) as echo:
             echo.daemon_threads = True
             thread = threading.Thread(target=echo.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
-                exercise(binary, Path(tmp), echo.server_address[1])
+                exercise(binary, Path(tmp), echo.server_address[1], args.small_tmpfs is not None)
             finally:
                 echo.shutdown()
                 thread.join()
+    if args.small_tmpfs:
+        print("PASS ENOSPC before export, during restore and between archive and ledger publication")
     print("PASS offline archive, restore preview, failed writes, receipt binding, locks and restart")
 
 
