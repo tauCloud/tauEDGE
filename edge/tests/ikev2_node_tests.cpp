@@ -55,7 +55,7 @@ TEST_CASE("IKEv2 node: service inference, fragment-local paths and path-specific
     auto settings = load(example(root), check);
     REQUIRE(settings);
     REQUIRE(settings->ikev2);
-    CHECK(settings->ikev2->peers[0].psk_file == (root.path() / "conf.d/alice.psk").string());
+    CHECK(settings->ikev2->peers[0].psk_file == (root.path() / "conf.d" / "alice.psk").string());
     CHECK(settings->ikev2->aes_bits == 256);
     auto text = to_toml(*settings);
     REQUIRE(text);
@@ -114,7 +114,7 @@ TEST_CASE("IKEv2 node: per-peer secret material, unicast selectors and immutable
             root.write("conf.d/bob.psk", key);
             const auto loaded = load(file, check);
             REQUIRE_FALSE(loaded);
-            CHECK(loaded.error().front().file == (root.path() / "conf.d/ike.toml").string());
+            CHECK(loaded.error().front().file == (root.path() / "conf.d" / "ike.toml").string());
         }
     }
     SUBCASE("non-unicast and reserved addresses")

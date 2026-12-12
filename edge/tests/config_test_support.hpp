@@ -42,7 +42,7 @@ public:
     /// Writes `text` to `relative` (creating its directories) and returns the full path.
     std::filesystem::path write(const std::filesystem::path& relative, std::string_view text) const
     {
-        const auto file = path_ / relative;
+        const auto file = (path_ / relative).lexically_normal();
         std::filesystem::create_directories(file.parent_path());
         std::ofstream stream(file, std::ios::binary | std::ios::trunc);
         stream << text;

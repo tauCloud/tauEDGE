@@ -140,7 +140,9 @@ TEST_CASE("WireGuard leases resolve relative to the declaring file and never wri
         "conf.d/20-pool.toml",
         std::string(main_config.substr(main_config.find("[vnet]"))) + "lease_file = 'state/leases.json'\n"
     );
-    const auto file = root.path() / "conf.d/state/leases.json";
+    const auto file = root.path() / "conf.d" / "state" / "leases.json";
+    auto marker = file;
+    marker += ".lock";
     REQUIRE_FALSE(load(main)); // All static assignments.
     auto peers = std::string(responder);
     const auto start = peers.find("address = ");
@@ -152,7 +154,10 @@ TEST_CASE("WireGuard leases resolve relative to the declaring file and never wri
     CHECK_FALSE(load(main, check));
     CHECK_THROWS((void)update_wireguard_leases(*settings, false));
     CHECK_FALSE(std::filesystem::exists(file));
+    CHECK_FALSE(std::filesystem::exists(marker));
     REQUIRE(update_wireguard_leases(*settings, true) == 1);
+    REQUIRE(std::filesystem::is_regular_file(marker));
+    CHECK(std::filesystem::file_size(marker) == 0);
     const auto snapshot = read_file(file);
     REQUIRE(snapshot.contains("phone"));
     CHECK_FALSE(snapshot.contains("laptop")); // The explicit assignment stays in TOML.
@@ -172,6 +177,17 @@ TEST_CASE("WireGuard leases resolve relative to the declaring file and never wri
     }
     CHECK(update_wireguard_leases(*settings, false) == 1);
     CHECK(read_file(file) == snapshot);
+    // A restored snapshot may predate the lock file. Only the offline editor may create it.
+    REQUIRE(std::filesystem::remove(marker));
+    REQUIRE(load(main, check));
+    {
+        auto active = prepare_wireguard(*settings);
+        CHECK_FALSE(std::filesystem::exists(marker));
+        CHECK_THROWS((void)update_wireguard_leases(*settings, false));
+    }
+    REQUIRE(update_wireguard_leases(*settings, false) == 1);
+    CHECK(std::filesystem::is_regular_file(marker));
+    CHECK(read_file(file) == snapshot);
     for (const auto& name :
          {std::string{}, settings->wireguard->private_key_file, *settings->wireguard->peers[0].preshared_key_file})
     {
@@ -185,6 +201,14 @@ TEST_CASE("WireGuard leases resolve relative to the declaring file and never wri
     shared.vnet->lease_file = file.string() + ".lock";
     CHECK(has_error(validate(shared), "vnet.lease_file"));
     CHECK_FALSE(same_wireguard_topology(*settings, shared));
+    shared.vnet->lease_file = file.string();
+    shared.accounting->state_file = marker.string();
+    CHECK(has_error(validate(shared), "vnet.lease_file"));
+    root.write("conf.d/state/leases.json.lock", "unrelated");
+    CHECK_FALSE(load(main, check));
+    CHECK_THROWS((void)update_wireguard_leases(*settings, false));
+    CHECK(read_file(marker) == "unrelated");
+    CHECK(read_file(file) == snapshot);
 }
 
 TEST_CASE("WireGuard leases retain assigned hosts and refresh atomically only after full node validation")

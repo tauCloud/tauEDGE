@@ -1,3 +1,5 @@
+#include "config_test_support.hpp"
+
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -6,6 +8,7 @@
 
 #include <doctest/doctest.h>
 #include <edge/services/vnet/addressing.hpp>
+#include <edge/services/vnet/leases.hpp>
 #include <edge/services/vnet/switch.hpp>
 #include <tau/tun/packet.hpp>
 
@@ -34,6 +37,36 @@ std::vector<std::byte> udp(ip_address source, ip_address destination, std::uint8
 const device phone{"red", "phone", {phone4, phone6}, std::nullopt};
 const device laptop{"red", "laptop", {laptop4, laptop6}, std::nullopt};
 } // namespace
+
+TEST_CASE("vnet lease editors exclude readers and writers even after replacing the snapshot")
+{
+    using tau::edge::services::vnet::lease_file;
+    using mode = lease_file::mode;
+    tau::edge::testing::temp_directory root;
+    const auto path = root.path() / "leases.json";
+    const std::array pools{address_pool{ip_prefix::parse("10.23.0.0/29").value(), 29}};
+    std::vector<device> peers{{"red", "phone", {}, std::nullopt}};
+    {
+        lease_file init(path, mode::initialize);
+        init.assign("node", peers, pools);
+        REQUIRE(init.commit() == 1);
+    }
+    peers[0].addresses.clear();
+    peers.push_back({"red", "laptop", {}, std::nullopt});
+    {
+        lease_file edit(path, mode::refresh);
+        edit.assign("node", peers, pools);
+        REQUIRE(edit.commit() == 2);
+        CHECK_THROWS((void)lease_file(path, mode::read));
+        CHECK_THROWS((void)lease_file(path, mode::refresh));
+        CHECK_THROWS((void)edit.commit());
+        peers[0].addresses.clear();
+        peers[1].addresses.clear();
+        CHECK_THROWS_AS(edit.assign("node", peers, pools), std::logic_error);
+    }
+    lease_file read(path, mode::read);
+    CHECK_NOTHROW(read.assign("node", peers, pools));
+}
 
 TEST_CASE("vnet assigns deterministic dual-stack account prefixes and preserves manually reserved hosts")
 {

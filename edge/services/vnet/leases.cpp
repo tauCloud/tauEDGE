@@ -119,9 +119,23 @@ struct lease_file::storage
 {
     fs::path file;
     mode access;
+    // A stable sibling serializes publishers across replacement of the JSON.
+    // The snapshot lock also coordinates with older nodes without a sibling.
+    fs::path marker;
+    std::optional<files::local_file> guard;
     std::optional<files::local_file> lock;
     std::string pending;
     std::size_t count = 0;
+    bool prepared = false;
+
+    void lock_marker(files::local_file::mode how)
+    {
+        guard.emplace(marker, how, label);
+        if (guard->size() != 0)
+        {
+            throw std::invalid_argument("vnet: expected an empty lease lock file");
+        }
+    }
 };
 
 lease_file::lease_file(fs::path file, mode access)
@@ -133,6 +147,8 @@ lease_file::lease_file(fs::path file, mode access)
         throw std::invalid_argument("vnet: invalid lease file path");
     }
     state_->file = fs::absolute(file);
+    state_->marker = state_->file;
+    state_->marker += ".lock";
     state_->access = access;
     const auto status = fs::symlink_status(state_->file);
     if (access == mode::initialize)
@@ -148,7 +164,27 @@ lease_file::lease_file(fs::path file, mode access)
         throw std::invalid_argument("vnet: expected an existing regular lease file (initialize with leases --init)");
     }
     using open_mode = files::local_file::mode;
-    state_->lock.emplace(state_->file, access == mode::read ? open_mode::reader : open_mode::editor, label);
+    if (access == mode::read)
+    {
+        // On Windows opening the JSON during publication can prevent its
+        // replacement, even if the reader immediately fails to lock the marker.
+        if (fs::exists(fs::symlink_status(state_->marker)))
+        {
+            state_->lock_marker(open_mode::reader);
+        }
+        state_->lock.emplace(state_->file, open_mode::reader, label);
+        // Older backups have no marker. Check again under the snapshot lock
+        // in case an offline editor has started the first refresh.
+        if (!state_->guard && fs::exists(fs::symlink_status(state_->marker)))
+        {
+            state_->lock_marker(open_mode::reader);
+        }
+    }
+    else
+    {
+        state_->lock_marker(open_mode::lock);
+        state_->lock.emplace(state_->file, open_mode::editor, label);
+    }
 }
 
 lease_file::~lease_file() = default;
@@ -156,6 +192,10 @@ lease_file::~lease_file() = default;
 void lease_file::assign(std::string_view node, std::vector<device>& devices, std::span<const address_pool> pools)
 {
     auto& state = *state_;
+    if (state.prepared)
+    {
+        throw std::logic_error("vnet: lease update already prepared");
+    }
     state.count = 0;
     snapshot proposed;
     proposed.node_id = node;
@@ -197,6 +237,7 @@ void lease_file::assign(std::string_view node, std::vector<device>& devices, std
         state.pending = std::move(next);
     }
     state.count = automatic.size();
+    state.prepared = state.access != mode::read;
 }
 
 std::size_t lease_file::commit()
@@ -213,7 +254,11 @@ std::size_t lease_file::commit()
         if (create)
         {
             fs::create_directories(state.file.parent_path());
+            state.lock_marker(files::local_file::mode::lock);
         }
+        // MoveFileExW may refuse to replace an open target, even when its
+        // handle shares deletion. Keep the exclusive marker through publication.
+        state.lock.reset();
         files::publish(
             state.file,
             state.pending,

@@ -852,8 +852,13 @@ std::vector<problem> validate(const edge_config& config)
                 out.push_back({"vnet.lease_file", "requires an automatic WireGuard peer"});
             }
             const auto path = std::filesystem::path(*file).lexically_normal();
+            auto marker = path;
+            marker += ".lock";
             const auto same = [&](const std::string& name)
-            { return path == std::filesystem::path(name).lexically_normal(); };
+            {
+                const auto other = std::filesystem::path(name).lexically_normal();
+                return path == other || marker == other;
+            };
             const auto shared = [&](const std::optional<std::string>& name) { return name && same(*name); };
             const auto wireguard_key = [&](const auto& peer) { return shared(peer.preshared_key_file); };
             const auto tunnel_file = [&](const auto& tunnel)
