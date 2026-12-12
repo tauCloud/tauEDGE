@@ -1,0 +1,107 @@
+# IKEv2 与 IPsec ESP
+
+M9 目前在 `tau_vpn` 中提供报文编解码、初始密钥派生、限定组合的 IKEv2 预共享密钥（PSK）握手和可选的首个 Child SA 双向 ESP 收发。完整节点可显式启用单端口 UDP NAT-T 响应方。
+
+## 运行双设备实验节点
+
+完整版可单独启用 `vpn` 和 `vnet`。先在仓库根目录检查[双设备配置](../examples/ikev2.toml)，再启动回环监听。
+
+```sh
+tauedge check -c examples/ikev2.toml
+tauedge run -c examples/ikev2.toml
+```
+
+**示例 PSK 已公开，只供本机回环测试。** 实际使用时，在私有目录复制 TOML，将两个 `psk_file` 分别改为 `alice.psk` 和 `bob.psk`。在新 TOML 所在目录执行以下命令，为每台设备生成独立密钥。已有同名文件时命令会失败。
+
+```sh
+umask 077
+python3 -c 'import secrets; open("alice.psk","x").write(secrets.token_hex(32)+"\n")'
+python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n")'
+```
+
+- `[ikev2]` 使用数值 IP 和单个 UDP 端口。示例在 `127.0.0.1:14500/udp` 直接收发 NAT-T 格式数据，IKE 必须带四字节零标记，ESP 直接以 SPI 开头。支持 NAT 检测，未实现从 UDP 500 切换端口或地址漫游。每次握手绑定来源 IP、端口和本地地址。
+- `responder_id` 和各设备的 `key_id` 是互不相同的 `ID_KEY_ID`。每个 `[[ikev2.peers]]` 只配置一个单播主机地址，`partner` 填同账号另一设备的 `device_id`，双方必须互相指定且地址族相同。允许 1 至 128 对设备。只转发通过身份、源地址和目标地址校验的包。与 WireGuard 使用独立转发表，不接系统 TUN、Gateway 或互联网出口。
+- `psk_file` 相对声明它的配置文件解析。去掉一处行尾换行后，按原始 32 至 256 字节使用，不解码十六进制文本，不允许内嵌换行或 NUL。原路径更新后，用 `SIGHUP` 或已签名的本机管理重载请求生效。任一密钥无效、重复或占用另一设备当前的密钥，整次更新失败。成功轮换会清理未完成的握手和换钥设备的旧会话，其余设备保留会话和回放窗。修改路径、监听、身份、设备表或其他 IKE 配置均须重启。
+- `aes_bits` 选择 128 或 256 位 AES-GCM-16，`mtu` 为内层包上限，范围 1280 至 65467。示例使用 256 位和 1400 字节。待认证握手保留 15 秒，每个源 IP 最多 8 个，节点共 64 个。初始交换按每秒 16 次补充、突发 64 次限流。IKE 数据最多 8192 字节，不含零标记。
+- `idle_timeout` 和 `lifetime` 均为 1 秒至 24 小时，后者不得更短。新通过校验的 ESP 和非重传保活请求刷新空闲期限。硬期限或 ESP 出站序号耗尽后须重新握手。PSK 文件轮换与协议内在线换钥是两种操作，当前未实现后者。删除 Child SA 后不能继续转发，删除 IKE SA 后仅为完全相同的删除重传短暂保留响应。
+
+## 收发报文
+
+- [`tau::vpn::ikev2`](../libs/tau_vpn/include/tau/vpn/ikev2.hpp) 按 [RFC 7296 §3](https://www.rfc-editor.org/rfc/rfc7296.html#section-3) 处理四种基础交换。裸 IKE 报文可直接交给 `decode`。节点的 NAT-T 端口先按 [RFC 3948 §2](https://www.rfc-editor.org/rfc/rfc3948.html#section-2) 调用 `classify_nat_t`，忽略保活包，去掉 IKE 的四字节零标记，或按 ESP 的 SPI 查找候选入站 SA。分类结果不能证明对端身份。
+- `decode` 的视图借用原始字节，消息上限 65,535 字节、64 个载荷。未知的非关键载荷由调用方跳过，未知关键载荷会返回错误和类型。加密载荷 SK 必须在末尾，`inner` 指示密文中的首个载荷。`encode(header, payloads)` 自动填写长度与链接，输出不带 NAT-T 标记。后续认证应使用原始报文，重新编码会清除保留位。
+- [`tau::vpn::esp`](../libs/tau_vpn/include/tau/vpn/esp.hpp) 用 PACE 1.1.1 的 `pace::crypto::aead` 实现 [RFC 4106](https://www.rfc-editor.org/rfc/rfc4106.html) AES-128/256-GCM，标签长 16 字节。按方向分别构造 `outbound_sa(spi, keymat)` 和 `inbound_sa(spi, keymat)`。SPI 取 256 至 0xffffffff，KEYMAT 由 16 或 32 字节密钥和 4 字节盐拼接。每个方向、每次重建 SA 都要使用独立的新密钥材料，同一 SA 上的操作必须串行执行。
+- `seal(packet, next_header)` 封装报文，内层 IPv4 用 4，IPv6 用 41。显式 IV 为 32 位序号向高位补零至 8 字节。序号从 1 开始，耗尽时返回 `rekey_required`，禁止回绕或重用密钥重置序号。`open(packet)` 验证标签后更新 [RFC 4303 §3.4.3](https://www.rfc-editor.org/rfc/rfc4303.html#section-3.4.3) 的 64 包回放窗，丢弃伪造、重复、过旧、填充错误的包和 Next Header 为 59 的伪装包。转发前，调用方还须校验内层 IP、流量选择器和账号授权，并按外层路径 MTU 限制包长。
+
+## 限定组合的 IKEv2 响应方
+
+[`psk_responder`](../libs/tau_vpn/include/tau/vpn/ike_responder.hpp) 每个实例维护一对身份的一次初始交换和后续受限的控制请求。**默认拒绝附带的 Child SA**。调用方可显式允许这对身份在指定的两个单主机地址之间建立一对 ESP 安全关联。库不创建套接字、不直接向网络转发报文。
+
+1. 用 `psk_responder(cipher, responder_spi, peer)` 创建实例。调用方分配唯一、非零的新响应方 SPI。`peer` 提供双方的 `ID_KEY_ID` 原始值（各 1 至 256 字节，不含类型和保留字段）及独立的随机 PSK（32 至 256 字节）。长度检查无法判断熵，不能直接填口令。对同一实例串行调用。
+2. `respond_init(request, endpoints)` 接收去掉 NAT-T 标记的原始 `IKE_SA_INIT` 请求，载荷以 `SA, KE, Ni` 开头，可附加非关键状态通知和厂商 ID。按 [RFC 7296 §3.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.3) 只匹配编号 1 的单个 IKE 提案，依次为 `ENCR_AES_GCM_16`（TV 格式 Key Length 与预设的 128 或 256 位相同）、`PRF_HMAC_SHA2_256`、ECP-256（组 19）。不接受额外变换或候选项。PACE 验证 [ECP 公钥](https://www.rfc-editor.org/rfc/rfc5903.html#section-7)，生成临时密钥对，响应方另生成 32 字节 Nr。此时尚未验证对端身份。
+3. `respond_auth(request)` 只处理 SPI 对应、由发起方发送、消息 ID 为 1 的 `IKE_AUTH` 请求，密文内须依次为 `IDi, [IDr], AUTH, SA, TSi, TSr`。可选的 IDr 必须与本地身份匹配。验证 SK 后，检查固定身份并校验 PSK AUTH。成功时返回加密的 `IDr, AUTH` 和 Child SA 协商结果。按 [RFC 7296 §1.2](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.2)，附带的 Child SA 可单独失败。应检查 `has_child()` 再收发 ESP。
+4. 无响应时接口返回 `std::nullopt`。首次通过 SK 校验和载荷解析、且首部符合预期的认证请求会用掉本次机会，即使身份或 PSK 校验失败也需重新握手。最近一次成功交换的逐字节相同请求返回缓存结果并标记 `retransmission`，同一消息 ID 的其他报文不能替换缓存。`packet` 借用响应方实例的存储，请在下一次新交换前使用或复制。调用方负责端点绑定、并发和速率上限、超时回收及报文发送。
+
+**共享监听器的身份查找**。也可先用 `psk_responder(cipher, responder_spi)` 初始化。完成初始交换后，用 `pending_identity(auth_request)` 取得不含头部的 `ID_KEY_ID` 原始值。此时发起方只证明了其持有临时密钥，**身份提示不能用来授权**。调用方据此查找预配置的身份、PSK 和流量策略，再一次性调用 `bind_peer(peer, policy)`。`respond_auth` 会重新验证密文、身份、PSK 和提案。已有身份绑定的实例无需再绑定。
+
+**NAT 检测**。按 [RFC 7296 §2.23](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23)，可传入 `nat_endpoints` 指明本次报文的本地和对端实际 IP、端口。IP 用网络字节序，端口值用主机字节序。对端提供成对的 NAT 检测通知时，库会核对地址摘要并在响应中返回对应通知。多个来源地址中有一个匹配即可。`nat_detected()` 的空值表示缺少通知或端点，不能据此判断是否发生地址转换。协议指定的 SHA-1 仅用于地址提示，不能验证身份或授权端点迁移。
+
+## 可选的首个 Child SA
+
+创建响应方时传入第四个参数 `first_child_policy` 即可启用。以下示例假定调用方已授权这对主机，`spi_i`、`spi_r` 是两端为这次 ESP 交换指定的入站 SPI，`ike_spi_r` 是单独分配的 IKE SPI。
+
+```cpp
+using namespace tau::vpn::ikev2;
+first_child_policy policy{
+    .cipher = aes_gcm_16::aes_128,
+    .initiator_spi = spi_i,
+    .responder_spi = spi_r,
+    .initiator_ip = {std::byte{10}, std::byte{}, std::byte{}, std::byte{1}},
+    .responder_ip = {std::byte{10}, std::byte{}, std::byte{}, std::byte{2}},
+};
+psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
+```
+
+- 只支持隧道模式。地址为网络字节序的 4 或 16 字节，必须同族且不同。拒绝未指定地址、回环、组播和映射的 IPv4 地址等。ESP SPI 各为 256 至 0xffffffff，调用方保证本端入站 SPI 在有效期内唯一。请求携带发起方的入站 SPI，响应填写响应方的入站 SPI。`initiator_spi` 为 0 时，从已验证身份的请求中读取该值，仍会拒绝报文中小于 256 的 SPI。非零时必须精确匹配。两方向分别使用独立密钥。
+- ESP 仅接受编号 1 的单个提案，变换依次为 `ENCR_AES_GCM_16`（TV Key Length 为策略指定的 128 或 256 位）和 `NO_ESN`。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。不接受网段、多个选择器或自动缩小范围。选择器不匹配返回 `TS_UNACCEPTABLE`。
+- 身份和策略均通过时，响应中附带选中的 `SA, TSi, TSr`。首次安装后，逐字节重传只取回缓存，不重置序号或回放窗。`seal_ip(packet)` 检查响应方到发起方的地址后封装 ESP，`open_ip(packet)` 验证 ESP 和回放窗，再核对内层协议及发起方到响应方的地址。收发均只接受直接承载 TCP、UDP 或 ICMP 的未分片 IP 报文，拒绝 IPv4 选项和 IPv6 扩展头。检查 IP 长度、IPv4 头校验和及基本传输层长度，传输层校验和留给协议栈。
+- `open_ip` 遇到无效输入返回空值。`seal_ip` 返回 `not_established`、`invalid_packet`、`packet_too_large` 或 `rekey_required` 时不得发送。调用方控制实际路径 MTU、有效期和流量上限。需要换钥时须停止使用旧实例并重新握手，尚不支持在线换钥。
+
+## 存活探测与删除
+
+`respond_informational(request)` 只接受已完成 PSK 认证、由发起方发出的加密 `INFORMATIONAL` 请求。消息 ID 从 2 开始连续递增，同时只处理一个请求，重传复用最近一次响应。与 IKE_AUTH 共享同一方向的 IV 计数器。
+
+- 空 SK 请求返回空 SK 响应，用于[对端存活探测](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)（DPD）。库不主动定时探测。
+- 按 [RFC 7296 §3.11](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.11)，单个 ESP Delete 请求携带发起方的入站 SPI。命中时，响应携带配对的响应方入站 SPI，并返回 `handshake_event::child_deleted`。未知 SPI 返回空 SK，不改变现有 Child SA。
+- IKE Delete 不携带 SPI。返回空 SK，清除 IKE 密钥及配对的 ESP 状态，事件为 `ike_deleted`。收到删除事件后调用方应注销相关映射，并短暂保留响应缓存。相同请求重传时事件为 `none`，不会重复触发删除。摘要或标签损坏、消息 ID 错误、格式不支持的请求没有响应。
+
+## 单独使用 SK 与 PSK AUTH
+
+- [`sk_sender::seal(header, inner)` 和 `open_sk(sk_e, packet)`](../libs/tau_vpn/include/tau/vpn/ike_sk.hpp) 按 [RFC 5282 §5](https://www.rfc-editor.org/rfc/rfc5282.html#section-5) 支持外层仅有一个 SK 的消息。分别使用 `SK_ei` 或 `SK_er`。每个方向的新密钥只创建一个长期使用的发送对象 `sk_sender sender(sk_e)`，显式 IV 由 1 单调递增，禁止重建对象复用同一密钥。重传直接重用原始密文。附加认证数据为原始 IKE 和 SK 头。接收时先验证标签，再检查填充长度及内部载荷链。返回的 `sk_message` 持有明文并在释放时清除，`view()` 借用其存储。独立调用时还需检查 SPI、方向、消息 ID、重复投递和对端身份。
+- `make_psk_auth` 和 `verify_psk_auth` 按 [RFC 7296 §2.15](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.15) 构造和验证方法 2 的完整 AUTH 体。发起方使用原始初始请求、Nr、`SK_pi` 和 IDi 体，响应方使用原始初始响应、Ni、`SK_pr` 和 IDr 体。ID 体包含类型及原始保留字段，排除通用载荷头。调用方还需将对端身份与本地授权策略比对。
+
+## 初始密钥派生
+
+[`ike_keys.hpp`](../libs/tau_vpn/include/tau/vpn/ike_keys.hpp) 仅适用于 `PRF_HMAC_SHA2_256` 和 `ENCR_AES_GCM_16`，不使用单独的完整性算法。派生函数不解析提案，也不验证对端身份。
+
+1. 调用方先核对 IKE 提案、密钥位数、DH 组及对端公钥。按组规范验证并编码共享秘密，保留必要的前导零。库只检查共享秘密非全零且长度在 16 至 1024 字节之间。双方 Nonce 均使用去掉载荷头的 16 至 256 字节，两个 SPI 均须非零。
+2. 调用 `derive_ike_keys(cipher, exchange)`，其中 `cipher` 明确选择 `aes_gcm_16::aes_128` 或 `aes_gcm_16::aes_256`。按 [RFC 7296 §2.14](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.14) 计算 `SKEYSEED = prf(Ni | Nr, g^ir)`，再用 `Ni | Nr | SPIi | SPIr` 扩展。SPI 按网络字节序拼接。此组合下 [prf+](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.13) 与 [HKDF-Expand](https://www.rfc-editor.org/rfc/rfc5869.html#section-2.3) 的 HMAC 迭代相同，不再执行 Extract。
+3. 输出按顺序为 `SK_d`、`SK_ei`、`SK_er`、`SK_pi`、`SK_pr`。按 [RFC 5282 §7.1](https://www.rfc-editor.org/rfc/rfc5282.html#section-7.1)，两个加密密钥各含 4 字节盐，完整性密钥长度为零，其余密钥各 32 字节。中间值和结果用 PACE 的 `secret_buffer` 保存，调用方负责清理自己持有的输入秘密。
+4. **双方身份认证成功，并确认 Child SA 提案和流量选择器后**，用协商的 ESP 算法、`SK_d` 和原始随机数调用 `derive_first_child_keys(cipher, sk_d, ni, nr)`。按 [RFC 7296 §2.17](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.17) 依次得到发起方向响应方和反方向的 ESP KEYMAT。仅用于首次 Child SA。收到重传时不得重新安装相同密钥或重置序号。
+
+## 验证与后续
+
+`tau_vpn_tests` 中的 [IKEv2 测试](../libs/tau_vpn/tests/ikev2_tests.cpp) 使用 [RFC 7634 附录 B](https://www.rfc-editor.org/rfc/rfc7634.html#appendix-B) 的完整 IKE 报文验证封装，SK 保持不透明。[ESP 测试](../libs/tau_vpn/tests/esp_tests.cpp) 使用 [McGrew 草案 §4](https://datatracker.ietf.org/doc/html/draft-mcgrew-gcm-test-01#section-4) 的两组独立向量和 CryptoKit 生成的对照数据，覆盖认证、回放、序号耗尽和边界条件。
+
+[派生测试](../libs/tau_vpn/tests/ike_keys_tests.cpp) 对照 [NIST ACVP-Server 的 IKEv2 SHA2-256 样例](https://github.com/usnistgov/ACVP-Server/blob/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/src/crypto/test/NIST.CVP.ACVTS.Libraries.Crypto.IKEv2.Tests/IKEv2Tests.cs#L20-L25) 核对 SKEYSEED，以及 IKE 和首次 Child SA 密钥流的对应前缀。另用 Python HMAC 独立计算 AES-256 的预期值。向量比对未涉及产品认证。
+
+[握手测试](../libs/tau_vpn/tests/ike_responder_tests.cpp) 采用 [RFC 5903 §8.1](https://www.rfc-editor.org/rfc/rfc5903.html#section-8.1) 的 ECP-256 公钥和共享 X 坐标，对照 Python HMAC 与 Apple CryptoKit AES-GCM 独立生成的双向 AUTH 及 SK 字节。另以临时密钥验证两种 AES 位数下的完整初始交换、错误身份、损坏和重复投递，以及 IPv4、IPv6 的双向 ESP 收发、越权地址和重传时序号与回放窗的连续性。
+
+在仓库根目录运行以下命令测试实际节点，参数指向完整构建的可执行文件。
+
+```sh
+go run scripts/ikev2-interop/main.go /path/to/tauedge
+```
+
+[联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD 和两类删除。IPv4 另检查 2 秒空闲过期、仅删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。若本机没有 IPv6 回环，脚本会显示跳过 IPv6 的原因。Linux 和 macOS 无需 TUN 或管理员权限。
+
+待实现多提案协商、网段选择器、证书和 EAP、在线换钥、主动保活与存活探测、MOBIKE 及扩展序号。尚需使用标准 VPN 客户端和服务端分别完成互通验收。

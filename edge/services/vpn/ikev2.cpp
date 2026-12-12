@@ -1,0 +1,515 @@
+#include <pace/crypto/primitives.hpp>
+#include <pace/net/buffer.hpp>
+#include <pace/runtime/operation.hpp>
+#include <pace/runtime/this_context.hpp>
+
+#include <algorithm>
+#include <array>
+#include <map>
+#include <stdexcept>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+#include <edge/services/vpn/ikev2.hpp>
+#include <tau/tun/address.hpp>
+
+namespace tau::edge::services::vpn
+{
+namespace
+{
+using namespace std::chrono_literals;
+namespace ike = tau::vpn::ikev2;
+using bytes = std::span<const std::byte>;
+using endpoint = pace::udp::endpoint;
+using time_point = ikev2_server::clock::time_point;
+using result = std::optional<ikev2_server::output>;
+constexpr std::size_t max_pending = 64;
+constexpr std::size_t max_ike = 8192;
+constexpr auto handshake_timeout = 15s;
+constexpr auto reply_retention = 15s;
+
+template <class T>
+T allocate_spi(const auto& used, T minimum)
+{
+    T value;
+    do
+    {
+        pace::crypto::random_bytes(std::as_writable_bytes(std::span(&value, 1)));
+    } while (value < minimum || used.contains(value));
+    return value;
+}
+
+bool same_peer(const endpoint& a, const endpoint& b)
+{
+    return a.port == b.port && a.address == b.address && a.scope_id == b.scope_id;
+}
+
+enum class phase
+{
+    pending,
+    active,
+    declined,
+    retired
+};
+
+struct session
+{
+    session(
+        ike::aes_gcm_16 cipher,
+        std::uint64_t spi_r,
+        std::uint64_t spi_i,
+        const endpoint& from,
+        std::string_view local,
+        time_point now,
+        std::uint64_t sequence
+    )
+        : responder(cipher, spi_r)
+        , initiator_spi(spi_i)
+        , remote(from)
+        , local_ip(local)
+        , expires(now + handshake_timeout)
+        , sequence(sequence)
+    {
+    }
+
+    ike::psk_responder responder;
+    std::uint64_t initiator_spi;
+    endpoint remote;
+    std::string local_ip;
+    time_point expires, hard_expiry{};
+    std::uint64_t sequence;
+    phase status = phase::pending;
+    std::size_t device = 0;
+    std::uint32_t inbound_spi = 0;
+
+    ikev2_server::output reply(const ike::handshake_reply& response) const
+    {
+        // RFC 3948 Non-ESP Marker, excluded from AUTH calculations.
+        std::vector<std::byte> framed(4 + response.packet.size());
+        std::ranges::copy(response.packet, framed.begin() + 4);
+        return {std::move(framed), remote, local_ip};
+    }
+};
+} // namespace
+
+struct ikev2_server::state
+{
+    explicit state(options settings)
+        : config(std::move(settings))
+        , current(config.peers.size())
+        , newest(config.peers.size())
+    {
+        if (!config.forward || config.peers.empty() || config.peers.size() > 256 || config.id.empty()
+            || config.id.size() > 256 || config.idle < 1s || config.lifetime < config.idle || config.lifetime > 24h
+            || config.mtu < 1280 || config.mtu > 65507 - 40)
+        {
+            throw std::invalid_argument("invalid IKEv2 settings");
+        }
+        for (std::size_t i = 0; i < config.peers.size(); ++i)
+        {
+            const auto& device = config.peers[i];
+            if (device.partner == i || device.partner >= config.peers.size()
+                || config.peers[device.partner].partner != i || !identities.emplace(device.id, i).second
+                || device.id == config.id)
+            {
+                throw std::invalid_argument("invalid or duplicate IKEv2 identity or host pair");
+            }
+            // Reuse the library's ID, PSK, SPI and unicast selector checks at node validation time.
+            (void)ike::psk_responder(config.cipher, 1, keys(i), policy(i, 256));
+        }
+    }
+
+    ike::psk_peer keys(std::size_t i) const
+    {
+        const auto& device = config.peers[i];
+        return {pace::as_bytes(device.id), pace::as_bytes(config.id), device.psk};
+    }
+
+    ike::first_child_policy policy(std::size_t i, std::uint32_t spi) const
+    {
+        const auto& device = config.peers[i];
+        return {config.cipher, 0, spi, device.address, config.peers[device.partner].address};
+    }
+
+    void unlink(session& entry)
+    {
+        if (entry.status == phase::active)
+        {
+            inbound.erase(entry.inbound_spi);
+            current[entry.device] = 0;
+        }
+    }
+
+    void expire(time_point now)
+    {
+        for (auto it = sessions.begin(); it != sessions.end();)
+        {
+            if (it->second.expires > now)
+            {
+                ++it;
+                continue;
+            }
+            unlink(it->second);
+            it = sessions.erase(it);
+        }
+    }
+
+    result initial(const ike::header& header, bytes packet, const endpoint& local, const endpoint& from, time_point now)
+    {
+        // Bound both unauthenticated state and ECDH operations, including across many source ports.
+        tokens = std::min(64.0, tokens + std::chrono::duration<double>(now - refreshed).count() * 16.0);
+        refreshed = now;
+        if (tokens < 1)
+        {
+            return {};
+        }
+        --tokens;
+        expire(now);
+        std::size_t pending = 0, from_host = 0;
+        for (auto& [_, entry] : sessions)
+        {
+            if (entry.initiator_spi == header.initiator_spi && same_peer(entry.remote, from)
+                && entry.local_ip == local.address)
+            {
+                if (auto cached = entry.responder.respond_init(packet))
+                {
+                    return entry.reply(*cached);
+                }
+                return {};
+            }
+            if (entry.status == phase::pending)
+            {
+                ++pending;
+                from_host += entry.remote.address == from.address;
+            }
+        }
+        if (pending >= max_pending || from_host >= 8 || sessions.size() >= config.peers.size() + 2 * max_pending)
+        {
+            return {};
+        }
+        const auto local_ip = tun::ip_address::parse(local.address);
+        const auto remote_ip = tun::ip_address::parse(from.address);
+        if (!local_ip || !remote_ip || local_ip->version != remote_ip->version)
+        {
+            return {};
+        }
+        const auto spi = allocate_spi(sessions, std::uint64_t{1});
+        auto it =
+            sessions.try_emplace(spi, config.cipher, spi, header.initiator_spi, from, local.address, now, ++serial)
+                .first;
+        const ike::nat_endpoints
+            endpoints{std::as_bytes(local_ip->view()), local.port, std::as_bytes(remote_ip->view()), from.port};
+        if (auto response = it->second.responder.respond_init(packet, endpoints))
+        {
+            return it->second.reply(*response);
+        }
+        sessions.erase(it);
+        return {};
+    }
+
+    result authenticate(session& entry, std::uint64_t spi, bytes packet, time_point now)
+    {
+        if (entry.status != phase::pending)
+        {
+            // A retransmitted AUTH must never replace current keys or re-open a retired Child SA.
+            if (entry.status == phase::active || entry.status == phase::declined)
+            {
+                if (auto response = entry.responder.respond_auth(packet))
+                {
+                    return entry.reply(*response);
+                }
+            }
+            return {};
+        }
+        auto id = entry.responder.pending_identity(packet);
+        if (!id)
+        {
+            return {};
+        }
+        const auto found = identities.find(std::string_view(reinterpret_cast<const char*>(id->data()), id->size()));
+        if (found == identities.end() || entry.sequence <= newest[found->second])
+        {
+            return {};
+        }
+        const auto index = found->second;
+        const auto esp_spi = allocate_spi(inbound, std::uint32_t{256});
+        if (!entry.responder.bind_peer(keys(index), policy(index, esp_spi)))
+        {
+            return {};
+        }
+        const auto response = entry.responder.respond_auth(packet);
+        if (!response || !entry.responder.has_child())
+        {
+            // No access, even for an authenticated peer that requested a wider traffic selector.
+            if (!response)
+            {
+                sessions.erase(spi);
+                return {};
+            }
+            entry.status = phase::declined;
+            entry.device = index;
+            entry.hard_expiry = now + config.lifetime;
+            entry.expires = std::min(entry.hard_expiry, now + reply_retention);
+            return entry.reply(*response);
+        }
+        if (const auto previous = current[index])
+        {
+            unlink(sessions.at(previous));
+            sessions.erase(previous);
+        }
+        entry.status = phase::active;
+        entry.device = index;
+        entry.inbound_spi = esp_spi;
+        entry.hard_expiry = now + config.lifetime;
+        entry.expires = now + config.idle;
+        inbound.emplace(esp_spi, spi);
+        current[index] = spi;
+        newest[index] = entry.sequence;
+        return entry.reply(*response);
+    }
+
+    result control(bytes packet, const endpoint& local, const endpoint& from, time_point now)
+    {
+        if (packet.size() > max_ike)
+        {
+            return {};
+        }
+        const auto message = ike::decode(packet);
+        if (!message || message->header.response || !message->header.initiator)
+        {
+            return {};
+        }
+        const auto& header = message->header;
+        if (header.exchange == ike::exchange_type::ike_sa_init)
+        {
+            return initial(header, packet, local, from, now);
+        }
+        const auto it = sessions.find(header.responder_spi);
+        if (it == sessions.end())
+        {
+            return {};
+        }
+        auto& entry = it->second;
+        if (entry.expires <= now || entry.initiator_spi != header.initiator_spi || !same_peer(entry.remote, from)
+            || entry.local_ip != local.address)
+        {
+            return {};
+        }
+        if (header.exchange == ike::exchange_type::ike_auth)
+        {
+            return authenticate(entry, header.responder_spi, packet, now);
+        }
+        if (header.exchange == ike::exchange_type::informational && entry.status != phase::pending)
+        {
+            if (auto response = entry.responder.respond_informational(packet))
+            {
+                if (response->event != ike::handshake_event::none)
+                {
+                    unlink(entry);
+                    entry.status = phase::retired;
+                    // A Child Delete leaves the IKE SA able to answer new requests.
+                    // Only an IKE Delete leaves a retransmission-only response.
+                    entry.expires = response->event == ike::handshake_event::ike_deleted
+                                        ? now + reply_retention
+                                        : std::min(entry.hard_expiry, now + reply_retention);
+                }
+                else if (entry.status == phase::active && !response->retransmission)
+                {
+                    entry.expires = std::min(entry.hard_expiry, now + config.idle);
+                }
+                return entry.reply(*response);
+            }
+        }
+        return {};
+    }
+
+    result data(const ike::nat_t_datagram& frame, const endpoint& local, const endpoint& from, time_point now)
+    {
+        const auto it = inbound.find(frame.spi);
+        if (it == inbound.end() || frame.packet.size() > config.mtu + 40)
+        {
+            return {};
+        }
+        auto& source = sessions.at(it->second);
+        if (source.expires <= now || !same_peer(source.remote, from) || source.local_ip != local.address)
+        {
+            return {};
+        }
+        const auto plain = source.responder.open_ip(frame.packet);
+        if (!plain || plain->size() > config.mtu)
+        {
+            return {};
+        }
+        const auto destination = config.forward(source.device, *plain);
+        if (!destination || *destination != config.peers[source.device].partner)
+        {
+            return {};
+        }
+        source.expires = std::min(source.hard_expiry, now + config.idle);
+        const auto dest = sessions.find(current[*destination]);
+        if (dest == sessions.end() || dest->second.expires <= now)
+        {
+            return {};
+        }
+        auto& recipient = dest->second;
+        auto sealed = recipient.responder.seal_ip(*plain);
+        if (!sealed)
+        {
+            if (sealed.error() == ike::child_send_error::rekey_required)
+            {
+                // This profile requires a fresh handshake. Do not keep answering DPD
+                // for a peer whose outbound ESP sequence space is exhausted.
+                unlink(recipient);
+                sessions.erase(dest);
+            }
+            return {};
+        }
+        return output{std::move(*sealed), recipient.remote, recipient.local_ip};
+    }
+
+    options config;
+    std::map<std::string, std::size_t, std::less<>> identities;
+    std::map<std::uint64_t, session> sessions;
+    std::map<std::uint32_t, std::uint64_t> inbound;
+    std::vector<std::uint64_t> current, newest;
+    std::uint64_t serial = 0;
+    time_point refreshed{};
+    double tokens = 64;
+};
+
+ikev2_server::ikev2_server(options settings)
+    : state_(std::make_unique<state>(std::move(settings)))
+{
+}
+
+ikev2_server::~ikev2_server() = default;
+
+std::size_t ikev2_server::session_count() const noexcept
+{
+    return state_->sessions.size();
+}
+
+std::size_t ikev2_server::active_count() const noexcept
+{
+    return state_->inbound.size();
+}
+
+void ikev2_server::expire(clock::time_point now)
+{
+    state_->expire(now);
+}
+
+std::function<void()> ikev2_server::prepare_rotation(std::vector<pace::crypto::secret_buffer> keys)
+{
+    const auto& peers = state_->config.peers;
+    if (keys.size() != peers.size())
+    {
+        throw std::invalid_argument("IKEv2 peer count changed");
+    }
+    std::vector<bool> changed(keys.size());
+    for (std::size_t i = 0; i < keys.size(); ++i)
+    {
+        if (keys[i].size() < 32 || keys[i].size() > 256)
+        {
+            throw std::invalid_argument("invalid IKEv2 PSK length");
+        }
+        for (std::size_t j = 0; j < keys.size(); ++j)
+        {
+            if ((i != j && pace::crypto::constant_time_equal(keys[i], peers[j].psk))
+                || (j < i && pace::crypto::constant_time_equal(keys[i], keys[j])))
+            {
+                throw std::invalid_argument("cannot reuse an IKEv2 PSK across devices");
+            }
+        }
+        changed[i] = !pace::crypto::constant_time_equal(keys[i], peers[i].psk);
+    }
+    if (std::ranges::none_of(changed, std::identity{}))
+    {
+        return {};
+    }
+    return [this, changed = std::move(changed), keys = std::move(keys)]() mutable
+    {
+        // Half-open exchanges have no authenticated identity yet. For established
+        // peers only retire changed identities, preserving the other replay windows.
+        for (auto it = state_->sessions.begin(); it != state_->sessions.end();)
+        {
+            if (it->second.status == phase::pending || changed[it->second.device])
+            {
+                state_->unlink(it->second);
+                it = state_->sessions.erase(it);
+            }
+            else
+            {
+                ++it;
+            }
+        }
+        for (std::size_t i = 0; i < keys.size(); ++i)
+        {
+            state_->config.peers[i].psk = std::move(keys[i]);
+        }
+    };
+}
+
+result ikev2_server::receive(bytes datagram, const endpoint& local, const endpoint& remote, clock::time_point now)
+{
+    const auto frame = ike::classify_nat_t(datagram);
+    if (!frame || !remote.port || !local.port || frame->kind == ike::nat_t_kind::keepalive)
+    {
+        return {};
+    }
+    if (frame->kind == ike::nat_t_kind::esp)
+    {
+        return state_->data(*frame, local, remote, now);
+    }
+    return state_->control(frame->packet, local, remote, now);
+}
+
+pace::task<void> ikev2_server::run(pace::udp::socket socket)
+{
+    const auto bound = socket.local_endpoint();
+    const bool wildcard = bound.address == "0.0.0.0" || bound.address == "::";
+    const auto cancelled = co_await pace::this_task::cancellation();
+    std::vector<std::byte> buffer(std::max(max_ike + 4, state_->config.mtu + 40));
+    auto sweep = pace::deadline::after(1s);
+    for (;;)
+    {
+        cancelled.throw_if_cancelled();
+        if (sweep.expired())
+        {
+            expire(clock::now());
+            sweep = pace::deadline::after(1s);
+        }
+        pace::udp::packet_info info;
+        pace::udp::datagram incoming;
+        try
+        {
+            incoming = co_await pace::with_deadline(sweep, socket.receive_from(buffer, info));
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() == std::errc::connection_reset || error.code() == std::errc::connection_refused
+                || error.code() == std::errc::timed_out)
+            {
+                continue;
+            }
+            throw;
+        }
+        if (incoming.truncated || (wildcard && info.local_address.empty()))
+        {
+            continue;
+        }
+        const endpoint local{wildcard ? info.local_address : bound.address, bound.port};
+        auto reply = receive(std::span(buffer).first(incoming.size), local, incoming.sender, clock::now());
+        if (reply)
+        {
+            pace::udp::packet_info source;
+            if (wildcard)
+            {
+                source.local_address = reply->local_address;
+            }
+            (void)co_await socket.send_to(pace::as_result, reply->payload, reply->destination, std::move(source));
+        }
+    }
+}
+} // namespace tau::edge::services::vpn

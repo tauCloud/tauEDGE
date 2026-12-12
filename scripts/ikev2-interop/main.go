@@ -1,0 +1,588 @@
+// Run two independent, in-memory IKEv2 initiators against a temporary tauedge node.
+// go run scripts/ikev2-interop/main.go /path/to/tauedge
+// No OS IPsec stack, TUN device, route changes, external packages or privileged ports.
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdh"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1" // RFC 7296 section 2.23 NAT detection only
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+func must(ok bool, msg string) {
+	if !ok {
+		panic(msg)
+	}
+}
+func check(err error) {
+	if err != nil {
+		panic(err)
+	}
+}
+func random(n int) []byte {
+	data := make([]byte, n)
+	_, err := rand.Read(data)
+	check(err)
+	return data
+}
+func unhex(s string) []byte       { b, err := hex.DecodeString(s); check(err); return b }
+func join(parts ...[]byte) []byte { return bytes.Join(parts, nil) }
+
+var be = binary.BigEndian
+
+func u16(n int) []byte    { return be.AppendUint16(nil, uint16(n)) }
+func u32(n uint32) []byte { return be.AppendUint32(nil, n) }
+func u64(n uint64) []byte { return be.AppendUint64(nil, n) }
+
+func mac(key []byte, parts ...[]byte) []byte {
+	hash := hmac.New(sha256.New, key)
+	for _, part := range parts {
+		hash.Write(part)
+	}
+	return hash.Sum(nil)
+}
+
+func expand(key, seed []byte, size int) []byte {
+	var result, block []byte
+	for n := byte(1); len(result) < size; n++ {
+		block = mac(key, block, seed, []byte{n})
+		result = append(result, block...)
+	}
+	return result[:size]
+}
+
+func proof(psk, init, nonce, key, id []byte) []byte {
+	return join([]byte{2, 0, 0, 0}, mac(mac(psk, []byte("Key Pad for IKEv2")), init, nonce, mac(key, id)))
+}
+
+func gcm(key []byte) cipher.AEAD {
+	block, err := aes.NewCipher(key[:32])
+	check(err)
+	aead, err := cipher.NewGCM(block)
+	check(err)
+	return aead
+}
+
+func protect(key, aad, clear []byte, seq uint32) []byte {
+	iv := u64(uint64(seq))
+	return join(aad, iv, gcm(key).Seal(nil, join(key[32:], iv), clear, aad))
+}
+
+func decrypt(key, wire []byte, n int) []byte {
+	must(len(wire) >= n+8+16, "truncated AEAD packet")
+	clear, err := gcm(key).Open(nil, join(key[32:], wire[n:n+8]), wire[n+8:], wire[:n])
+	check(err)
+	return clear
+}
+
+func payload(next byte, body []byte) []byte { return join([]byte{next, 0}, u16(len(body)+4), body) }
+func header(spis []byte, next, kind, flags byte, id uint32, size int) []byte {
+	return join(spis, []byte{next, 0x20, kind, flags}, u32(id), u32(uint32(28+size)))
+}
+
+func nat(spis []byte, code int, addr net.Addr) []byte {
+	endpoint := addr.(*net.UDPAddr)
+	ip := endpoint.IP.To4()
+	if ip == nil {
+		ip = endpoint.IP.To16()
+	}
+	sum := sha1.Sum(join(spis, ip, u16(endpoint.Port)))
+	return join([]byte{0, 0}, u16(code), sum[:])
+}
+
+func selector(ip []byte) []byte {
+	if len(ip) == 16 {
+		return join(unhex("01000000080000280000ffff"), ip, ip)
+	}
+	return join(unhex("01000000070000100000ffff"), ip, ip)
+}
+
+func address(loopback string, host byte) net.IP {
+	if loopback == "::1" {
+		ip := net.ParseIP("fd23::")
+		ip[15] = host
+		return ip
+	}
+	return net.IP{10, 23, 0, host}
+}
+
+type client struct {
+	conn                       *net.UDPConn
+	ip, target                 []byte
+	spis, tx, rx               []byte
+	authRequest, authResponse  []byte
+	txSPI, rxSPI, txKey, rxKey []byte
+	sequence, received         uint32
+}
+
+func dial(loopback string, port int, host, partner byte) *client {
+	conn, err := net.DialUDP("udp", nil, &net.UDPAddr{IP: net.ParseIP(loopback), Port: port})
+	check(err)
+	return &client{conn: conn, ip: address(loopback, host), target: address(loopback, partner)}
+}
+
+func (c *client) write(packet []byte) {
+	check(c.conn.SetWriteDeadline(time.Now().Add(time.Second)))
+	n, err := c.conn.Write(packet)
+	check(err)
+	must(n == len(packet), "short UDP write")
+}
+
+func (c *client) read() []byte {
+	check(c.conn.SetReadDeadline(time.Now().Add(3 * time.Second)))
+	buf := make([]byte, 65535)
+	n, err := c.conn.Read(buf)
+	check(err)
+	return buf[:n]
+}
+
+func (c *client) expectSilence() {
+	check(c.conn.SetReadDeadline(time.Now().Add(250 * time.Millisecond)))
+	_, err := c.conn.Read(make([]byte, 65535))
+	e, ok := err.(net.Error)
+	must(ok && e.Timeout(), "unexpected datagram after rejection")
+}
+
+// IKE traffic uses the four-octet non-ESP marker. ESP never carries it.
+func (c *client) ike(request []byte) []byte {
+	c.write(join(u32(0), request))
+	response := c.read()
+	must(len(response) >= 32 && be.Uint32(response) == 0, "expected a marked IKE response")
+	return response[4:]
+}
+
+func (c *client) sk(kind byte, id uint32, first byte, body []byte) []byte {
+	size := 4 + 8 + len(body) + 1 + 16
+	aad := join(header(c.spis, 46, kind, 8, id, size), []byte{first, 0}, u16(size))
+	return protect(c.tx, aad, join(body, []byte{0}), id)
+}
+
+func (c *client) openSK(wire []byte, kind byte, id uint32, first byte) []byte {
+	size := len(wire) - 28
+	expected := join(header(c.spis, 46, kind, 32, id, size), []byte{first, 0}, u16(size))
+	must(bytes.HasPrefix(wire, expected), "wrong SK header, SPI pair or message ID")
+	clear := decrypt(c.rx, wire, 32)
+	must(len(clear) > 0 && int(clear[len(clear)-1]) < len(clear), "bad SK padding")
+	return clear[:len(clear)-1-int(clear[len(clear)-1])]
+}
+
+func (c *client) handshake(id string, psk []byte, valid bool) {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	check(err)
+	initiator := join(random(8), u64(0))
+	nonce := random(32)
+	sa := unhex("00000024010100030300000c01000014800e010003000008020000050000000804000013")
+	ke := join(u32(19<<16), key.PublicKey().Bytes()[1:])
+	body := join(payload(34, sa), payload(40, ke), payload(41, nonce),
+		payload(41, nat(initiator, 16388, c.conn.LocalAddr())), payload(0, nat(initiator, 16389, c.conn.RemoteAddr())))
+	init := join(header(initiator, 33, 34, 8, 0, len(body)), body)
+	response := c.ike(init)
+	must(bytes.Equal(c.ike(init), response), "INIT retransmission changed")
+	must(len(response) == 232 && bytes.Equal(response[:8], initiator[:8]) && be.Uint64(response[8:16]) != 0, "bad INIT response")
+	c.spis = response[:16]
+	peer, err := ecdh.P256().NewPublicKey(join([]byte{4}, response[76:140]))
+	check(err)
+	nr := response[144:176]
+	expected := join(header(c.spis, 33, 34, 32, 0, len(response)-28), payload(34, sa),
+		payload(40, join(u32(19<<16), peer.Bytes()[1:])), payload(41, nr),
+		payload(41, nat(c.spis, 16388, c.conn.RemoteAddr())), payload(0, nat(c.spis, 16389, c.conn.LocalAddr())))
+	must(bytes.Equal(response, expected), "bad INIT proposal, key exchange or NAT detection")
+	dh, err := key.ECDH(peer)
+	check(err)
+	nonces := join(nonce, nr)
+	material := expand(mac(nonces, dh), join(nonces, c.spis), 168)
+	c.tx, c.rx = material[32:68], material[68:104]
+	idi, idr := join([]byte{11, 0, 0, 0}, []byte(id)), join([]byte{11, 0, 0, 0}, []byte("edge"))
+	auth := proof(psk, init, nr, material[104:136], idi)
+	c.rxSPI = random(4)
+	c.rxSPI[0] |= 128
+	proposal := func(spi []byte) []byte {
+		return join(unhex("0000002001030402"), spi, unhex("0300000c01000014800e01000000000805000000"))
+	}
+	selectors := join(payload(45, selector(c.ip)), payload(0, selector(c.target)))
+	clear := join(payload(39, idi), payload(33, auth), payload(44, proposal(c.rxSPI)), selectors)
+	c.authRequest = c.sk(35, 1, 35, clear)
+	if !valid {
+		c.write(join(u32(0), c.authRequest))
+		c.expectSilence()
+		return
+	}
+	c.authResponse = c.ike(c.authRequest)
+	reply := c.openSK(c.authResponse, 35, 1, 36)
+	prefix := join(payload(39, idr), payload(33, proof(psk, response, nonce, material[136:], idr)))
+	pos := len(prefix) + 12
+	must(len(reply) >= pos+4, "no Child SA")
+	c.txSPI = reply[pos : pos+4]
+	must(be.Uint32(c.txSPI) >= 256 && hmac.Equal(reply, join(prefix, payload(44, proposal(c.txSPI)), selectors)),
+		"wrong responder AUTH, Child SA or selectors")
+	child := expand(material[:32], nonces, 72)
+	c.txKey, c.rxKey = child[:36], child[36:]
+}
+
+func (c *client) info(id uint32, body, expected []byte) {
+	first := byte(0)
+	if len(body) > 0 {
+		first = 42
+		body = payload(0, body)
+	}
+	request := c.sk(37, id, first, body)
+	reply := c.ike(request)
+	must(bytes.Equal(c.ike(request), reply), "INFORMATIONAL retransmission changed")
+	first = 0
+	if len(expected) > 0 {
+		first = 42
+		expected = payload(0, expected)
+	}
+	must(bytes.Equal(c.openSK(reply, 37, id, first), expected), "bad DPD or Delete response")
+}
+
+func checksum(data []byte) uint16 {
+	var sum uint32
+	for i := 0; i < len(data); i += 2 {
+		sum += uint32(be.Uint16(data[i:]))
+	}
+	for sum > 65535 {
+		sum = (sum & 65535) + (sum >> 16)
+	}
+	return ^uint16(sum)
+}
+
+func ping(src, dst []byte, seq int) []byte {
+	if len(src) == 16 {
+		data := join(unhex("800000001234"), u16(seq), []byte("test"))
+		pseudo := join(src, dst, u32(uint32(len(data))), u32(58))
+		be.PutUint16(data[2:], checksum(join(pseudo, data)))
+		return join(unhex("60000000"), u16(len(data)), []byte{58, 64}, src, dst, data)
+	}
+	header := join(unhex("450000200001400040010000"), src, dst)
+	be.PutUint16(header[10:], checksum(header))
+	data := join(unhex("080000001234"), u16(seq), []byte("test"))
+	be.PutUint16(data[2:], checksum(data))
+	return join(header, data)
+}
+
+func espBody(ip []byte) []byte {
+	next := byte(4)
+	if ip[0]>>4 == 6 {
+		next = 41
+	}
+	return join(ip, []byte{1, 2, 2, next})
+}
+
+func (c *client) esp(ip []byte) []byte {
+	c.sequence++
+	return protect(c.txKey, join(c.txSPI, u32(c.sequence)), espBody(ip), c.sequence)
+}
+
+func forward(a, b *client, n int) []byte {
+	ip := ping(a.ip, b.ip, n)
+	request := a.esp(ip)
+	a.write(request)
+	response := b.read()
+	b.received++
+	must(bytes.HasPrefix(response, join(b.rxSPI, u32(b.received))), "wrong ESP SPI or sequence")
+	must(bytes.Equal(decrypt(b.rxKey, response, 8), espBody(ip)), "unexpected forwarded IP packet")
+	return request
+}
+
+func exercise(loopback string, port int, alicePSK, bobPSK []byte) {
+	wrong := dial(loopback, port, 1, 2)
+	defer wrong.conn.Close()
+	wrong.handshake("alice", bobPSK, false)
+	alice, bob := dial(loopback, port, 1, 2), dial(loopback, port, 2, 1)
+	defer alice.conn.Close()
+	defer bob.conn.Close()
+	alice.handshake("alice", alicePSK, true)
+	bob.handshake("bob", bobPSK, true)
+	must(!bytes.Equal(alice.txSPI, bob.txSPI), "responder SPI collision")
+	packet := forward(alice, bob, 1)
+	forward(bob, alice, 2)
+	for _, c := range []*client{alice, bob} {
+		must(bytes.Equal(c.ike(c.authRequest), c.authResponse), "AUTH retransmission changed")
+	}
+	alice.write(packet)
+	alice.write(alice.esp(ping(address(loopback, 99), bob.ip, 3)))
+	forged := alice.esp(ping(alice.ip, bob.ip, 4))
+	forged[len(forged)-1] ^= 1
+	alice.write(forged)
+	forward(alice, bob, 5)
+	forward(bob, alice, 6)
+	alice.info(2, nil, nil)
+	bob.info(2, nil, nil)
+	alice.info(3, join(unhex("03040001"), alice.rxSPI), join(unhex("03040001"), alice.txSPI))
+	alice.write(alice.esp(ping(alice.ip, bob.ip, 7)))
+	bob.expectSilence()
+	alice.info(4, unhex("01000000"), nil)
+	bob.info(3, unhex("01000000"), nil)
+}
+
+func expire(port int, psk []byte) {
+	const loopback = "127.0.0.1"
+	idle := dial(loopback, port, 1, 2)
+	defer idle.conn.Close()
+	idle.handshake("alice", psk, true)
+	time.Sleep(2500 * time.Millisecond)
+	idle.write(join(u32(0), idle.sk(37, 2, 0, nil)))
+	idle.expectSilence()
+	idle.write(join(u32(0), idle.authRequest))
+	idle.expectSilence()
+	// A fresh exchange on the same UDP socket must still succeed.
+	idle.handshake("alice", psk, true)
+	idle.info(2, nil, nil)
+	idle.info(3, unhex("01000000"), nil)
+}
+
+// Use the node's final application result as the synchronization point. The file watcher
+// and an explicit SIGHUP may report at different times, and a parsed file can still be rejected.
+func reload(process *os.Process, events <-chan string, accept, rotate bool) {
+	check(process.Signal(syscall.SIGHUP))
+	deadline := time.After(5 * time.Second)
+	signaled, changed := false, false
+	for {
+		select {
+		case line, ok := <-events:
+			must(ok, "node stopped during PSK reload")
+			switch {
+			case strings.Contains(line, "received SIGHUP"):
+				signaled = true
+			case strings.Contains(line, "IKEv2 pre-shared keys rotated"):
+				must(rotate && !changed, "unexpected PSK rotation")
+				changed = true
+			case signaled && strings.Contains(line, "configuration applied (generation"):
+				must(accept && changed == rotate, "unexpected successful PSK reload")
+				return
+			case signaled && (strings.Contains(line, "configuration not applied") || strings.Contains(line, "configuration reload rejected")):
+				must(!accept && !changed, "unexpected PSK reload rejection")
+				return
+			}
+		case <-deadline:
+			panic("PSK reload timed out")
+		}
+	}
+}
+
+func rotation(port int, alicePSK, bobPSK []byte, cmd *exec.Cmd, events <-chan string) {
+	const loopback = "127.0.0.1"
+	alice, bob := dial(loopback, port, 1, 2), dial(loopback, port, 2, 1)
+	defer alice.conn.Close()
+	defer bob.conn.Close()
+	alice.handshake("alice", alicePSK, true)
+	bob.handshake("bob", bobPSK, true)
+	next := []byte(hex.EncodeToString(random(32)))
+	replace := func(name string, psk []byte) {
+		path := filepath.Join(cmd.Dir, name+".psk")
+		check(os.WriteFile(path+".new", join(psk, []byte("\n")), 0600))
+		check(os.Rename(path+".new", path))
+	}
+	// All changes are made at the original file paths, without editing the TOML.
+	replace("alice", alicePSK)
+	reload(cmd.Process, events, true, false)
+	forward(alice, bob, 10)
+	forward(bob, alice, 11)
+
+	// Neither a broken companion key nor assigning each device the other's key
+	// may publish a partial update or reset either live session.
+	probe := dial(loopback, port, 1, 2)
+	defer probe.conn.Close()
+	replace("alice", next)
+	replace("bob", []byte("short"))
+	reload(cmd.Process, events, false, false)
+	probe.handshake("alice", next, false)
+	forward(alice, bob, 12)
+	forward(bob, alice, 13)
+	replace("alice", bobPSK)
+	replace("bob", alicePSK)
+	reload(cmd.Process, events, false, false)
+	probe.handshake("alice", bobPSK, false)
+	forward(alice, bob, 14)
+	replay := forward(bob, alice, 15)
+
+	replace("alice", next)
+	replace("bob", bobPSK)
+	reload(cmd.Process, events, true, true)
+	alice.write(join(u32(0), alice.sk(37, 2, 0, nil)))
+	alice.expectSilence()
+	alice.write(alice.esp(ping(alice.ip, bob.ip, 16)))
+	bob.expectSilence()
+	probe.handshake("alice", alicePSK, false)
+	bob.info(2, nil, nil)
+	probe.handshake("alice", next, true)
+	// Bob's old ESP packet was already delivered to Alice before rotation.
+	// Neither Bob's replay window nor the outbound sequence may have restarted.
+	bob.write(replay)
+	probe.expectSilence()
+	forward(bob, probe, 17)
+	forward(probe, bob, 18)
+}
+
+func childDeadline(port int, psk []byte) {
+	c := dial("127.0.0.1", port, 1, 2)
+	defer c.conn.Close()
+	c.handshake("alice", psk, true)
+	// Anchor to successful AUTH. The Child-only Delete and a fresh DPD must not
+	// extend the IKE key lifetime to the much longer response-cache retention.
+	deadline := time.Now().Add(2200 * time.Millisecond)
+	c.info(2, join(unhex("03040001"), c.rxSPI), join(unhex("03040001"), c.txSPI))
+	c.info(3, nil, nil)
+	time.Sleep(time.Until(deadline))
+	c.write(join(u32(0), c.sk(37, 4, 0, nil)))
+	c.expectSilence()
+	c.handshake("alice", psk, true)
+	c.info(2, nil, nil)
+}
+
+type scenario int
+
+const (
+	forwarding scenario = iota
+	rotatePSKs
+	hardDeadline
+)
+
+func run(binary, loopback string, mode scenario) {
+	binary, err := filepath.Abs(binary)
+	check(err)
+	dir, err := os.MkdirTemp("", "tauedge-ike-")
+	check(err)
+	defer os.RemoveAll(dir)
+	config := fmt.Sprintf(`[node]
+id="test"
+services=["vpn","vnet"]
+[ikev2]
+listen=%q
+responder_id="edge"
+aes_bits=256
+mtu=1400
+`, net.JoinHostPort(loopback, "0")+"/udp")
+	switch mode {
+	case forwarding:
+		config += "idle_timeout=\"2s\"\n"
+	case hardDeadline:
+		config += "idle_timeout=\"2s\"\nlifetime=\"2s\"\n"
+	}
+	add := func(id, device, partner string, host int) []byte {
+		psk := []byte(hex.EncodeToString(random(32)))
+		check(os.WriteFile(filepath.Join(dir, id+".psk"), join(psk, []byte("\n")), 0600))
+		config += fmt.Sprintf(`[[ikev2.peers]]
+account_id="team"
+device_id=%q
+partner=%q
+key_id=%q
+address=%q
+psk_file=%q
+`, device, partner, id, address(loopback, byte(host)).String(), id+".psk")
+		return psk
+	}
+	alice := add("alice", "phone", "laptop", 1)
+	bob := add("bob", "laptop", "phone", 2)
+	check(os.WriteFile(filepath.Join(dir, "node.toml"), []byte(config), 0600))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, binary, "run", "-c", "node.toml")
+	cmd.Dir = dir
+	pipe, err := cmd.StdoutPipe()
+	check(err)
+	cmd.Stderr = cmd.Stdout
+	check(cmd.Start())
+	done := make(chan error, 1)
+	ready := make(chan int, 1)
+	events := make(chan string, 32)
+	stop := make(chan struct{})
+	go func() {
+		scan := bufio.NewScanner(pipe)
+		for scan.Scan() {
+			line := scan.Text()
+			if mode == rotatePSKs {
+				select {
+				case events <- line:
+				case <-stop:
+				}
+			}
+			if _, tail, ok := strings.Cut(line, "IKEv2 listening on "+loopback+" port "); ok {
+				value, _, _ := strings.Cut(tail, " ")
+				port, err := strconv.Atoi(value)
+				if err == nil && port > 0 && port <= 65535 {
+					select {
+					case ready <- port:
+					default:
+					}
+				}
+			}
+		}
+		close(events)
+		done <- cmd.Wait()
+		close(done)
+	}()
+	defer func() {
+		close(stop)
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		select {
+		case err := <-done:
+			check(err)
+		case <-time.After(5 * time.Second):
+			_ = cmd.Process.Kill()
+			<-done
+			panic("node shutdown timed out")
+		}
+	}()
+	select {
+	case port := <-ready:
+		switch mode {
+		case forwarding:
+			exercise(loopback, port, alice, bob)
+			if loopback == "127.0.0.1" {
+				expire(port, alice)
+			}
+		case rotatePSKs:
+			rotation(port, alice, bob, cmd, events)
+		case hardDeadline:
+			childDeadline(port, alice)
+		}
+	case err := <-done:
+		panic(fmt.Sprintf("node stopped before listening: %v", err))
+	case <-time.After(8 * time.Second):
+		panic("node startup timed out")
+	}
+}
+
+func main() {
+	defer func() {
+		if err := recover(); err != nil {
+			fmt.Fprintln(os.Stderr, "IKEv2 test failed:", err)
+			os.Exit(1)
+		}
+	}()
+	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", forwarding)
+	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, retransmissions, DPD, Delete and idle expiry)")
+	run(os.Args[1], "127.0.0.1", rotatePSKs)
+	fmt.Println("IKEv2 SIGHUP passed (atomic PSK rotation, selective revocation and retained replay window)")
+	run(os.Args[1], "127.0.0.1", hardDeadline)
+	fmt.Println("IKEv2 hard lifetime after Child Delete passed")
+	probe, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
+	if err != nil {
+		fmt.Println("Skipping IPv6 loopback:", err)
+		return
+	}
+	check(probe.Close())
+	run(os.Args[1], "::1", forwarding)
+	fmt.Println("IKEv2 IPv6 loopback passed (PSK, NAT-T, ESP, retransmissions, DPD and Delete)")
+}

@@ -1,0 +1,73 @@
+#pragma once
+
+#include <pace/net/udp.hpp>
+
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+#include <tau/vpn/ike_responder.hpp>
+
+namespace tau::edge::services::vpn
+{
+/// One event loop owns every SA. The node provides an immutable, account-scoped packet switch.
+class ikev2_server
+{
+public:
+    using clock = std::chrono::steady_clock;
+    using route = std::function<std::optional<std::size_t>(std::size_t, std::span<const std::byte>)>;
+
+    struct peer
+    {
+        std::string id;
+        pace::crypto::secret_buffer psk;
+        std::vector<std::byte> address;
+        std::size_t partner;
+    };
+
+    struct options
+    {
+        std::string id;
+        tau::vpn::ikev2::aes_gcm_16 cipher;
+        std::size_t mtu;
+        std::chrono::milliseconds idle, lifetime;
+        std::vector<peer> peers;
+        route forward;
+    };
+
+    struct output
+    {
+        std::vector<std::byte> payload;
+        pace::udp::endpoint destination;
+        std::string local_address;
+    };
+
+    explicit ikev2_server(options settings);
+    ~ikev2_server();
+    ikev2_server(const ikev2_server&) = delete;
+    ikev2_server& operator=(const ikev2_server&) = delete;
+
+    /// Local and remote addresses must be the actual endpoints of this UDP datagram.
+    [[nodiscard]] std::optional<output> receive(
+        std::span<const std::byte> datagram,
+        const pace::udp::endpoint& local,
+        const pace::udp::endpoint& remote,
+        clock::time_point now
+    );
+    void expire(clock::time_point now);
+    /// Stage a same-topology PSK update on the owning loop. Invoke the returned
+    /// callback once after the rest of the reload succeeds, while the server is live.
+    [[nodiscard]] std::function<void()> prepare_rotation(std::vector<pace::crypto::secret_buffer> keys);
+    [[nodiscard]] std::size_t session_count() const noexcept;
+    [[nodiscard]] std::size_t active_count() const noexcept;
+    pace::task<void> run(pace::udp::socket socket);
+
+private:
+    struct state;
+    std::unique_ptr<state> state_;
+};
+} // namespace tau::edge::services::vpn
