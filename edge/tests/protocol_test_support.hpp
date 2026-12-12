@@ -10,6 +10,7 @@
 #include <pace/net.hpp>
 #include <pace/runtime.hpp>
 #include <pace/tls.hpp>
+#include "tls_test_support.hpp"
 
 #include <array>
 #include <chrono>
@@ -26,24 +27,6 @@
 
 namespace tau::edge::testing
 {
-inline const std::string protocol_test_data = TAUEDGE_TEST_DATA;
-
-/// The test certificate for localhost and 127.0.0.1, its key and the CA that signed it, as TOML paths.
-inline std::string certificate_file()
-{
-    return protocol_test_data + "/tls/localhost.pem";
-}
-
-inline std::string key_file()
-{
-    return protocol_test_data + "/tls/localhost.key";
-}
-
-inline std::string ca_file()
-{
-    return protocol_test_data + "/tls/ca.pem";
-}
-
 /// Self-signed Ed25519 credentials for a loopback "site". Like a real site's, the chain is long enough that its
 /// encrypted first flight exceeds 512 bytes (REALITY waits for a separate Certificate record otherwise).
 inline std::shared_ptr<const pace::crypto::credentials> site_credentials()
@@ -82,38 +65,6 @@ struct tls_site
     std::uint16_t port = 0;
     std::shared_ptr<int> handshakes = std::make_shared<int>(0);
 };
-
-inline pace::task<void> serve_site(pace::tcp::listener listener, pace::tls::config config, std::shared_ptr<int> count)
-{
-    const auto session =
-        [](pace::tcp::stream client, pace::tls::config config, std::shared_ptr<int> count) -> pace::task<void>
-    {
-        try
-        {
-            pace::tls::stream secured(std::move(client), std::move(config), pace::tls::role::server);
-            co_await secured.handshake();
-            ++*count;
-            std::array<std::byte, 4096> buffer{};
-            while (const auto size = co_await secured.read_some(buffer))
-            {
-                co_await secured.write_all(std::span(buffer).first(size));
-            }
-        }
-        catch (const std::exception&)
-        {
-        }
-    };
-    try
-    {
-        while (true)
-        {
-            listener.context().spawn(session(co_await listener.accept(), config, count));
-        }
-    }
-    catch (const std::exception&)
-    {
-    }
-}
 
 inline tls_site start_tls_site(pace::io_context& io)
 {

@@ -5,7 +5,7 @@
 #include <pace/tls.hpp>
 #include "config_test_support.hpp"
 #include "inbound_test_support.hpp"
-#include "protocol_test_support.hpp"
+#include "tls_test_support.hpp"
 
 #include <chrono>
 #include <filesystem>
