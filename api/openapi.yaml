@@ -1,0 +1,865 @@
+openapi: 3.1.0
+info:
+  title: tauEDGE control plane
+  version: '0.1.0'
+  description: |
+    A tauEDGE node initiates each HTTP/1.1 exchange with its configured backend.
+    The operations below describe the backend that accepts these requests.
+    The node sends Accept application/json and uses application/json for nonempty
+    request bodies. Use UTF-8 JSON with distinct member names and integer tokens
+    for counters, revisions and sequences. Preserve unsigned 64-bit precision.
+
+    Use HTTPS with the system trust store or the configured CA bundle. A custom
+    bundle replaces the system roots. Plain HTTP is accepted only for numeric
+    loopback addresses in 127.0.0.0/8 or at [::1]. The node follows no redirects.
+    Each exchange has a 10 second deadline and accepts up to 16 KiB of response
+    headers and 1 MiB of response body. Polling and traffic reporting run
+    independently. A backend may receive a traffic retry before registration.
+servers:
+  - url: https://control.example.test/api/v1
+    description: |
+      Example backend.url. Replace the entire URL, including the optional path
+      prefix. The client removes a final slash before appending each path below.
+security:
+  - RequestHmac: []
+
+paths:
+  /edge/register:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    post:
+      operationId: registerNode
+      summary: Register a node or refresh its announced configuration
+      description: |
+        Accept repeated registrations for the same node. When delegated sections
+        have no usable cached configuration, the node first registers with revision zero
+        and fetches a policy before binding listeners. The live synchronization
+        loop registers again at startup, on a new runtime configuration
+        generation and after a failed status exchange.
+        Registration contains no credentials or managed-section list. Provision
+        the signing key and delegated sections for each node on the backend.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Registration'
+            example:
+              node: example
+              version: '0.1.0'
+              revision: 0
+              services: [proxy]
+              listeners:
+                - tag: local
+                  type: socks
+                  listen: '127.0.0.1:1080'
+      responses:
+        '2XX':
+          $ref: '#/components/responses/Accepted'
+        default:
+          $ref: '#/components/responses/Failure'
+
+  /edge/{node}/config:
+    parameters:
+      - $ref: '#/components/parameters/Node'
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    get:
+      operationId: fetchPolicy
+      summary: Return a full policy or a conditional update to delegated sections
+      description: |
+        The node polls only when backend.managed is nonempty. A full document
+        includes a positive revision and exactly the sections delegated by
+        this node. Conditional GET also permits a PolicyUpdate based on the
+        quoted revision. A mismatched base triggers one unconditional GET,
+        which requires a full document. After merging the update, the complete
+        sections replace their entire local counterparts. Unmanaged
+        sections remain local. The backend cannot create listeners, outbounds,
+        trust roots or DNS servers. Local reloads reapply the active overlay.
+
+        Validate the combined configuration against the existing node. A newer
+        revision takes effect only after validation and listener staging succeed.
+        The node records its applied backend revision after persisting the
+        encrypted policy. Failure to persist an installed policy stops the node.
+        The authenticated cache can supply the last policy at restart. Without
+        a usable cache the node must obtain a valid initial policy before serving.
+        If a readable cached policy no longer fits the local listeners, its
+        replacement must have a strictly higher revision.
+
+        An identical parsed policy at the same revision is a no-op. A lower
+        revision or a different policy at the same revision is rejected. An
+        invalid refresh retains the prior configuration. The next heartbeat
+        reports the installed revision and whether this synchronization succeeded.
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          description: |
+            Present when a policy is already applied. Contains that policy's
+            positive decimal revision inside double quotes.
+          schema:
+            $ref: '#/components/schemas/RevisionTag'
+          example: '"7"'
+      responses:
+        '200':
+          description: |
+            Full policy or conditional update. Both the wire body and the node's normalized full JSON
+            with default fields must fit in 1 MiB. When ETag is supplied, its
+            value must equal the quoted decimal revision in the body.
+          headers:
+            ETag:
+              $ref: '#/components/headers/RevisionTag'
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/Policy'
+                  - $ref: '#/components/schemas/PolicyUpdate'
+              example:
+                revision: 8
+                users:
+                  local:
+                    - username: alice
+                      password: example-only
+                      account_id: team
+                      device_id: phone
+                      uplink_bytes_per_second: 1048576
+                limits:
+                  - id: team
+                    quota_bytes: 1073741824
+                    max_sessions: 5
+                routes:
+                  final: direct
+                  rules:
+                    - account_id: [team]
+                      device_id: [phone]
+                      port: [25]
+                      action: reject
+        '304':
+          description: |
+            No body. Return only if If-None-Match identifies the unchanged
+            configuration. A node without an applied policy rejects this status.
+            If present, ETag must equal the request's If-None-Match value.
+          headers:
+            ETag:
+              $ref: '#/components/headers/RevisionTag'
+        default:
+          $ref: '#/components/responses/Failure'
+
+  /edge/{node}/status:
+    parameters:
+      - $ref: '#/components/parameters/Node'
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    post:
+      operationId: reportStatus
+      summary: Receive the node heartbeat and configuration status
+      description: |
+        Sent on each registered synchronization cycle, including after a failed
+        refresh. File publication, local application, backend revision and the
+        runtime generation are separate counters.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Heartbeat'
+            example:
+              revision: 8
+              published_revision: 3
+              applied_revision: 3
+              generation: 4
+              retired_generations: 0
+              pending_restart: []
+              totals:
+                sessions: 3
+                active: 1
+                uplink_bytes: 4096
+                downlink_bytes: 2048
+              sync_ok: true
+      responses:
+        '2XX':
+          $ref: '#/components/responses/Accepted'
+        default:
+          $ref: '#/components/responses/Failure'
+
+  /edge/{node}/traffic:
+    parameters:
+      - $ref: '#/components/parameters/Node'
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    post:
+      operationId: reportTraffic
+      summary: Commit a batch of usage increments exactly once per node and sequence
+      description: |
+        Use (node, seq) as the durable deduplication key. Atomically record that
+        key and apply the increments before returning the matching receipt.
+        A replay of an already committed batch must return the same receipt
+        without charging twice. Reject conflicting contents for the same key.
+        Preserve the node's ledger when restarting or moving a node ID.
+
+        A node persists one outstanding batch before transmission. Sequence
+        numbers start at 1 and increase by one for each new batch. A retry keeps
+        the same sequence and records across checkpoints and restarts, with a
+        fresh request signature and nonce. The next batch covers only changes
+        since the acknowledged snapshot. No request is sent for an empty delta.
+
+        The node advances its durable baseline only after receiving a 2xx JSON
+        receipt for this exact sequence. Timeouts, HTTP errors, empty bodies,
+        malformed receipts and stale or future sequences leave the batch pending.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TrafficBatch'
+            example:
+              seq: 4
+              records:
+                - account_id: team
+                  device_id: phone
+                  inbound_tag: local
+                  user: alice
+                  sessions: 0
+                  uplink_bytes: 880
+                  downlink_bytes: 160
+      responses:
+        '2XX':
+          description: Durable receipt for this batch, including an idempotent replay.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Receipt'
+              example:
+                seq: 4
+        default:
+          $ref: '#/components/responses/Failure'
+
+components:
+  securitySchemes:
+    RequestHmac:
+      type: apiKey
+      in: header
+      name: X-Tau-Signature
+      description: |
+        The header contains exactly 64 lowercase hexadecimal characters. Compute
+        lowercase_hex(HMAC-SHA256(key, message)). The key is the raw token_file
+        contents after stripping trailing CR and LF bytes. The file is at most
+        4096 bytes. The remaining key must be nonempty and contain no CR, LF or
+        NUL. The token itself is never sent.
+
+        Construct the following five ASCII lines, separated by one LF byte
+        (0x0a) with no trailing LF.
+
+            UPPERCASE_HTTP_METHOD
+            EXACT_REQUEST_TARGET
+            X-Tau-Timestamp
+            X-Tau-Nonce
+            lowercase_hex(SHA256(raw_request_body))
+
+        Sign the exact origin-form request path, including the configured base
+        path prefix. Preserve percent escapes and exclude the scheme, authority
+        and headers such as If-None-Match. These operations have no query.
+        Hash the exact transmitted body bytes before JSON parsing. For GET,
+        hash the empty byte sequence. Verify the signature against the key for
+        the node in the path or the registration body. Enforce timestamp
+        freshness and reject reused nonces for that key within the accepted
+        time window. The backend determines the window.
+
+        Example signing input for the ASCII key example-key
+
+            GET
+            /api/v1/edge/example/config
+            1700000000
+            00112233445566778899aabbccddeeff
+            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+        Expected X-Tau-Signature
+
+            1de7091441492881ee878662133dd0f8b6635e61172cc3f2c9aaab3c0a2ccedc
+
+  parameters:
+    Node:
+      name: node
+      in: path
+      required: true
+      description: The configured node.id as one unescaped URL path segment.
+      schema:
+        $ref: '#/components/schemas/NodeId'
+      example: example
+    Timestamp:
+      name: X-Tau-Timestamp
+      in: header
+      required: true
+      description: Decimal Unix timestamp in whole seconds from the node's system clock.
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+      example: '1700000000'
+    Nonce:
+      name: X-Tau-Nonce
+      in: header
+      required: true
+      description: Fresh 16 random bytes encoded as lowercase hexadecimal for each exchange.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{32}$'
+      example: 00112233445566778899aabbccddeeff
+
+  headers:
+    RevisionTag:
+      description: Strong ETag containing the quoted positive decimal revision.
+      schema:
+        $ref: '#/components/schemas/RevisionTag'
+      example: '"8"'
+
+  responses:
+    Accepted:
+      description: Accepted. The node ignores the response body. HTTP 204 is sufficient.
+    Failure:
+      description: |
+        The exchange failed. The node does not interpret an error response body.
+        A failed registration or status exchange triggers registration at the next
+        synchronization cycle. A failed traffic report remains pending.
+
+  schemas:
+    NodeId:
+      type: string
+      maxLength: 255
+      pattern: '^[A-Za-z0-9._~-]+$'
+      not:
+        enum: ['.', '..']
+
+    Nonempty:
+      type: string
+      minLength: 1
+
+    UInt64:
+      type: integer
+      minimum: 0
+      maximum: 18446744073709551615
+
+    PositiveUInt64:
+      type: integer
+      minimum: 1
+      maximum: 18446744073709551615
+
+    PositiveUInt32:
+      type: integer
+      minimum: 1
+      maximum: 4294967295
+
+    RevisionTag:
+      type: string
+      pattern: '^"[1-9][0-9]*"$'
+
+    Registration:
+      type: object
+      additionalProperties: false
+      required: [node, version, revision, services, listeners]
+      properties:
+        node:
+          $ref: '#/components/schemas/NodeId'
+        version:
+          $ref: '#/components/schemas/Nonempty'
+        revision:
+          $ref: '#/components/schemas/UInt64'
+          description: Applied backend revision, or zero before any policy is installed.
+        services:
+          type: array
+          uniqueItems: true
+          items:
+            type: string
+            enum: [gateway, proxy, tun, tunnel, vpn, vnet]
+        listeners:
+          type: array
+          description: Configured inbounds, including entries that have not yet bound a socket.
+          items:
+            type: object
+            additionalProperties: false
+            required: [tag, type, listen]
+            properties:
+              tag:
+                $ref: '#/components/schemas/Nonempty'
+              type:
+                type: string
+                enum: [tcp, udp, reverse_proxy, tls_passthrough, mixed, socks, http, anytls, vless, hysteria2, tun]
+              listen:
+                type: string
+                description: Configured address. May include port zero, or be empty for TUN.
+
+    Heartbeat:
+      type: object
+      additionalProperties: false
+      required: [revision, published_revision, applied_revision, generation, retired_generations, pending_restart, totals, sync_ok]
+      properties:
+        revision:
+          $ref: '#/components/schemas/UInt64'
+          description: Installed and persisted backend revision, or zero when none is active.
+        published_revision:
+          $ref: '#/components/schemas/UInt64'
+          description: Latest published local source revision, which may still be unapplied.
+        applied_revision:
+          $ref: '#/components/schemas/UInt64'
+          description: Successfully applied local source revision, or zero when unversioned.
+        generation:
+          $ref: '#/components/schemas/PositiveUInt64'
+          description: Runtime configuration generation since creation of this node instance.
+        retired_generations:
+          $ref: '#/components/schemas/UInt64'
+        pending_restart:
+          type: array
+          items:
+            $ref: '#/components/schemas/Nonempty'
+        totals:
+          type: object
+          additionalProperties: false
+          description: |
+            Process-local counters across active and completed sessions, including
+            sessions with no account mapping. Use traffic batches for billing.
+          required: [sessions, active, uplink_bytes, downlink_bytes]
+          properties:
+            sessions:
+              $ref: '#/components/schemas/UInt64'
+            active:
+              $ref: '#/components/schemas/UInt64'
+            uplink_bytes:
+              $ref: '#/components/schemas/UInt64'
+            downlink_bytes:
+              $ref: '#/components/schemas/UInt64'
+        sync_ok:
+          type: boolean
+          description: Outcome of this policy synchronization, independent of traffic receipts.
+
+    Policy:
+      type: object
+      additionalProperties: false
+      required: [revision]
+      minProperties: 2
+      description: |
+        Include exactly the locally delegated sections in addition to revision.
+        Each delegated value is required and non-null. The backend must know the
+        delegation set and existing listener and outbound tags for this node.
+      properties:
+        revision:
+          $ref: '#/components/schemas/PositiveUInt64'
+        users:
+          type: object
+          description: |
+            Replace every credential table on mixed, socks, http, anytls, vless
+            and hysteria2 inbounds. Supply exactly one key for each such local
+            inbound tag. Every list must be nonempty. An empty object is valid
+            only when the node has no such inbounds. Credentials in a list must
+            all match that inbound's type.
+          propertyNames:
+            minLength: 1
+          additionalProperties:
+            type: array
+            minItems: 1
+            items:
+              $ref: '#/components/schemas/Credential'
+        limits:
+          type: array
+          description: |
+            Replace all node-wide account limits. IDs must be unique. An empty
+            array clears account limits. A credential can map to an account
+            without a limit. Historical traffic remains in the ledger.
+          items:
+            $ref: '#/components/schemas/AccountLimit'
+        routes:
+          $ref: '#/components/schemas/Routes'
+
+    PolicyUpdate:
+      type: object
+      additionalProperties: false
+      required: [base_revision, revision]
+      minProperties: 3
+      description: |
+        Only valid on a conditional GET. The base must match the applied revision.
+        The new revision must be greater. Specify at least one operation within
+        delegated sections. Unmentioned tables, limits and sections are retained.
+      properties:
+        base_revision:
+          $ref: '#/components/schemas/PositiveUInt64'
+        revision:
+          $ref: '#/components/schemas/PositiveUInt64'
+        users:
+          type: object
+          minProperties: 1
+          description: Replace the complete credential list of each named existing listener.
+          propertyNames:
+            minLength: 1
+          additionalProperties:
+            type: array
+            minItems: 1
+            items:
+              $ref: '#/components/schemas/Credential'
+        limits:
+          type: array
+          minItems: 1
+          description: Insert or replace entire account limits by unique ID.
+          items:
+            $ref: '#/components/schemas/AccountLimit'
+        remove_limits:
+          type: array
+          minItems: 1
+          uniqueItems: true
+          description: Remove existing limit IDs absent from limits. Retain their usage.
+          items:
+            $ref: '#/components/schemas/Nonempty'
+        routes:
+          $ref: '#/components/schemas/Routes'
+          description: Replace the entire routing table.
+
+    Credential:
+      type: object
+      additionalProperties: false
+      description: |
+        Local proxy usernames, protocol passwords and resolved VLESS IDs must
+        each be unique within their corresponding listener. For AnyTLS, Hysteria2
+        and VLESS, specifying any session policy field requires a unique nonempty
+        name on that listener, even if blocked is false. A device requires an
+        account. Positive caps are optional. Rates are shared by sessions of the
+        credential and count payload bytes per second relative to the client.
+      properties:
+        username:
+          type: string
+          pattern: '^[^:]+$'
+          maxLength: 255
+          description: Between 1 and 255 UTF-8 bytes, without a colon.
+        password:
+          $ref: '#/components/schemas/Nonempty'
+          description: Mixed, SOCKS and HTTP passwords are limited to 255 UTF-8 bytes.
+        name:
+          type: string
+        uuid:
+          $ref: '#/components/schemas/Nonempty'
+          description: VLESS UUID or a string of 1 to 30 bytes mapped to an ID.
+        flow:
+          type: string
+          enum: ['', xtls-rprx-vision]
+          description: Vision requires TLS 1.3 or REALITY on the listener.
+        max_sessions:
+          $ref: '#/components/schemas/PositiveUInt32'
+        blocked:
+          type: boolean
+        account_id:
+          $ref: '#/components/schemas/Nonempty'
+        device_id:
+          $ref: '#/components/schemas/Nonempty'
+        uplink_bytes_per_second:
+          $ref: '#/components/schemas/PositiveUInt32'
+        downlink_bytes_per_second:
+          $ref: '#/components/schemas/PositiveUInt32'
+        expires_at:
+          type: integer
+          minimum: 1
+          maximum: 9223372036854775807
+          description: Absolute UTC expiry in Unix seconds. Omit for no expiry.
+      dependentRequired:
+        device_id: [account_id]
+      oneOf:
+        - title: Mixed, SOCKS or HTTP
+          required: [username, password]
+          properties:
+            password:
+              maxLength: 255
+            name: false
+            uuid: false
+            flow: false
+        - title: AnyTLS or Hysteria2
+          required: [password]
+          properties:
+            username: false
+            uuid: false
+            flow: false
+        - title: VLESS
+          required: [uuid]
+          properties:
+            username: false
+            password: false
+      if:
+        anyOf:
+          - required: [max_sessions]
+          - required: [blocked]
+          - required: [account_id]
+          - required: [device_id]
+          - required: [uplink_bytes_per_second]
+          - required: [downlink_bytes_per_second]
+          - required: [expires_at]
+      then:
+        anyOf:
+          - required: [username]
+          - required: [name]
+            properties:
+              name:
+                minLength: 1
+
+    AccountLimit:
+      type: object
+      additionalProperties: false
+      required: [id]
+      properties:
+        id:
+          $ref: '#/components/schemas/Nonempty'
+        quota_bytes:
+          $ref: '#/components/schemas/PositiveUInt64'
+          description: Cumulative combined uplink and downlink bytes across this account on the node.
+        max_sessions:
+          $ref: '#/components/schemas/PositiveUInt32'
+          description: Concurrent sessions across all credentials mapped to this account.
+        blocked:
+          type: boolean
+          default: false
+
+    Routes:
+      type: object
+      additionalProperties: false
+      description: |
+        Replace the full local route section. An empty object restores routing
+        defaults. If supplied, rules must be nonempty. The first matching rule
+        decides. All named inbound and outbound tags must already exist.
+      properties:
+        rules:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/RouteRule'
+        final:
+          $ref: '#/components/schemas/Nonempty'
+          description: Fallback outbound tag. Defaults to the first outbound.
+        sniff:
+          type: boolean
+        sniff_override_destination:
+          type: boolean
+        sniff_timeout:
+          type: string
+          pattern: '^([0-9]+(ms|s|m|h))+$'
+        resolve_strategy:
+          type: string
+          enum: [never, prefer_ipv4, prefer_ipv6, ipv4_only, ipv6_only]
+          default: never
+          description: Any strategy other than never requires configured DNS servers.
+
+    RouteRule:
+      $ref: '#/components/schemas/Rule'
+      description: |
+        Top-level rules carry an action. Route is the default and requires an
+        outbound tag. Reject and hijack-dns forbid an outbound. DNS hijacking
+        requires DNS servers or a TUN DNS hijack configuration.
+      if:
+        required: [action]
+        properties:
+          action:
+            enum: [reject, hijack-dns]
+      then:
+        properties:
+          outbound: false
+      else:
+        required: [outbound]
+
+    NestedRule:
+      $ref: '#/components/schemas/Rule'
+      properties:
+        action: false
+        outbound: false
+
+    Rule:
+      type: object
+      additionalProperties: false
+      description: |
+        Each list matches any entry. Destination names and addresses form one
+        group. Ports and ranges form one group per direction. All specified
+        groups must match. Identity fields match exact case-sensitive values
+        from authenticated sessions. An absent mapping fails that condition.
+        Logical rules combine nested rules. Invert negates the final result.
+      properties:
+        type:
+          type: string
+          enum: [default, logical]
+          default: default
+        mode:
+          type: string
+          enum: [and, or]
+        rules:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/NestedRule'
+        invert:
+          type: boolean
+        action:
+          type: string
+          enum: [route, reject, hijack-dns]
+        outbound:
+          $ref: '#/components/schemas/Nonempty'
+        inbound:
+          $ref: '#/components/schemas/StringList'
+        network:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [tcp, udp]
+        domain:
+          $ref: '#/components/schemas/StringList'
+        domain_suffix:
+          $ref: '#/components/schemas/StringList'
+        domain_keyword:
+          $ref: '#/components/schemas/StringList'
+        domain_regex:
+          type: array
+          minItems: 1
+          items:
+            type: string
+          description: ECMAScript regular expressions.
+        ip_cidr:
+          $ref: '#/components/schemas/StringList'
+          description: Destination IP addresses or prefixes.
+        source_ip_cidr:
+          $ref: '#/components/schemas/StringList'
+          description: Source IP addresses or prefixes.
+        ip_is_private:
+          type: boolean
+          description: Only true contributes a condition to the rule.
+        port:
+          $ref: '#/components/schemas/PortList'
+        port_range:
+          $ref: '#/components/schemas/PortRanges'
+        source_port:
+          $ref: '#/components/schemas/PortList'
+        source_port_range:
+          $ref: '#/components/schemas/PortRanges'
+        user:
+          $ref: '#/components/schemas/StringList'
+        account_id:
+          $ref: '#/components/schemas/StringList'
+        device_id:
+          $ref: '#/components/schemas/StringList'
+        protocol:
+          type: array
+          minItems: 1
+          items:
+            type: string
+            enum: [tls, http, quic, dns]
+      if:
+        required: [type]
+        properties:
+          type:
+            const: logical
+      then:
+        required: [mode, rules]
+        propertyNames:
+          enum: [type, mode, rules, invert, action, outbound]
+      else:
+        properties:
+          mode: false
+          rules: false
+        anyOf:
+          - required: [inbound]
+          - required: [network]
+          - required: [domain]
+          - required: [domain_suffix]
+          - required: [domain_keyword]
+          - required: [domain_regex]
+          - required: [ip_cidr]
+          - required: [source_ip_cidr]
+          - required: [ip_is_private]
+            properties:
+              ip_is_private:
+                const: true
+          - required: [port]
+          - required: [port_range]
+          - required: [source_port]
+          - required: [source_port_range]
+          - required: [user]
+          - required: [account_id]
+          - required: [device_id]
+          - required: [protocol]
+
+    StringList:
+      type: array
+      minItems: 1
+      items:
+        $ref: '#/components/schemas/Nonempty'
+
+    PortList:
+      type: array
+      minItems: 1
+      items:
+        type: integer
+        minimum: 1
+        maximum: 65535
+
+    PortRanges:
+      type: array
+      minItems: 1
+      description: Inclusive ascending ranges from 1 to 65535. Either endpoint may be omitted.
+      items:
+        type: string
+        pattern: '^([0-9]+:[0-9]*|:[0-9]+)$'
+
+    TrafficBatch:
+      type: object
+      additionalProperties: false
+      required: [seq, records]
+      properties:
+        seq:
+          $ref: '#/components/schemas/PositiveUInt64'
+        records:
+          type: array
+          minItems: 1
+          maxItems: 16384
+          description: |
+            At most one nonzero delta per (period, account_id, device_id, inbound_tag, user)
+            tuple. Only mapped credentials are billed. A session retains its
+            original mapping when credentials change.
+          items:
+            $ref: '#/components/schemas/TrafficRecord'
+
+    TrafficRecord:
+      type: object
+      additionalProperties: false
+      required: [account_id, device_id, inbound_tag, user, sessions, uplink_bytes, downlink_bytes]
+      properties:
+        period:
+          $ref: '#/components/schemas/PositiveUInt64'
+          description: Node-wide billing period, omitted for legacy cumulative totals.
+        account_id:
+          $ref: '#/components/schemas/Nonempty'
+        device_id:
+          type: string
+          description: Empty when the credential has no device mapping.
+        inbound_tag:
+          $ref: '#/components/schemas/Nonempty'
+        user:
+          $ref: '#/components/schemas/Nonempty'
+        sessions:
+          $ref: '#/components/schemas/UInt64'
+          description: Sessions admitted since the previous acknowledged snapshot.
+        uplink_bytes:
+          $ref: '#/components/schemas/UInt64'
+          description: Payload bytes from the client.
+        downlink_bytes:
+          $ref: '#/components/schemas/UInt64'
+          description: Payload bytes toward the client.
+      anyOf:
+        - properties:
+            sessions:
+              minimum: 1
+        - properties:
+            uplink_bytes:
+              minimum: 1
+        - properties:
+            downlink_bytes:
+              minimum: 1
+
+    Receipt:
+      type: object
+      additionalProperties: false
+      required: [seq]
+      properties:
+        seq:
+          $ref: '#/components/schemas/PositiveUInt64'
+          description: Must equal the sequence in the corresponding request.

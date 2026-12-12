@@ -1,0 +1,528 @@
+openapi: 3.1.0
+info:
+  title: tauEDGE local management API
+  version: '0.1.0'
+  description: |
+    Disabled unless configured with a dedicated [management] listener. The node
+    accepts HTTP/1.1 on 127.0.0.1 or [::1] only. Every request, including metrics,
+    requires a signed origin-form request target. The required token_file grants
+    all operations. The optional read_only_token_file grants all GET operations,
+    including access to sensitive session and account identifiers. A read-only
+    signature on any other method returns 403 before the operation runs.
+    Keep the socket and credentials on a trusted host. HTTP provides no encryption
+    here and responses are unsigned. Do not publish this port through a gateway
+    or reverse tunnel. Restart the node to change the listener or either key.
+
+    Up to 16 concurrent connections, one request each. Header limit 8192 bytes,
+    body limit 4096 bytes. Header, request and send timeouts are each 5 seconds.
+    Use empty bodies except for users/kick. Responses carry Cache-Control no-store.
+    Authorized requests to unsupported routes return 404. Keep integer counters
+    and identifiers at unsigned 64-bit precision.
+
+    The node audits authenticated non-GET requests, including denials. Each entry
+    reports a fixed operation name (connections.delete, users.kick, config.reload
+    or unknown), role (admin or read_only) and HTTP status only. Raw paths, actor
+    and target identities, credentials, headers and request bodies are omitted.
+servers:
+  - url: http://127.0.0.1:19090/api/v1
+    description: Example management listener. Substitute the actual loopback address and bound port.
+security:
+  - RequestHmac: []
+
+paths:
+  /status:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    get:
+      operationId: managementStatus
+      summary: Read the runtime generation, configuration versions, backend health and process totals
+      responses:
+        '200':
+          description: Current node summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Status'
+              example:
+                generation: 4
+                published_revision: 3
+                applied_revision: 3
+                backend_revision: 8
+                last_report_seq: 17
+                billing_period: 202612
+                sync_ok: true
+                reporting_ok: true
+                totals:
+                  sessions: 5
+                  active: 1
+                  uplink_bytes: 4096
+                  downlink_bytes: 2048
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /metrics:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    get:
+      operationId: managementMetrics
+      summary: Read aggregate process metrics in Prometheus text format
+      description: |
+        The active gauge counts sessions in the shared registry. Cumulative
+        session and payload byte counters start from zero at process startup.
+        No user or device labels are exported.
+      responses:
+        '200':
+          description: Prometheus text format version 0.0.4, UTF-8
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: |
+                tauedge_active_sessions 1
+                tauedge_sessions_total 5
+                tauedge_uplink_bytes_total 4096
+                tauedge_downlink_bytes_total 2048
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /connections:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+      - $ref: '#/components/parameters/Offset'
+    get:
+      operationId: managementConnections
+      summary: List active sessions across workers and draining generations
+      description: Includes sessions still dialing and sessions awaiting cancellation.
+      responses:
+        '200':
+          description: Up to 128 active sessions and the current total before pagination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionPage'
+              example:
+                total: 1
+                items:
+                  - id: 27
+                    inbound_tag: local
+                    user: alice
+                    account_id: team
+                    device_id: phone
+                    uplink_bytes: 512
+                    downlink_bytes: 256
+                    cancel_requested: false
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /connections/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+      - name: id
+        in: path
+        required: true
+        description: Positive decimal session identifier returned by this running node.
+        schema:
+          $ref: '#/components/schemas/Positive'
+        example: 27
+    delete:
+      operationId: managementCancelSession
+      summary: Request cancellation of a single current session
+      description: Requires the admin key. The owning worker closes the transport asynchronously. Admission rules remain unchanged.
+      responses:
+        '204':
+          description: Cancellation requested
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Session absent or cancellation already requested
+        default:
+          $ref: '#/components/responses/Error'
+
+  /stats/users:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+      - $ref: '#/components/parameters/Offset'
+      - name: period
+        in: query
+        description: Filter before pagination. Zero selects legacy cumulative records. Omit for all periods.
+        schema:
+          $ref: '#/components/schemas/Unsigned'
+    get:
+      operationId: managementUserTraffic
+      summary: List cumulative traffic by period and mapped identity
+      description: |
+        Includes active and completed sessions for nonempty account mappings,
+        including any restored ledger history. Identity is fixed at admission.
+        Counters exclude outstanding byte reservations. Each response is a new
+        snapshot. Do not sum successive snapshots or assume process totals match.
+      responses:
+        '200':
+          description: Up to 128 cumulative records and the total number of rows before pagination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TrafficPage'
+              example:
+                total: 1
+                items:
+                  - account_id: team
+                    device_id: phone
+                    inbound_tag: local
+                    user: alice
+                    sessions: 4
+                    uplink_bytes: 3584
+                    downlink_bytes: 1792
+                    period: 202612
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /users/kick:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    post:
+      operationId: managementKick
+      summary: Request cancellation of current sessions for one account or device
+      description: |
+        Requires the admin key. Applies across all inbounds.
+        Omit device_id only to select every device
+        on the account. This does not block new sessions. A repeated request
+        can affect sessions created after the previous call.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [account_id]
+              properties:
+                account_id:
+                  $ref: '#/components/schemas/Nonempty'
+                device_id:
+                  $ref: '#/components/schemas/Nonempty'
+            example:
+              account_id: team
+              device_id: phone
+      responses:
+        '200':
+          description: Number of matching sessions newly requested to cancel, possibly zero
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [cancelled]
+                properties:
+                  cancelled:
+                    $ref: '#/components/schemas/Unsigned'
+              example:
+                cancelled: 2
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /config/reload:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    post:
+      operationId: managementReload
+      summary: Ask the configuration source to reread local files
+      description: |
+        Requires the admin key. Send an empty body.
+        The source may return the current revision when
+        the configuration is unchanged. The node applies published settings
+        asynchronously and can reject them, for example on a bind conflict
+        or a management listener change. Poll status for applied_revision,
+        check for superseding publications and inspect local logs if it lags.
+      responses:
+        '202':
+          description: File reload accepted by the source. Runtime application may still fail.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [published_revision]
+                properties:
+                  published_revision:
+                    $ref: '#/components/schemas/Positive'
+              example:
+                published_revision: 4
+        '400':
+          $ref: '#/components/responses/InvalidInput'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The embedded node has no associated configuration source
+        '422':
+          description: File reload rejected by the configuration source. The previous configuration remains current.
+        default:
+          $ref: '#/components/responses/Error'
+
+components:
+  securitySchemes:
+    RequestHmac:
+      type: apiKey
+      in: header
+      name: X-Tau-Signature
+      description: |
+        Supply each X-Tau header exactly once, with no trailers. Compute
+        lowercase_hex(HMAC-SHA256(key, message)), exactly 64 hex characters.
+        The signature identifies the role. Clients do not send a role header.
+        Use independent keys and distinct paths for management.token_file and
+        the optional management.read_only_token_file. Equivalent HMAC keys
+        are rejected. Each file holds at most 4096 bytes. Strip
+        trailing CR and LF bytes. The remaining key must be at least 32 bytes
+        with no CR, LF or NUL. Use those bytes directly. Never send the key.
+
+        Join these five ASCII lines with LF bytes and no trailing newline.
+
+            UPPERCASE_HTTP_METHOD
+            EXACT_REQUEST_TARGET
+            X-Tau-Timestamp
+            X-Tau-Nonce
+            lowercase_hex(SHA256(raw_request_body))
+
+        Include /api/v1/ and the exact query string in the request target.
+        Exclude the scheme and authority. Preserve percent escapes. Hash the
+        exact transmitted body before parsing, including an empty body.
+        Generate a fresh timestamp, nonce and signature on every retry.
+        Clock skew must be at most 30 seconds in either direction. A verified
+        nonce is remembered through timestamp + 30 seconds, including on a
+        403 response. Reuse is rejected across both roles. Each role has
+        capacity for 4096 live nonces in memory. Restart clears both caches.
+
+        Example signing input for the ASCII key 0123456789abcdef0123456789abcdef
+
+            GET
+            /api/v1/connections?offset=128
+            1700000000
+            00112233445566778899aabbccddeeff
+            e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+        Expected X-Tau-Signature
+
+            bf631bfe5edea1c634a66f674ba599473dc31c90663f3c36f45f50904a80026a
+
+  parameters:
+    Timestamp:
+      name: X-Tau-Timestamp
+      in: header
+      required: true
+      description: Decimal Unix time in whole seconds.
+      schema:
+        type: string
+        pattern: '^[0-9]+$'
+      example: '1700000000'
+    Nonce:
+      name: X-Tau-Nonce
+      in: header
+      required: true
+      description: Fresh 16 random bytes encoded as 32 lowercase hexadecimal characters.
+      schema:
+        type: string
+        pattern: '^[0-9a-f]{32}$'
+      example: '00112233445566778899aabbccddeeff'
+    Offset:
+      name: offset
+      in: query
+      description: |
+        Zero-based decimal row offset. Supply each query parameter at most once.
+        Add the number of returned rows for the next offset. Stop on an empty
+        page or once total is reached. Changes between requests can cause
+        duplicate or skipped rows. Include the query in the signature.
+      schema:
+        type: integer
+        minimum: 0
+        maximum: 18446744073709551615
+        default: 0
+      example: 128
+
+  responses:
+    Unauthorized:
+      description: Missing or invalid authentication, stale timestamp, repeated nonce or full nonce cache.
+      content:
+        text/plain:
+          schema:
+            type: string
+          example: unauthorized
+    Forbidden:
+      description: A valid read-only signature cannot authorize this operation.
+      content:
+        text/plain:
+          schema:
+            type: string
+          example: forbidden
+    InvalidInput:
+      description: Invalid parameter, malformed request body or an unexpected nonempty body.
+      content:
+        text/plain:
+          schema:
+            type: string
+    Error:
+      description: Request failed. Parse plain error text only for diagnostics.
+      content:
+        text/plain:
+          schema:
+            type: string
+
+  schemas:
+    Unsigned:
+      type: integer
+      minimum: 0
+      maximum: 18446744073709551615
+    Positive:
+      type: integer
+      minimum: 1
+      maximum: 18446744073709551615
+    Nonempty:
+      type: string
+      minLength: 1
+    Totals:
+      type: object
+      additionalProperties: false
+      required: [sessions, active, uplink_bytes, downlink_bytes]
+      properties:
+        sessions:
+          $ref: '#/components/schemas/Unsigned'
+          description: Sessions admitted since process startup.
+        active:
+          $ref: '#/components/schemas/Unsigned'
+          description: Currently registered sessions.
+        uplink_bytes:
+          $ref: '#/components/schemas/Unsigned'
+          description: Process payload bytes from clients to services.
+        downlink_bytes:
+          $ref: '#/components/schemas/Unsigned'
+          description: Process payload bytes from services to clients.
+    Status:
+      type: object
+      additionalProperties: false
+      required: [generation, published_revision, applied_revision, backend_revision, last_report_seq, billing_period, sync_ok, reporting_ok, totals]
+      properties:
+        generation:
+          $ref: '#/components/schemas/Positive'
+          description: Current runtime configuration generation.
+        published_revision:
+          $ref: '#/components/schemas/Unsigned'
+          description: Latest local source revision observed by the node, or zero if unavailable.
+        applied_revision:
+          $ref: '#/components/schemas/Unsigned'
+          description: Applied local file revision, or zero if none is associated.
+        backend_revision:
+          $ref: '#/components/schemas/Unsigned'
+          description: Installed and cached backend policy revision, or zero if unavailable.
+        last_report_seq:
+          $ref: '#/components/schemas/Unsigned'
+          description: Last traffic receipt committed during this process, or zero if none.
+        billing_period:
+          $ref: '#/components/schemas/Unsigned'
+          description: Active billing period or zero for cumulative usage.
+        sync_ok:
+          type: boolean
+          description: No backend synchronization error recorded, also true before a first attempt.
+        reporting_ok:
+          type: boolean
+          description: No traffic reporting error recorded, also true before a first attempt.
+        totals:
+          $ref: '#/components/schemas/Totals'
+    ConnectionPage:
+      type: object
+      additionalProperties: false
+      required: [total, items]
+      properties:
+        total:
+          $ref: '#/components/schemas/Unsigned'
+        items:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/Connection'
+    Connection:
+      type: object
+      additionalProperties: false
+      required: [id, inbound_tag, user, account_id, device_id, uplink_bytes, downlink_bytes, cancel_requested]
+      properties:
+        id:
+          $ref: '#/components/schemas/Positive'
+        inbound_tag:
+          type: string
+        user:
+          type: string
+          description: Authenticated user, empty for anonymous sessions.
+        account_id:
+          type: string
+          description: Empty when unmapped.
+        device_id:
+          type: string
+          description: Empty when no device was assigned.
+        uplink_bytes:
+          $ref: '#/components/schemas/Unsigned'
+        downlink_bytes:
+          $ref: '#/components/schemas/Unsigned'
+        cancel_requested:
+          type: boolean
+    TrafficPage:
+      type: object
+      additionalProperties: false
+      required: [total, items]
+      properties:
+        total:
+          $ref: '#/components/schemas/Unsigned'
+        items:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/Traffic'
+    Traffic:
+      type: object
+      additionalProperties: false
+      required: [account_id, device_id, inbound_tag, user, sessions, uplink_bytes, downlink_bytes]
+      properties:
+        account_id:
+          $ref: '#/components/schemas/Nonempty'
+        device_id:
+          type: string
+        inbound_tag:
+          type: string
+        user:
+          type: string
+        sessions:
+          $ref: '#/components/schemas/Unsigned'
+        uplink_bytes:
+          $ref: '#/components/schemas/Unsigned'
+        downlink_bytes:
+          $ref: '#/components/schemas/Unsigned'
+        period:
+          $ref: '#/components/schemas/Positive'
+          description: Billing period identifier, omitted for legacy cumulative usage.
