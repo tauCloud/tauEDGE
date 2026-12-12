@@ -166,7 +166,10 @@ pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& opt
         // Darwin can assign [::]:0 a port already bound by an IPv4 loopback client.
         // Its more specific binding then receives the upstream reply instead of us.
         // Ask IPv4 for a free candidate and let an explicit dual-stack bind check it.
-        for (unsigned attempt = 0;; ++attempt)
+        // IPv4's allocator cannot see IPv6-only listeners. A busy loopback
+        // interface may need several candidates even with ample free ports.
+        constexpr unsigned max_attempts = 32;
+        for (unsigned attempt = 1;; ++attempt)
         {
             const auto port = pace::udp::socket(io, {"0.0.0.0", 0}).local_endpoint().port;
             try
@@ -175,7 +178,7 @@ pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& opt
             }
             catch (const std::system_error& error)
             {
-                if (error.code() != std::errc::address_in_use || attempt == 3)
+                if (error.code() != std::errc::address_in_use || attempt == max_attempts)
                 {
                     throw;
                 }
@@ -185,8 +188,14 @@ pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& opt
         return pace::udp::socket(io, {"::", 0}, {.ipv6_only = false, .socket = options});
 #endif
     }
-    catch (const std::system_error&)
+    catch (const std::system_error& error)
     {
+        // Port exhaustion is transient and must not silently disable IPv6
+        // for the entire lifetime of a new session.
+        if (error.code() == std::errc::address_in_use)
+        {
+            throw;
+        }
         // No IPv6 on this host: IPv4 only. A genuine option error fails again below and propagates.
         return pace::udp::socket(io, {"0.0.0.0", 0}, {.socket = options});
     }

@@ -233,10 +233,13 @@ TEST_CASE("direct outbound: UDP relay sockets avoid ports held by IPv4 clients o
         {
             std::vector<pace::udp::socket> clients;
             std::set<std::uint16_t> ports;
+            std::set<std::uint16_t> ipv6_ports;
             for (unsigned i = 0; i < 64; ++i)
             {
                 auto& client = clients.emplace_back(io, pace::udp::endpoint{"127.0.0.1", 0});
                 ports.insert(client.local_endpoint().port);
+                auto& ipv6 = clients.emplace_back(io, pace::udp::endpoint{"::1", 0});
+                ipv6_ports.insert(ipv6.local_endpoint().port);
             }
             auto meta = udp_session();
             unsigned checked = 0;
@@ -253,6 +256,10 @@ TEST_CASE("direct outbound: UDP relay sockets avoid ports held by IPv4 clients o
                                                ? reinterpret_cast<const sockaddr_in*>(&addr)->sin_port
                                                : reinterpret_cast<const sockaddr_in6*>(&addr)->sin6_port;
                          CHECK_FALSE(ports.contains(ntohs(port)));
+                         if (!meta.fixed_destination)
+                         {
+                             CHECK_FALSE(ipv6_ports.contains(ntohs(port)));
+                         }
                          ++checked;
                      }
                  }}
