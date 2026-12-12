@@ -15,6 +15,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: python3 -I scripts/check_layering.py
+      - name: Validate OpenAPI and signing examples
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tauedge-openapi"
+          "$RUNNER_TEMP/tauedge-openapi/bin/python" -m pip install --only-binary=:all: openapi-spec-validator==0.7.2
+          "$RUNNER_TEMP/tauedge-openapi/bin/python" -I scripts/check_openapi.py
 
   # One job per desktop OS (macOS runners are scarce: extra macOS jobs sat queued until cancelled):
   # 1. the whole project in debug with its tests;
@@ -54,6 +59,37 @@ jobs:
         run: xmake build -a -y
       - name: Test
         run: xmake test -v
+      - name: Backend, local management and reverse tunnels (POSIX loopback)
+        if: runner.os != 'Windows'
+        timeout-minutes: 3
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          python3 -I scripts/e2e_backend.py "$binary"
+          python3 -I scripts/e2e_archive.py "$binary"
+          python3 -I scripts/e2e_management.py "$binary"
+          python3 -I scripts/e2e_tunnel.py "$binary"
+      - uses: actions/setup-go@v5
+        if: runner.os != 'Windows'
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: scripts/wireguard-interop/go.sum
+      - name: WireGuard and account isolation (in-memory TUN)
+        if: runner.os != 'Windows'
+        timeout-minutes: 3
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          export TAUEDGE_BIN="$PWD/$binary"
+          cd scripts/wireguard-interop
+          go test -mod=readonly -count=1 -timeout 50s -v .
+      - name: IKEv2 NAT-T, PSK and ESP forwarding (POSIX loopback)
+        if: runner.os != 'Windows'
+        timeout-minutes: 3
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          go run scripts/ikev2-interop/main.go "$binary"
       # The TUN inbound engine on a real device at MTU 9000: kernel TCP/UDP echoed by an in-process handler.
       - name: TUN engine device test (POSIX)
         if: runner.os != 'Windows'
@@ -226,11 +262,17 @@ jobs:
           xmake f -o build-iossim -p iphoneos -a arm64 --appledev=simulator --target_minver=16.3 -m release --tests=n -y
           xmake build -a -y
 
+      - name: Gateway-only build and loopback tests
+        if: runner.os == 'Linux'
+        run: |
+          xmake f -o build-gateway -m debug --gateway_only=y -y ${{ matrix.toolchain }}
+          xmake build -a -y
+          xmake test -v
+
   # tauEDGE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
   # where both ends exist (scripts/interop.sh, everything on 127.0.0.1). The binaries are pinned and checked against
   # the SHA-256 digests GitHub reports for the release assets. Port 53 is opened to unprivileged sockets for Xray's
-  # udp command, and the Hysteria 2 port hopping cases run over a DNAT'ed range (iptables, sudo). Known failures are
-  # XFAIL in the script with their issues.
+  # udp command, and the Hysteria 2 port hopping cases run over a DNAT'ed range (iptables, sudo).
   interop:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -274,6 +316,34 @@ jobs:
           interop-bin/sing-box version | head -1
           interop-bin/xray version | head -1
           interop-bin/hysteria version | grep Version
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Build frpc and frps and test both tunnel roles
+        run: |
+          set -euo pipefail
+          go build -C scripts/h3check -mod=readonly -o "$PWD/interop-bin/h3check" .
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          for version in v0.71.0 v0.72.1; do
+            go mod download -json "github.com/fatedier/frp@$version" > "$RUNNER_TEMP/frp-source.json"
+            frp_dir=$(python3 -I - "$RUNNER_TEMP/frp-source.json" "$version" <<'PY'
+          import json, sys
+          sums = {
+              "v0.71.0": "h1:hrzMepFp/asl2oAxxLMgffCI/wrzvg6lZyMzxEEnWbQ=",
+              "v0.72.1": "h1:vVBg8P1upRs18ADKZ2Lj2ZGGA3DS1oQTkTTfr2aBPSg=",
+          }
+          with open(sys.argv[1]) as source:
+              module = json.load(source)
+          if module["Sum"] != sums[sys.argv[2]]:
+              raise SystemExit("unexpected frp module checksum")
+          print(module["Dir"])
+          PY
+            )
+            go build -C "$frp_dir" -mod=readonly -tags noweb -o "$PWD/interop-bin/" ./cmd/frpc ./cmd/frps
+            python3 -I scripts/e2e_frp.py "$binary" interop-bin
+          done
       - name: Interop
         timeout-minutes: 30
         env:
