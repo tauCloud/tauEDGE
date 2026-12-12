@@ -9,15 +9,14 @@
 
 namespace tau::proxy::vless
 {
-/// An outer TLS 1.3 connection (REALITY, or a TLS server stream) that XTLS Vision can leave, one direction at a time,
+/// An outer TLS 1.3 connection (REALITY or a TLS stream) that XTLS Vision can leave, one direction at a time,
 /// for the raw transport underneath, as Xray's Vision does with Go's tls.Conn (its `input` and `rawInput` buffers).
 ///
 /// The stream members carry TLS plaintext. read_some() must not decrypt beyond the record it is returning bytes
 /// from: when Vision sees its "direct" command at the end of a record, the bytes after that record on the wire are
 /// no longer TLS.
 ///
-/// reality::connection implements it. A pace::tls::stream cannot yet (it leaves TLS in both directions at once:
-/// TabNahida/PACE#56), so VLESS + TLS + Vision without REALITY is not served for now.
+/// Implemented by reality::connection and by the TLS 1.3 transport returned by vless::start_tls13().
 class xtls_connection : public tau::proxy::stream
 {
 public:

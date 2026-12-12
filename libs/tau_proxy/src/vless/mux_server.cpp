@@ -35,13 +35,13 @@ public:
     mux_connection(
         std::shared_ptr<server::state> state,
         std::unique_ptr<tau::proxy::stream> connection,
-        std::string user,
+        vless::user account,
         bool allow_tcp,
         connection_info from
     )
         : state_(std::move(state))
         , connection_(std::move(connection))
-        , user_(std::move(user))
+        , account_(std::move(account))
         , from_(std::move(from))
         , allow_tcp_(allow_tcp)
         , writer_wake_(connection_->context())
@@ -136,7 +136,7 @@ private:
 
     std::shared_ptr<server::state> state_;
     std::unique_ptr<tau::proxy::stream> connection_;
-    std::string user_;
+    vless::user account_;
     connection_info from_;
     bool allow_tcp_;
     bool closed_ = false;
@@ -159,12 +159,12 @@ public:
         pace::io_context& io,
         std::shared_ptr<server::state> state,
         destination first,
-        std::optional<mux::global_id> id
+        std::optional<xudp_key> id
     )
         : io_(io)
         , state_(std::move(state))
         , first_(std::move(first))
-        , global_(id)
+        , global_(std::move(id))
         , readable_(io)
         , limit_((std::max)(state_->options.mux_udp_queue, std::size_t{1}))
     {
@@ -348,7 +348,7 @@ private:
     pace::io_context& io_;
     std::shared_ptr<server::state> state_;
     destination first_;
-    std::optional<mux::global_id> global_;
+    std::optional<xudp_key> global_;
     event readable_;
     std::size_t limit_;
     std::deque<packet> queue_;
@@ -760,6 +760,14 @@ pace::task<void> mux_connection::read_loop()
 
 pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::span<const std::byte> payload)
 {
+    // An established mux can outlive a credentials reload. Recheck each new logical stream, including
+    // XUDP rebinds, without interrupting sessions already in progress.
+    const auto authorized = state_->find(account_.id);
+    if (!authorized || authorized->name != account_.name || authorized->flow != account_.flow)
+    {
+        send_end(meta.session_id, true);
+        co_return;
+    }
     if (meta.network == mux::network::tcp)
     {
         if (!allow_tcp_)
@@ -770,7 +778,7 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
         auto session = std::make_shared<mux_tcp_session>(shared_from_this(), meta.session_id);
         bind(meta.session_id, session);
         context().spawn(guarded(
-            state_->handler.handle_stream_from(std::make_unique<mux_stream>(session), meta.target, user_, from_)
+            state_->handler.handle_stream_from(std::make_unique<mux_stream>(session), meta.target, account_.name, from_)
         ));
         if (!payload.empty())
         {
@@ -779,10 +787,10 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
         co_return;
     }
 
-    std::optional<mux::global_id> global;
+    std::optional<xudp_key> global;
     if (meta.global && *meta.global != mux::global_id{})
     {
-        global = meta.global;
+        global = xudp_key{account_.id, account_.name, *meta.global, &context()};
     }
     std::shared_ptr<mux_udp_flow> flow;
     bool fresh = true;
@@ -791,18 +799,13 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
         std::scoped_lock lock(state_->xudp.mutex);
         auto& slot = state_->xudp.flows[*global];
         auto existing = slot.lock();
-        if (existing && &existing->context() == &context() && !existing->closed())
+        if (existing && !existing->closed())
         {
             flow = std::move(existing);
             fresh = false;
         }
         else
         {
-            if (existing)
-            {
-                // Another context owns it; it lingers there and expires on its own.
-                slot.reset();
-            }
             flow = std::make_shared<mux_udp_flow>(context(), state_, meta.target, global);
             slot = flow;
         }
@@ -815,9 +818,9 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
     flow->bind_to(shared_from_this(), meta.session_id);
     if (fresh)
     {
-        context().spawn(
-            guarded(state_->handler.handle_datagram_from(std::make_unique<mux_datagram_session>(flow), user_, from_))
-        );
+        context().spawn(guarded(
+            state_->handler.handle_datagram_from(std::make_unique<mux_datagram_session>(flow), account_.name, from_)
+        ));
     }
     if (meta.has_data())
     {
@@ -828,7 +831,7 @@ pace::task<void> mux_connection::on_new(const mux::frame_metadata& meta, std::sp
 pace::task<void> run_mux(
     std::shared_ptr<server::state> state,
     std::unique_ptr<tau::proxy::stream> connection,
-    std::string user,
+    vless::user account,
     bool allow_tcp,
     connection_info from
 )
@@ -836,7 +839,7 @@ pace::task<void> run_mux(
     auto mux = std::make_shared<mux_connection>(
         std::move(state),
         std::move(connection),
-        std::move(user),
+        std::move(account),
         allow_tcp,
         std::move(from)
     );

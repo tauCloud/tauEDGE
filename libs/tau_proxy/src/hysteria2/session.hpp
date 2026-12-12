@@ -3,7 +3,6 @@
 // Internal pieces shared by the Hysteria 2 server and client: the state of an authenticated connection, its UDP
 // sessions and the stream wrappers.
 
-#include <pace/http3.hpp>
 #include <pace/quic.hpp>
 #include <pace/runtime/channel.hpp>
 
@@ -40,23 +39,22 @@ struct session_state
     bool closed = false;
 };
 
-/// An authenticated Hysteria 2 connection after the HTTP/3 exchange. It keeps the HTTP/3 critical streams open
-/// (closing them would end the connection for an HTTP/3 peer) for as long as any stream or session uses it.
+/// Owns the authenticated QUIC transport after HTTP/3 has handed it back. Streams and sessions share it.
 class connection_state
 {
 public:
-    connection_state(pace::http3::handed_off_connection connection, std::string user);
+    connection_state(pace::quic::connection_base connection, std::string user);
     connection_state(const connection_state&) = delete;
     connection_state& operator=(const connection_state&) = delete;
 
     [[nodiscard]] pace::quic::connection_base& transport() noexcept
     {
-        return connection_.transport();
+        return connection_;
     }
 
     [[nodiscard]] pace::io_context& context() const noexcept
     {
-        return connection_.transport().context();
+        return connection_.context();
     }
 
     [[nodiscard]] const std::string& user() const noexcept
@@ -97,7 +95,7 @@ public:
 private:
     void send_datagram(std::span<const std::byte> datagram);
 
-    pace::http3::handed_off_connection connection_;
+    pace::quic::connection_base connection_;
     std::string user_;
     connection_info from_;
     std::unordered_map<std::uint32_t, std::shared_ptr<session_state>> sessions_;

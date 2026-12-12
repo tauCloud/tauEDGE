@@ -1,5 +1,7 @@
 #include "support.hpp"
 
+#include <stdexcept>
+
 #include <doctest/doctest.h>
 #include <tau/proxy/vless/client.hpp>
 #include <tau/proxy/vless/server.hpp>
@@ -70,6 +72,15 @@ TEST_CASE("vless: TCP client and server over loopback")
         {
             auto service = start<vless_fixture>(io);
             auto& fixture = *service;
+            auto ambiguous = two_users();
+            CHECK(fixture.server.has_vision_users());
+            ambiguous.users[1].flow.clear();
+            ambiguous.users[1].id = alice_id;
+            ambiguous.users[1].id.bytes[7] ^= 1;
+            CHECK_THROWS_AS(fixture.server.set_users(ambiguous.users), std::invalid_argument);
+            CHECK(fixture.server.has_vision_users());
+            fixture.server.set_users({two_users().users.front()});
+            CHECK_FALSE(fixture.server.has_vision_users());
             vless::client client({alice_id, "", vless::packet_encoding::xudp});
             auto stream = co_await client.connect(fixture.endpoint(), dest("example.com:443"));
             co_await stream->write_all(bytes("hello"));
@@ -224,6 +235,19 @@ TEST_CASE("vless: XUDP GlobalID rebinding and Mux.Cool TCP sessions")
             CHECK(reply == from_hex("0000 000c 0000 02 01 02 0035 01 08080808 0004 3e616263"));
             CHECK(fixture.handler.datagram_sessions == 1);
 
+            // A distinct account, even with the same display name, gets its own session.
+            auto accounts = two_users();
+            accounts.users[1] = {"alice", bob_id, ""};
+            fixture.server.set_users(accounts.users);
+            header.id = bob_id;
+            std::vector<std::byte> other_request;
+            vless::encode_request(other_request, header);
+            auto other = co_await dial(fixture.endpoint());
+            co_await other.write_all(concat({other_request, xudp_new}));
+            CHECK(co_await read_n(other, reply.size()) == reply);
+            CHECK(fixture.handler.datagram_sessions == 2);
+            other.close();
+
             // A TCP session (id 1) on the same connection, then the client's End (not answered).
             const auto tcp_new = from_hex("000c 0001 01 01 01 0050 01 7f000001 0004 70696e67");
             co_await second.write_all(tcp_new);
@@ -237,6 +261,15 @@ TEST_CASE("vless: XUDP GlobalID rebinding and Mux.Cool TCP sessions")
             co_await second.write_all(from_hex("0004 0007 02 01 0001 00"));
             reply = co_await read_n(second, 2 + 4);
             CHECK(reply == from_hex("0004 0007 03 00"));
+
+            // The surviving account has the same display name, but this mux used the removed credential.
+            fixture.server.set_users({accounts.users[1]});
+            co_await second.write_all(tcp_new);
+            CHECK(co_await read_n(second, 6) == from_hex("0004 0001 03 02"));
+            co_await second.write_all(xudp_new);
+            CHECK(co_await read_n(second, 6) == from_hex("0004 0000 03 02"));
+            CHECK(fixture.handler.stream_targets.size() == 1);
+            CHECK(fixture.handler.datagram_sessions == 2);
             second.close();
             CHECK(fixture.failures.empty());
         }

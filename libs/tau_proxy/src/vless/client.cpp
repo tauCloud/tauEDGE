@@ -406,13 +406,27 @@ pace::task<std::unique_ptr<tau::proxy::stream>> client::connect(pace::tcp::endpo
 }
 
 pace::task<std::unique_ptr<datagram_session>> client::open_datagram(
+    std::unique_ptr<xtls_connection> transport,
+    destination target
+) const
+{
+    if (options_.flow == flow_vision && !transport->is_tls13())
+    {
+        throw std::invalid_argument("VLESS client: xtls-rprx-vision needs TLS 1.3");
+    }
+    // Xray permits a Vision account to send the UDP command or an XUDP New frame without a flow.
+    const client udp({.id = options_.id, .flow = {}, .packet_encoding = options_.packet_encoding});
+    co_return co_await udp.open_datagram(std::unique_ptr<tau::proxy::stream>(std::move(transport)), std::move(target));
+}
+
+pace::task<std::unique_ptr<datagram_session>> client::open_datagram(
     std::unique_ptr<tau::proxy::stream> transport,
     destination target
 ) const
 {
     if (!options_.flow.empty())
     {
-        throw std::invalid_argument("VLESS client: UDP with xtls-rprx-vision is not supported yet");
+        throw std::invalid_argument("VLESS client: xtls-rprx-vision needs an xtls_connection");
     }
     if (options_.packet_encoding == packet_encoding::xudp)
     {

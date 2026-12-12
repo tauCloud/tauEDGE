@@ -17,8 +17,7 @@
 namespace tau::proxy::vless::detail
 {
 /// An edge-triggered wake-up for one waiter on one io_context: notify() before wait() is remembered once.
-/// Built on pace::channel so that a waiting task stays cancellable. Replace with the auto-reset event proposed in
-/// TabNahida/PACE#53 once a release has it.
+/// This channel supports close() waking every subsequent wait with false, including after session shutdown.
 class event
 {
 public:

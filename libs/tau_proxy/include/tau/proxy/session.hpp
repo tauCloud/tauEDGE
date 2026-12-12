@@ -19,7 +19,6 @@
 namespace tau::proxy
 {
 /// A type-erased pace::byte_stream: what servers hand out and clients return. It satisfies pace::byte_stream itself.
-// Replace with pace::any_stream once a PACE release ships it (it is on PACE main after 1.0.0).
 class stream
 {
 public:

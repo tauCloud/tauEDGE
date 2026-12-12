@@ -111,7 +111,7 @@ struct reality_client_options
     std::optional<std::uint32_t> unix_time;
 };
 
-/// A test REALITY client built on PACE's TLS client and its ClientHello hook (what M5's client will do with a
+/// A test REALITY client built on PACE's TLS client and its ClientHello hook (what the planned client will do with a
 /// browser fingerprint).
 struct reality_client
 {

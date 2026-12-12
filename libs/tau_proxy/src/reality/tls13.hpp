@@ -1,10 +1,8 @@
 #pragma once
 
-// The pieces of TLS 1.3 (RFC 8446) the REALITY server needs to run its own handshake: the key schedule and record
-// protection. REALITY is itself a modified TLS stack: it copies the borrowed site's ServerHello and record sizes,
-// signs with a certificate the client did not ask for and pads handshake records, none of which a general TLS
-// library exposes. PACE 1.0.0 cannot do them either: TabNahida/PACE#55 proposes the server hooks that would let this
-// file go.
+// The REALITY server implements its own TLS 1.3 key schedule and record protection on pace::crypto.
+// It mirrors a borrowed ServerHello and handshake record sizes. Adopting the server hooks from
+// PACE 1.1 (#55) requires reproducing these wire-level details.
 
 #include <pace/crypto/primitives.hpp>
 

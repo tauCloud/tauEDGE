@@ -105,7 +105,8 @@ public:
     /// authentication request and runs the session.
     pace::task<void> serve_session(std::unique_ptr<stream> plaintext, connection_info from = {});
 
-    /// Replaces the user table (sing-anytls MultiService.UpdateUsers). Running sessions keep their user.
+    /// Replaces the user table. Existing streams continue. New streams on an authenticated connection
+    /// require its original password hash and user name to still match the table.
     void update_users(const std::vector<user>& users);
     /// Replaces the padding scheme pushed to clients from now on. Returns false (and keeps the old one) when `raw`
     /// does not parse.

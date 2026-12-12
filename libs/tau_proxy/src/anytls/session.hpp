@@ -4,10 +4,11 @@
 // client's padding of its first packets, and the version 2 extensions (SYNACK, heartbeats, server settings).
 
 #include <pace/runtime/io_context.hpp>
+#include <pace/runtime/sync.hpp>
 #include <pace/runtime/task.hpp>
-#include "async.hpp"
 #include "buffers.hpp"
 
+#include <array>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -66,13 +67,13 @@ struct stream_state
     }
 
     std::uint32_t id;
-    byte_queue rx;         ///< Received, not yet read.
-    event readable;        ///< The stream's reader waits here.
-    event space;           ///< The session's reader waits here while rx is full.
-    bool finished = false; ///< No longer registered: FIN sent or received, or the session ended. Reads drain rx.
-    bool closed = false;   ///< close() was called: operations fail with operation_canceled.
-    bool reported = false; ///< Server: the open outcome was reported (or needs no report).
-    std::error_code error; ///< Why the stream ended abnormally; reads throw it after draining rx.
+    byte_queue rx;              ///< Received, not yet read.
+    pace::async_event readable; ///< The stream's reader waits here.
+    pace::async_event space;    ///< The session's reader waits here while rx is full.
+    bool finished = false;      ///< No longer registered: FIN sent or received, or the session ended. Reads drain rx.
+    bool closed = false;        ///< close() was called: operations fail with operation_canceled.
+    bool reported = false;      ///< Server: the open outcome was reported (or needs no report).
+    std::error_code error;      ///< Why the stream ended abnormally; reads throw it after draining rx.
     std::string error_text;
 };
 
@@ -113,10 +114,11 @@ public:
         std::shared_ptr<padding_holder> padding;
         std::weak_ptr<session_owner> owner;
         std::size_t receive_limit = 64 * 1024;
-        std::string user;                       ///< Server: the authenticated user.
-        connection_info from;                   ///< Server: the connection the session runs on.
-        std::string client_name;                ///< Client: the "client" setting.
-        std::chrono::milliseconds heartbeat{0}; ///< Client: heartbeat interval, zero for none.
+        std::string user;                                          ///< Server: the authenticated user.
+        std::array<std::byte, password_hash_size> password_hash{}; ///< Server: credential used at authentication.
+        connection_info from;                                      ///< Server: the connection the session runs on.
+        std::string client_name;                                   ///< Client: the "client" setting.
+        std::chrono::milliseconds heartbeat{0};                    ///< Client: heartbeat interval, zero for none.
     };
 
     /// `reader` reads from `transport` and may already hold bytes that follow the authentication request.
@@ -138,6 +140,11 @@ public:
     [[nodiscard]] const std::string& user() const noexcept
     {
         return config_.user;
+    }
+
+    [[nodiscard]] const std::array<std::byte, password_hash_size>& password_hash() const noexcept
+    {
+        return config_.password_hash;
     }
 
     [[nodiscard]] const connection_info& from() const noexcept
@@ -226,7 +233,7 @@ private:
     pace::io_context* io_;
     std::unique_ptr<stream> transport_;
     frame_reader reader_;
-    async_mutex write_mutex_;
+    pace::async_mutex write_mutex_;
     std::vector<std::byte> tx_;
     std::vector<std::byte> record_;
     std::vector<std::byte> pending_; ///< Client: the settings frame, sent with the first write.

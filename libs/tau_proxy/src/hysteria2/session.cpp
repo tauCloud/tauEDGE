@@ -75,7 +75,7 @@ session_state::session_state(pace::io_context& io, std::uint32_t session_id)
 {
 }
 
-connection_state::connection_state(pace::http3::handed_off_connection connection, std::string user)
+connection_state::connection_state(pace::quic::connection_base connection, std::string user)
     : connection_(std::move(connection))
     , user_(std::move(user))
 {
@@ -217,9 +217,8 @@ void connection_state::send_udp(std::uint32_t id, const destination& peer, std::
     const auto budget = transport().max_datagram_size();
     if (budget == 0)
     {
-        // The official client omits max_datagram_frame_size when its Chrome parrot is off (quic.disableChromeParrot)
-        // and expects the server to assume 1200; PACE 1.0.0 cannot (TabNahida/PACE#54), so its UDP replies cannot
-        // be sent. With the parrot (the default) it advertises Chrome's 65536.
+        // PACE has already applied any server-side fallback for an omitted limit.
+        // A zero budget here means that this transport cannot send a datagram.
         fail(std::errc::operation_not_supported, "the Hysteria 2 peer does not accept QUIC datagrams");
     }
     if (header + payload.size() <= budget)

@@ -52,11 +52,11 @@ struct client_options
     std::vector<std::uint16_t> hop_ports{};
     std::chrono::milliseconds hop_interval = std::chrono::seconds(30);
     std::chrono::milliseconds hop_interval_max{};
-    /// An empty QUIC datagram goes out this often so that idle connections and NAT bindings stay up (the
-    /// reference sends QUIC PINGs every 10 s). Zero disables it.
+    /// Send a QUIC PING after this much inactivity, capped at half the negotiated idle timeout.
+    /// Overrides transport.keep_alive. Zero disables it.
     std::chrono::milliseconds keep_alive = std::chrono::seconds(10);
-    /// QUIC settings.
-    pace::quic::transport_options transport = server_options::default_transport();
+    /// Advertise our receive limit. A server must explicitly negotiate DATAGRAM support.
+    pace::quic::transport_options transport{.max_datagram_frame_size = 1200};
 };
 
 /// Carries the client's QUIC packets through another outbound (a detour) instead of the client's own UDP socket.

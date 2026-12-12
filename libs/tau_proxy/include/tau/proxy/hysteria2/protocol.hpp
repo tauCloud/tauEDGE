@@ -125,12 +125,7 @@ void encode_udp_message(
 /// address of 1 to 2048 bytes; anything else is `invalid` (a datagram never grows, so there is no need_more).
 [[nodiscard]] std::expected<udp_message, parse_error> parse_udp_message(std::span<const std::byte> in) noexcept;
 
-/// The QUIC DATAGRAM the client sends as a keep-alive (PACE 1.0.0 has no QUIC keep-alive, TabNahida/PACE#54): one
-/// zero byte. Every Hysteria 2 server drops it as a UDP message too short for its 8-byte header. It must not be
-/// empty: while PACE offers HTTP Datagrams in the authentication exchange (TabNahida/PACE#54, item 6), a quic-go
-/// server's HTTP/3 layer reads DATAGRAMs too, and it closes the connection (H3_DATAGRAM_ERROR) on one that does not
-/// start with a quarter stream ID varint; to it this byte is quarter stream ID 0, the finished authentication
-/// request, and it drops the datagram.
+/// Legacy keep-alive payload for compatibility with older callers. The client now sends native QUIC PINGs.
 inline constexpr std::byte keep_alive_datagram[] = {std::byte{0}};
 
 /// Splits `data` into the fragments the reference sends when a message exceeds `max_size` bytes: every fragment

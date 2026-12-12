@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <stdexcept>
 
 #include <tau/proxy/vless/server.hpp>
 #include <tau/proxy/vless/xtls.hpp>
@@ -263,7 +264,7 @@ pace::task<void> serve_plain(
         case command::mux:
         {
             auto wrapped = std::make_unique<server_stream>(std::move(connection), std::move(request.leftover));
-            co_await run_mux(std::move(state), std::move(wrapped), std::move(request.who.name), true, std::move(from));
+            co_await run_mux(std::move(state), std::move(wrapped), std::move(request.who), true, std::move(from));
             co_return;
         }
         case command::reverse:
@@ -313,23 +314,26 @@ server::state::state(server_options opts, server_handler& h)
 
 void server::state::set_users(std::vector<user> list)
 {
-    std::map<std::array<std::uint8_t, 16>, user> table;
+    bool vision = false;
+    std::map<uuid, user> table;
     for (auto& entry : list)
     {
-        auto key = entry.id.bytes;
-        key[6] = key[7] = 0;
-        table.insert_or_assign(key, std::move(entry));
+        vision = vision || entry.flow == flow_vision;
+        const auto key = user_key(entry.id);
+        if (!table.emplace(key, std::move(entry)).second)
+        {
+            throw std::invalid_argument("VLESS: duplicate user id after ignoring vlessRoute");
+        }
     }
     std::scoped_lock lock(users_mutex);
     users = std::move(table);
+    vision_users = vision;
 }
 
 std::optional<user> server::state::find(const tau::proxy::uuid& id)
 {
-    auto key = id.bytes;
-    key[6] = key[7] = 0;
     std::scoped_lock lock(users_mutex);
-    const auto found = users.find(key);
+    const auto found = users.find(user_key(id));
     if (found == users.end())
     {
         return std::nullopt;
@@ -347,6 +351,12 @@ server::~server() = default;
 void server::set_users(std::vector<user> users)
 {
     state_->set_users(std::move(users));
+}
+
+bool server::has_vision_users() const
+{
+    std::scoped_lock lock(state_->users_mutex);
+    return state_->vision_users;
 }
 
 pace::task<std::optional<rejected_connection>> server::serve(
@@ -412,7 +422,7 @@ pace::task<std::optional<rejected_connection>> server::serve(
         co_return std::nullopt;
     }
     // mux: Xray lets Vision users carry only UDP (XUDP) sessions in it.
-    co_await detail::run_mux(state_, std::move(vision), std::move(request->who.name), false, std::move(from));
+    co_await detail::run_mux(state_, std::move(vision), std::move(request->who), false, std::move(from));
     co_return std::nullopt;
 }
 } // namespace tau::proxy::vless

@@ -190,6 +190,12 @@ public:
 
     pace::task<void> shutdown_write() override
     {
+        if (switch_write_)
+        {
+            // The peer already expects raw bytes. Leave TLS even when there is no next payload, so an
+            // outer close_notify cannot be mistaken for a record of the inner connection.
+            co_await write_all({});
+        }
         if (!prefix_.empty())
         {
             co_await write_outer({});

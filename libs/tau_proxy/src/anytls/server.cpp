@@ -4,6 +4,7 @@
 #include "session.hpp"
 #include "uot_session.hpp"
 
+#include <algorithm>
 #include <array>
 #include <map>
 #include <mutex>
@@ -88,10 +89,8 @@ struct server::core
         }
     }
 
-    std::optional<std::string> find_user(std::span<const std::byte> hash)
+    std::optional<std::string> find_user(const password_key& key)
     {
-        password_key key{};
-        std::copy_n(hash.begin(), key.size(), key.begin());
         std::lock_guard lock(mutex);
         const auto found = users.find(key);
         if (found == users.end())
@@ -99,6 +98,13 @@ struct server::core
             return std::nullopt;
         }
         return found->second;
+    }
+
+    bool still_authorized(const detail::session& owner)
+    {
+        std::lock_guard lock(mutex);
+        const auto current = users.find(owner.password_hash());
+        return current != users.end() && current->second == owner.user();
     }
 
     pace::tls::config tls_config()
@@ -112,6 +118,11 @@ struct server::core
         std::shared_ptr<detail::stream_state> state
     ) override
     {
+        if (!still_authorized(*owner))
+        {
+            owner->close_stream(*state);
+            return;
+        }
         detail::spawn_guarded(owner->context(), dispatch(shared_from_this(), owner, std::move(state)));
     }
 
@@ -138,12 +149,22 @@ struct server::core
             co_await owner->report(*state, std::move(failure));
             co_return;
         }
+        // A client can wait indefinitely between SYN, its destination and the UoT header. Check again
+        // after reading each header so a half-open stream cannot outlive a credential change.
+        if (!self->still_authorized(*owner))
+        {
+            co_return;
+        }
         const auto* domain = std::get_if<std::string>(&target.host);
         const bool uot = domain && *domain == uot_magic_address;
         const bool legacy = domain && *domain == uot_legacy_magic_address;
         if (uot || legacy)
         {
             auto datagrams = co_await detail::uot_session::accept(std::move(opened), legacy);
+            if (!self->still_authorized(*owner))
+            {
+                co_return;
+            }
             co_await self->handler.handle_datagram_from(std::move(datagrams), owner->user(), owner->from());
         }
         else
@@ -268,10 +289,12 @@ struct server::core
             co_return;
         }
         const auto head = reader.buffered();
+        password_key key{};
         std::optional<std::string> user;
         if (head.size() >= password_hash_size)
         {
-            user = self->find_user(head.first(password_hash_size));
+            std::copy_n(head.begin(), key.size(), key.begin());
+            user = self->find_user(key);
         }
         if (!user)
         {
@@ -302,6 +325,7 @@ struct server::core
         config.owner = std::weak_ptr<detail::session_owner>(self);
         config.receive_limit = self->receive_limit;
         config.user = std::move(*user);
+        config.password_hash = key;
         config.from = std::move(from);
         auto running = std::make_shared<detail::session>(std::move(config), std::move(transport), std::move(reader));
         co_await running->run();

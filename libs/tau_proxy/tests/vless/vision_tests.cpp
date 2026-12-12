@@ -1,6 +1,9 @@
+#include "reality/reality_support.hpp"
 #include "support.hpp"
 
 #include <doctest/doctest.h>
+#include <tau/proxy/vless/client.hpp>
+#include <tau/proxy/vless/tls.hpp>
 #include <tau/proxy/vless/vision.hpp>
 
 using namespace tau::proxy;
@@ -168,4 +171,53 @@ TEST_CASE("vision: complete application-data records and the TLS filter")
     CHECK(halves.packets_to_filter > 0);
     halves.filter(std::span(split).subspan(80));
     CHECK(halves.enable_xtls);
+}
+
+TEST_CASE("vision: half-close immediately after a direct block sends no outer TLS alert")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(std::chrono::seconds(10))},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto peer = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::config config;
+                            config.identity = site_credentials();
+                            auto tls = co_await vless::start_tls13(
+                                co_await listener.accept(),
+                                std::move(config),
+                                pace::tls::role::server
+                            );
+                            std::array<std::byte, 8192> record{};
+                            const auto first = co_await tls->read_some(record);
+                            REQUIRE(vless::decode_request(std::span(record).first(first)));
+                            const auto second = co_await tls->read_some(record);
+                            REQUIRE(second >= 5);
+                            CHECK(record.front() == static_cast<std::byte>(vision::command::padding_direct));
+                            CHECK(co_await tls->read_raw(record) == 0);
+                        }
+                    );
+                    pace::tls::config config;
+                    config.insecure_skip_verify = true;
+                    auto tls = co_await vless::start_tls13(
+                        co_await pace::tcp::connect(listener.local_endpoint()),
+                        std::move(config),
+                        pace::tls::role::client,
+                        "localhost"
+                    );
+                    vless::client client({.id = *uuid::parse_id("alice"), .flow = std::string(vless::flow_vision)});
+                    auto tunnel = co_await client.connect(std::move(tls), *parse_destination("example.test:443"));
+                    co_await tunnel->write_all(server_hello_record(0x1301, true));
+                    co_await tunnel->write_all(from_hex("1703030002 aabb"));
+                    co_await tunnel->shutdown_write();
+                    co_await std::move(peer);
+                }
+            );
+        }
+    );
 }

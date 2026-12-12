@@ -242,6 +242,15 @@ TEST_CASE("hysteria2 TCP over loopback")
     CHECK(handler.users[0] == "alice");
 }
 
+TEST_CASE("hysteria2 supplies the peer fallback only on its dedicated server transport")
+{
+    const auto options = hy2::server_options::default_transport();
+    CHECK(options.assume_peer_max_datagram_frame_size == 1200);
+    CHECK(options.max_datagram_frame_size == 1200);
+    CHECK(hy2::client_options{}.transport.assume_peer_max_datagram_frame_size == 0);
+    CHECK(pace::quic::transport_options{}.assume_peer_max_datagram_frame_size == 0);
+}
+
 TEST_CASE("hysteria2 UDP over loopback, fragmented datagrams included")
 {
     echo_handler handler;
@@ -261,24 +270,12 @@ TEST_CASE("hysteria2 UDP over loopback, fragmented datagrams included")
                 {
                     payload[i] = static_cast<std::byte>(i * 7 + size);
                 }
-                // Datagrams may be lost even on loopback: retry a few times.
-                bool echoed = false;
-                for (int attempt = 0; attempt < 5 && !echoed; ++attempt)
-                {
-                    co_await session->send(dns, payload);
-                    try
-                    {
-                        const auto received =
-                            co_await pace::with_deadline(pace::deadline::after(1s), session->receive(buffer));
-                        CHECK(received.peer == dns);
-                        CHECK(std::vector<std::byte>(buffer.begin(), buffer.begin() + received.size) == payload);
-                        echoed = true;
-                    }
-                    catch (const std::system_error&)
-                    {
-                    }
-                }
-                CHECK_MESSAGE(echoed, "no echo for a datagram of ", size, " bytes");
+                // Send immediately, including the first packet while the server may still be awaiting
+                // the 233 acknowledgement. Retrying would hide a handoff that consumed this datagram.
+                co_await session->send(dns, payload);
+                const auto received = co_await pace::with_deadline(pace::deadline::after(5s), session->receive(buffer));
+                CHECK(received.peer == dns);
+                CHECK(std::vector<std::byte>(buffer.begin(), buffer.begin() + received.size) == payload);
             }
             // Over 4096 bytes with the header: dropped, as by the reference.
             co_await session->send(dns, std::vector<std::byte>(4090));
@@ -331,7 +328,11 @@ TEST_CASE("hysteria2 masquerade handler")
     echo_handler handler;
     auto options = server_settings();
     options.masquerade = [](pace::http::request request) -> pace::http::response
-    { return pace::http::text("masquerade " + request.target, 200); };
+    {
+        auto page = pace::http::text("masquerade " + request.target, 200);
+        page.handoff = true; // The configured site cannot enable the protocol switch.
+        return page;
+    };
     with_server(
         handler,
         std::move(options),
@@ -342,9 +343,17 @@ TEST_CASE("hysteria2 masquerade handler")
             tls.trust = test_trust();
             tls.alpn = {"h3"};
             auto connection = co_await pace::quic::connect(tls, listener.local_endpoint(), "localhost");
-            const auto response = co_await pace::http3::async_get(std::move(connection), "localhost", "/page");
-            CHECK(response.status == 200);
-            CHECK(response.body == "masquerade /page");
+            pace::http3::connection site(std::move(connection), "localhost");
+            for (const std::string path : {"/page", "/second"})
+            {
+                pace::http::request request;
+                request.method = "GET";
+                request.target = path;
+                const auto response = co_await site.request(std::move(request));
+                CHECK(response.status == 200);
+                CHECK(response.body == "masquerade " + path);
+            }
+            site.close();
             // The right password still authenticates.
             (void)co_await client.handshake();
         }
@@ -513,11 +522,14 @@ TEST_CASE("hysteria2 client reconnects after the connection is lost; keep-alive 
             }
         );
     }
-    SUBCASE("keep-alive")
+    SUBCASE("QUIC PING keeps a TCP-only connection alive without DATAGRAM support")
     {
+        auto server = server_settings();
+        server.disable_udp = true;
+        server.transport.max_datagram_frame_size = 0;
         with_server(
             handler,
-            server_settings(),
+            std::move(server),
             [](hy2::client_options& options)
             {
                 options.keep_alive = 150ms;
@@ -541,7 +553,12 @@ namespace
 {
 // Forwards what arrives on `front` to `target` and the answers back to the last sender, as the DNAT rule of a port
 // hopping deployment would (here the server sees the relay's address, which QUIC handles as a NAT rebinding).
-pace::task<void> relay_udp(pace::udp::socket& front, pace::udp::socket& back, pace::udp::endpoint target)
+pace::task<void> relay_udp(
+    pace::udp::socket& front,
+    pace::udp::socket& back,
+    pace::udp::endpoint target,
+    const bool& pause_replies
+)
 {
     std::optional<pace::udp::endpoint> sender;
     co_await pace::with_task_group(
@@ -554,7 +571,7 @@ pace::task<void> relay_udp(pace::udp::socket& front, pace::udp::socket& back, pa
                     for (;;)
                     {
                         const auto answer = co_await back.receive_from(buffer);
-                        if (sender)
+                        if (sender && !pause_replies)
                         {
                             (void)co_await front.send_to(std::span(buffer).first(answer.size), *sender);
                         }
@@ -662,6 +679,15 @@ TEST_CASE("hysteria2 client over a caller's datagram transport (detour)")
 
 TEST_CASE("hysteria2 port hopping")
 {
+    bool silent = false;
+    SUBCASE("switch local sockets without waiting for the server to answer path challenges")
+    {
+        silent = true;
+    }
+    SUBCASE("change server ports across a relayed port range")
+    {
+        silent = false;
+    }
     echo_handler handler;
     pace::run(
         [&](pace::io_context& io) -> pace::task<void>
@@ -674,35 +700,48 @@ TEST_CASE("hysteria2 port hopping")
             pace::udp::socket back(io, loopback(0));
             const auto second_port = front.local_endpoint().port;
             auto options = client_settings(first_port);
-            options.hop_ports = {first_port, second_port};
+            options.hop_ports = {second_port};
+            if (!silent)
+            {
+                options.hop_ports.push_back(first_port);
+            }
             options.hop_interval = 100ms;
+            options.hop_interval_max = 125ms;
+            bool pause_replies = false;
             co_await pace::with_deadline(
                 pace::deadline::after(30s),
                 pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
                         (void)group.spawn(server.serve(*listener));
-                        (void)group.spawn(relay_udp(front, back, listener->local_endpoint()));
+                        (void)group.spawn(relay_udp(front, back, listener->local_endpoint(), pause_replies));
                         hy2::client client(io, options);
                         (void)co_await client.handshake();
-                        const auto first_local = client.local_endpoint();
-                        REQUIRE(first_local);
                         auto stream = co_await client.connect({std::string("example.com"), 80});
                         co_await stream->write_all(bytes("before "));
-                        // Several hops while the stream stays open; both server ports get used.
+                        // For the one-port case, suppress every response until two switches have completed.
+                        // A client waiting for PATH_RESPONSE cannot switch during this interval.
+                        pause_replies = silent;
+                        std::set<std::uint16_t> local_ports;
                         std::set<std::uint16_t> remote_ports;
-                        for (int i = 0; i < 15; ++i)
+                        for (int i = 0; i < 200; ++i)
                         {
-                            co_await pace::sleep_for(100ms);
-                            if (const auto remote = client.remote_endpoint())
+                            const auto local = client.local_endpoint();
+                            const auto remote = client.remote_endpoint();
+                            REQUIRE(local);
+                            REQUIRE(remote);
+                            local_ports.insert(local->port);
+                            remote_ports.insert(remote->port);
+                            if (local_ports.size() >= 3 && remote_ports.size() == options.hop_ports.size())
                             {
-                                remote_ports.insert(remote->port);
+                                break;
                             }
+                            co_await pace::sleep_for(25ms);
                         }
+                        pause_replies = false;
+                        CHECK(local_ports.size() >= 3);
                         CHECK(remote_ports.contains(second_port));
-                        const auto later_local = client.local_endpoint();
-                        REQUIRE(later_local);
-                        CHECK(later_local->port != first_local->port);
+                        CHECK(remote_ports.size() == options.hop_ports.size());
                         CHECK(client.connections() == 1);
                         const auto echoed = co_await echo(*stream, "after");
                         CHECK(echoed == "before after");

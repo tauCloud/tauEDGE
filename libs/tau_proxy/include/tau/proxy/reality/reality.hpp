@@ -72,7 +72,7 @@ struct server_options
     /// Rate limits of the fallback splice (limitFallbackUpload, limitFallbackDownload).
     limit_fallback limit_fallback_upload;
     limit_fallback limit_fallback_download;
-    // Not supported yet: mldsa65Seed (ML-DSA-65 certificate extension; needs TabNahida/PACE#57) and the reference's
+    // Not supported yet: mldsa65Seed (ML-DSA-65 certificate extension) and the reference's
     // background probe of dest's post-handshake record sizes (DetectPostHandshakeRecordsLens) and change_cipher_spec
     // tolerance; show and master_key_log are debugging aids.
 };
@@ -104,8 +104,8 @@ public:
 
     /// A TLS 1.3 connection whose handshake ran elsewhere: for example a PACE TLS client detached after its
     /// handshake (tls::stream::detach()), with the application traffic secrets from config::key_log. That gives a
-    /// client the same record layer, which XTLS Vision can leave per direction (PACE's own stream cannot leave TLS
-    /// for reading while still writing: TabNahida/PACE#56). It assumes PACE protected no application record before
+    /// client the same record layer, which XTLS Vision can leave per direction. Ordinary TLS Vision uses
+    /// PACE's native directional switches. This adapter assumes PACE protected no application record before
     /// detaching (sequence numbers start at 0). `cipher_suite` is the TLS 1.3 suite id (0x1301-0x1303); `unread`
     /// holds the transport bytes TLS read but did not process. Throws std::invalid_argument for an unknown suite or a
     /// secret of the wrong size.

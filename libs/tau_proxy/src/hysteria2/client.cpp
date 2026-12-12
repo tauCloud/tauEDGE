@@ -5,7 +5,6 @@
 #include "session.hpp"
 
 #include <algorithm>
-#include <random>
 #include <stdexcept>
 #include <system_error>
 
@@ -26,11 +25,11 @@ struct client_connection
 {
     std::shared_ptr<detail::connection_state> state;
     handshake_info info;
-    pace::cancellation_source maintenance;
+    pace::cancellation_source hopping;
 
     ~client_connection()
     {
-        maintenance.request_cancellation();
+        hopping.request_cancellation();
     }
 };
 
@@ -73,6 +72,15 @@ struct client::impl : std::enable_shared_from_this<impl>
                 throw std::invalid_argument("Hysteria 2 server port must not be 0");
             }
             options.server.port = detour->server.port;
+        }
+        // A QUIC PING works even for TCP-only peers that cannot receive DATAGRAMs.
+        if (options.keep_alive.count() > 0)
+        {
+            options.transport.keep_alive = options.keep_alive;
+        }
+        else
+        {
+            options.transport.keep_alive.reset();
         }
         tls.alpn = {"h3"};
         if (options.insecure)
@@ -125,9 +133,7 @@ struct client::impl : std::enable_shared_from_this<impl>
         return options.hop_interval + std::chrono::milliseconds(detail::random_length(0, span + 1));
     }
 
-    // The reference's pinSHA256: any certificate of the chain may match. Checked after the handshake because PACE
-    // 1.0.0's QUIC connect needs a name to verify, so "pin only" cannot be expressed in tls::config
-    // (TabNahida/PACE#54); nothing has been sent yet at this point.
+    // The reference's pinSHA256 accepts any certificate in the chain. Check before sending credentials.
     void check_pin(const pace::quic::connection_base& connection) const
     {
         if (!options.pin_sha256)
@@ -210,10 +216,6 @@ struct client::impl : std::enable_shared_from_this<impl>
     {
         co_await connection.connect(peer, name);
         check_pin(connection);
-        // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
-        // offers congestion() only on the typed connection (TabNahida/PACE#54). Nothing moves path 0 before the
-        // controller is chosen below.
-        congestion_controller* congestion = &connection.congestion();
 
         pace::http::request request;
         request.method = "POST";
@@ -223,26 +225,22 @@ struct client::impl : std::enable_shared_from_this<impl>
         request.headers.push_back(
             {"hysteria-padding", detail::random_padding(detail::random_length(256, 2048)), false}
         );
-        // PACE offers HTTP Datagrams in this exchange (SETTINGS_H3_DATAGRAM), so a quic-go server (official
-        // hysteria, sing-box) reads QUIC DATAGRAMs in its HTTP/3 layer too and loses about every other UDP message
-        // we send (TabNahida/PACE#54, item 6).
-        auto exchange = co_await pace::http3::exchange_for_handoff(
-            std::move(connection),
-            std::string(auth_authority),
-            std::move(request)
-        );
+        // Borrow the typed transport so the negotiated bandwidth can select its controller after the exchange.
+        auto exchange =
+            co_await pace::http3::exchange_for_handoff(connection, std::string(auth_authority), std::move(request));
         auto& [response, handoff] = exchange;
         if (response.status != auth_ok_status || !handoff)
         {
             if (handoff)
             {
-                handoff->transport().close(0x101);
+                connection.close(0x101);
             }
             fail(
                 std::errc::permission_denied,
                 "Hysteria 2 authentication failed (HTTP status " + std::to_string(response.status) + ")"
             );
         }
+        handoff.reset(); // Release the borrow before moving the transport. HTTP/3's critical streams stay open.
         auto result = std::make_shared<client_connection>();
         result->info.udp_enabled = parse_bool(response.header(header_udp));
         if (const auto rx = parse_cc_rx(response.header(header_cc_rx)))
@@ -255,26 +253,26 @@ struct client::impl : std::enable_shared_from_this<impl>
             }
             if (tx > 0)
             {
-                congestion->use<brutal>(tx, !options.disable_loss_compensation);
+                connection.congestion().template use<brutal>(tx, !options.disable_loss_compensation);
             }
             result->info.tx = tx;
         }
         // "auto": the server asks for bandwidth detection, so BBR stays.
-        result->state = std::make_shared<detail::connection_state>(std::move(*handoff), std::string());
+        result->state = std::make_shared<detail::connection_state>(std::move(connection), std::string());
         ++opened;
         if (result->info.udp_enabled)
         {
             io.spawn(receive_datagrams(result->state));
         }
-        if (options.keep_alive.count() > 0 || !options.hop_ports.empty())
+        if (!options.hop_ports.empty())
         {
-            io.spawn(maintain(shared_from_this(), result->state, result->maintenance.token()));
+            io.spawn(hop(shared_from_this(), result->state, result->hopping.token()));
         }
         co_return result;
     }
 
-    // Keep-alives and port hops of one connection, until it closes or is replaced.
-    static pace::task<void> maintain(
+    // Port hops of one connection, until it closes or is replaced.
+    static pace::task<void> hop(
         std::shared_ptr<impl> self,
         std::weak_ptr<detail::connection_state> weak,
         pace::cancellation_token token
@@ -282,81 +280,41 @@ struct client::impl : std::enable_shared_from_this<impl>
     {
         try
         {
-            co_await pace::with_cancellation(token, self->maintain_loop(std::move(weak)));
+            co_await pace::with_cancellation(token, self->hop_loop(std::move(weak)));
         }
         catch (...) // NOLINT(bugprone-empty-catch): cancelled with its connection
         {
         }
     }
 
-    pace::task<void> maintain_loop(std::weak_ptr<detail::connection_state> weak)
+    pace::task<void> hop_loop(std::weak_ptr<detail::connection_state> weak)
     {
-        using clock = std::chrono::steady_clock;
-        const auto keep_alive = options.keep_alive;
-        const bool hopping = !options.hop_ports.empty();
-        auto next_ping = clock::now() + keep_alive;
-        auto next_hop = clock::now() + pick_interval();
         for (;;)
         {
-            auto wake = clock::time_point::max();
-            if (keep_alive.count() > 0)
-            {
-                wake = next_ping;
-            }
-            if (hopping)
-            {
-                wake = std::min(wake, next_hop);
-            }
-            co_await pace::sleep_for(std::max(wake - clock::now(), clock::duration::zero()));
+            co_await pace::sleep_for(pick_interval());
             auto state = weak.lock();
             if (!state || !state->transport().is_open())
             {
                 co_return;
             }
             auto& transport = state->transport();
-            const auto now = clock::now();
-            if (keep_alive.count() > 0 && now >= next_ping)
+            auto local = transport.local_endpoint();
+            local.port = 0;
+            auto remote = transport.remote_endpoint();
+            remote.port = pick_port();
+            try
             {
-                next_ping = now + keep_alive;
-                // PACE 1.0.0 has no QUIC keep-alive (TabNahida/PACE#54): a DATAGRAM is ack-eliciting. Not an empty
-                // one: the official server closed the connection on it after 10 s (see keep_alive_datagram).
-                try
-                {
-                    if (transport.max_datagram_size() > 0)
-                    {
-                        transport.send_datagram(keep_alive_datagram);
-                    }
-                }
-                catch (const std::system_error&) // NOLINT(bugprone-empty-catch): a full queue is traffic already
-                {
-                }
+                // quic-go peers may ignore PATH_CHALLENGE. Switch sockets immediately and accept replies
+                // still in flight on the previous socket for one minimum hop interval.
+                co_await transport.switch_route(std::move(local), std::move(remote), options.hop_interval);
             }
-            if (hopping && now >= next_hop)
+            catch (const std::system_error& error)
             {
-                next_hop = now + pick_interval();
-                auto local = transport.local_endpoint();
-                local.port = 0;
-                auto remote = transport.remote_endpoint();
-                remote.port = pick_port();
-                try
+                if (error.code() == std::errc::operation_canceled)
                 {
-                    co_await pace::with_deadline(
-                        pace::deadline::after(std::chrono::seconds(10)),
-                        transport.migrate(std::move(local), std::move(remote))
-                    );
+                    throw;
                 }
-                catch (const std::system_error& error)
-                {
-                    // A failed probe leaves the previous path in use; try again at the next interval. The official
-                    // server and sing-box never answer PATH_CHALLENGE (quic-go with DisablePathManager: the reference
-                    // client switches sockets below QUIC instead), so against them every hop ends here and the
-                    // connection stays on its first port; PACE 1.0.0 cannot move without validation
-                    // (TabNahida/PACE#58).
-                    if (error.code() == std::errc::operation_canceled)
-                    {
-                        throw;
-                    }
-                }
+                // A failed switch leaves the current socket usable. Retry at the next interval.
             }
         }
     }
@@ -420,7 +378,7 @@ struct client::impl : std::enable_shared_from_this<impl>
         closed = true;
         if (current)
         {
-            current->maintenance.request_cancellation();
+            current->hopping.request_cancellation();
             current->state->close_sessions();
             current->state->transport().close(0x100);
             current.reset();

@@ -15,6 +15,7 @@ if has_config("tests") then
         set_default(false)
         add_files("tests/**.cpp")
         add_includedirs("tests")
+        add_includedirs("src")
         add_deps("tau_proxy")
         add_packages("doctest")
         -- MSVC needs the real <ostream> for doctest to print std::string_view values.

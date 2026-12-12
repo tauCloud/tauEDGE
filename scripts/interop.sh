@@ -7,6 +7,7 @@
 #
 # Environment:
 #   SING_BOX, XRAY, HYSTERIA   the binaries (default: <directory>/sing-box, <directory>/xray, <directory>/hysteria)
+#   H3CHECK                    optional HTTP/3 checker built from scripts/h3check when curl lacks HTTP/3
 #   PYTHON                     a python3 whose ssl module has TLS 1.3 (default: the first python3 on PATH that has)
 #   INTEROP_CASES              an extended regex: run only the cases whose name matches
 #   INTEROP_PORT_HOPPING=1     also run the Hysteria 2 port hopping cases over a real port range. Linux only: they
@@ -23,10 +24,7 @@
 #     a 3000-byte answer (more than one QUIC datagram: Hysteria 2 fragmentation), three of each, none may be lost;
 #   - a TLS 1.3 server with the test certificate: the REALITY dest, which probes must reach. It acknowledges SNI in
 #     EncryptedExtensions as Go servers do (see interop_tool.py).
-# Known failures are listed in xfail_issue(): a case and the kind of check (tcp, udp, ...) that fails, with the issue
-# that tracks it. Such a case prints XFAIL and does not fail the run when only checks of that kind failed; it prints
-# XPASS and fails the run when they passed, so that the list stays current. Exit status: 0 when every case passed or
-# failed as expected.
+# All executed checks must pass, including UDP without Chrome emulation.
 set -uo pipefail
 
 if [ $# -lt 1 ] || [ $# -gt 2 ]; then
@@ -38,30 +36,11 @@ bin_dir=${2:-}
 sing_box=${SING_BOX:-${bin_dir:+$bin_dir/}sing-box}
 xray=${XRAY:-${bin_dir:+$bin_dir/}xray}
 hysteria=${HYSTERIA:-${bin_dir:+$bin_dir/}hysteria}
+h3check=${H3CHECK:-${bin_dir:+$bin_dir/}h3check}
 root=$(cd "$(dirname "$0")/.." && pwd)
 tool=$root/scripts/interop_tool.py
 tls_dir=$root/edge/tests/data/tls
 work=$(mktemp -d "${TMPDIR:-/tmp}/tauedge-interop.XXXXXX")
-
-# Known failures: case name -> "<kind of check> <issue>". Keep in sync with docs/PLAN.md §13.
-xfail_issue() {
-    case $1 in
-        # PACE's HTTP/3 handoff (serve_for_handoff, exchange_for_handoff) sends SETTINGS_H3_DATAGRAM. quic-go's
-        # HTTP/3 layer (official hysteria, sing-box) then reads QUIC DATAGRAMs itself, racing Hysteria's UDP reader:
-        # about every other UDP message, and most fragmented ones, are lost in both directions.
-        "hysteria2: hysteria client -> tauedge server"* | "hysteria2: tauedge client -> hysteria server"* \
-            | "hysteria2: sing-box client -> tauedge server"* | "hysteria2: tauedge client -> sing-box server"*)
-            echo "udp TabNahida/PACE#54"
-            ;;
-        # Without its Chrome parrot the official client omits max_datagram_frame_size; PACE cannot assume one.
-        "hysteria2: hysteria client without the Chrome parrot"*) echo "udp TabNahida/PACE#54" ;;
-        # The client hops with QUIC path validation (migrate()); quic-go servers with DisablePathManager never
-        # answer PATH_CHALLENGE, so every hop is abandoned and the connection stays on its first socket and port.
-        "hysteria2: tauedge client hopping"*"-> hysteria server" | "hysteria2: tauedge client hopping"*"-> sing-box server")
-            echo "hop TabNahida/PACE#58"
-            ;;
-    esac
-}
 
 for binary in "$tauedge" "$sing_box" "$xray" "$hysteria"; do
     if [ ! -x "$binary" ] && ! command -v "$binary" >/dev/null 2>&1; then
@@ -88,7 +67,6 @@ global_pids=()
 case_pids=()
 passed=0
 failed=0
-expected=0
 skipped=0
 failed_names=()
 
@@ -114,7 +92,7 @@ finish() {
         eval "$hop_cleanup"
     fi
     echo
-    echo "interop: $passed passed, $failed failed, $expected expected failures, $skipped skipped"
+    echo "interop: $passed passed, $failed failed, $skipped skipped"
     if [ "$failed" -ne 0 ]; then
         printf '  failed: %s\n' "${failed_names[@]}"
         echo "logs: $work"
@@ -202,7 +180,6 @@ begin() { # case name
     case_dir=$work/$(echo "$1" | tr -cs 'A-Za-z0-9.-' '_' | sed 's/_$//')
     mkdir -p "$case_dir"
     case_reasons=
-    case_kinds=
     case_skip=
     case_pids=()
     echo "==== $case_name"
@@ -213,10 +190,6 @@ fail_kind() { # kind of check (tcp, udp, ...), reason
     shift
     echo "  check failed ($kind): $*"
     case_reasons="${case_reasons:+$case_reasons; }$*"
-    case " $case_kinds " in
-        *" $kind "*) ;;
-        *) case_kinds="${case_kinds:+$case_kinds }$kind" ;;
-    esac
 }
 
 fail() { # reason: a failure of any other kind
@@ -230,23 +203,12 @@ skip() { # reason
 end() {
     kill_pids ${case_pids[@]+"${case_pids[@]}"}
     case_pids=()
-    local known xkind issue
-    known=$(xfail_issue "$case_name")
-    xkind=${known%% *}
-    issue=${known#* }
     if [ -n "$case_skip" ]; then
         echo "SKIP  $case_name: $case_skip"
         skipped=$((skipped + 1))
-    elif [ -z "$case_reasons" ] && [ -z "$known" ]; then
+    elif [ -z "$case_reasons" ]; then
         echo "PASS  $case_name"
         passed=$((passed + 1))
-    elif [ -n "$known" ] && [ "$case_kinds" = "$xkind" ]; then
-        echo "XFAIL $case_name: $xkind ($issue): $case_reasons"
-        expected=$((expected + 1))
-    elif [ -n "$known" ] && [ -z "$case_reasons" ]; then
-        echo "XPASS $case_name: the $xkind checks passed, expected to fail ($issue); update xfail_issue()"
-        failed=$((failed + 1))
-        failed_names+=("$case_name")
     else
         echo "FAIL  $case_name: $case_reasons"
         failed=$((failed + 1))
@@ -556,9 +518,9 @@ reality_inbound_toml() { # flow
     printf 'private_key = "%s"\nshort_id = ["%s"]\n' "$reality_private" "$short_id"
 }
 
-vless_tls_inbound_toml() {
+vless_tls_inbound_toml() { # optional flow
     printf '[[inbound]]\ntag = "vless-in"\ntype = "vless"\nlisten = "127.0.0.1:0"\n'
-    printf 'users = [{ name = "interop", uuid = "%s" }]\n%s\n' "$uuid" "$tauedge_tls"
+    printf 'users = [{ name = "interop", uuid = "%s", flow = "%s" }]\n%s\n' "$uuid" "${1:-}" "$tauedge_tls"
 }
 
 xray_reality_outbound() { # flow, mux JSON or ""
@@ -630,19 +592,34 @@ case_vless_reality_probe() {
     end
 }
 
+check_vision_tls() { # SOCKS5 port: the inner TLS 1.3 exchange exercises Vision's direction changes
+    local body
+    body=$(curl -sS --max-time 15 --noproxy "" --socks5-hostname "127.0.0.1:$1" --cacert "$ca" \
+        "https://127.0.0.1:$dest_port/" 2>"$case_dir/vision.err")
+    if [ "$body" != "reality-dest-ok" ]; then
+        fail_kind tcp "Vision inner TLS: $(tr '\n' ' ' <"$case_dir/vision.err")"
+        return 1
+    fi
+    echo "  inner TLS 1.3 verified and answered"
+}
+
 case_vless_tauedge_client_xray() {
+    local flow=${2:-}
     begin "$1"
     server_port=$(free_port tcp)
     if xray_server server "{ \"tag\": \"vless-in\", \"listen\": \"127.0.0.1\", \"port\": $server_port, \"protocol\": \"vless\",
-            \"settings\": { \"clients\": [ { \"id\": \"$uuid\" } ], \"decryption\": \"none\" },
+            \"settings\": { \"clients\": [ { \"id\": \"$uuid\", \"flow\": \"$flow\" } ], \"decryption\": \"none\" },
             \"streamSettings\": { \"network\": \"raw\", \"security\": \"tls\",
                 \"tlsSettings\": { \"certificates\": [ { \"certificateFile\": \"$cert\", \"keyFile\": \"$key\" } ] } } }"; then
         local encoding
         for encoding in xudp none; do
-            if tauedge_client "client-$encoding" "$(printf '[[outbound]]\ntag = "proxy"\ntype = "vless"\nserver = "127.0.0.1:%s"\nuuid = "%s"\npacket_encoding = "%s"\ntls = { enabled = true, server_name = "localhost", certificate_path = "%s" }\n' \
-                "$server_port" "$uuid" "$encoding" "$ca")"; then
+            if tauedge_client "client-$encoding" "$(printf '[[outbound]]\ntag = "proxy"\ntype = "vless"\nserver = "127.0.0.1:%s"\nuuid = "%s"\nflow = "%s"\npacket_encoding = "%s"\ntls = { enabled = true, server_name = "localhost", certificate_path = "%s" }\n' \
+                "$server_port" "$uuid" "$flow" "$encoding" "$ca")"; then
                 echo "  packet_encoding = $encoding"
                 check_tcp "$socks_port"
+                if [ -n "$flow" ]; then
+                    check_vision_tls "$socks_port"
+                fi
                 check_udp "$socks_port"
             fi
         done
@@ -669,15 +646,19 @@ case_vless_tauedge_client_sing_box() {
 }
 
 case_vless_xray_tls_client() {
+    local flow=${2:-}
     begin "$1"
-    if tauedge_server server "$(vless_tls_inbound_toml)" vless-in \
+    if tauedge_server server "$(vless_tls_inbound_toml "$flow")" vless-in \
         && xray_client client "{ \"protocol\": \"vless\", \"tag\": \"proxy\",
             \"settings\": { \"vnext\": [ { \"address\": \"127.0.0.1\", \"port\": $server_port,
-                \"users\": [ { \"id\": \"$uuid\", \"encryption\": \"none\" } ] } ] },
+                \"users\": [ { \"id\": \"$uuid\", \"encryption\": \"none\", \"flow\": \"$flow\" } ] } ] },
             \"streamSettings\": { \"network\": \"raw\", \"security\": \"tls\",
                 \"tlsSettings\": { \"serverName\": \"localhost\",
                     \"certificates\": [ { \"usage\": \"verify\", \"certificateFile\": \"$ca\" } ] } } }"; then
         check_tcp "$socks_port"
+        if [ -n "$flow" ]; then
+            check_vision_tls "$socks_port"
+        fi
         check_udp "$socks_port"
     fi
     end
@@ -810,8 +791,8 @@ auth:
 
 case_hy2_idle_tauedge_client() {
     begin "$1"
-    # The client's keep-alive (a DATAGRAM every 10 s) must not end the connection: an empty one made the official
-    # server close it (H3_DATAGRAM_ERROR) while its HTTP/3 layer reads DATAGRAMs (TabNahida/PACE#54, item 6).
+    # PACE 1.1.0 uses QUIC PING for keep-alive. The former empty DATAGRAM made the official server
+    # close the connection with H3_DATAGRAM_ERROR (TabNahida/PACE#54, item 6).
     server_port=$(free_port udp)
     hysteria_run server server "listen: 127.0.0.1:$server_port
 tls:
@@ -869,16 +850,24 @@ case_hy2_tauedge_client_sing_box() {
 
 case_hy2_masquerade() {
     begin "$1"
+    local use_go=0
     if ! curl --version 2>/dev/null | grep -q HTTP3; then
-        skip "this curl has no HTTP/3"
-        end
-        return
+        if [ -z "${H3CHECK:-}" ] && ! command -v "$h3check" >/dev/null 2>&1; then
+            skip "curl has no HTTP/3 and scripts/h3check is not installed"
+            end
+            return
+        fi
+        use_go=1
     fi
     if tauedge_server server "$(hy2_server_toml no "")" hy2-in; then
-        local status
-        status=$(curl -sS --http3-only --max-time 10 --cacert "$ca" -o /dev/null -w '%{http_code}' \
-            --resolve "localhost:$server_port:127.0.0.1" "https://localhost:$server_port/" 2>"$case_dir/curl.err")
-        [ "$status" = 404 ] || fail "HTTP/3 GET answered '$status': $(tr '\n' ' ' <"$case_dir/curl.err")"
+        if [ "$use_go" = 1 ]; then
+            "$h3check" "$ca" "$server_port" || fail "HTTP/3 loopback check failed"
+        else
+            local status
+            status=$(curl -sS --http3-only --max-time 10 --cacert "$ca" -o /dev/null -w '%{http_code}' \
+                --resolve "localhost:$server_port:127.0.0.1" "https://localhost:$server_port/" 2>"$case_dir/curl.err")
+            [ "$status" = 404 ] || fail "HTTP/3 GET answered '$status': $(tr '\n' ' ' <"$case_dir/curl.err")"
+        fi
     fi
     end
 }
@@ -955,14 +944,14 @@ auth:
     fi
     if tauedge_client client "$(hy2_client_toml "$first" "$password" no "" "server_ports = [\"$ports\"]
 hop_interval = \"1s\"")"; then
-        # A completed migration closes the previous socket; an abandoned one leaves the connection on it.
+        # Previous paths can linger for a hop interval. After five intervals the initial socket must be gone.
         local client_pid=$spawned_pid before after
         check_tcp "$socks_port"
         before=$(udp_ports_of "$client_pid")
         sleep 5
         after=$(udp_ports_of "$client_pid")
         check_tcp "$socks_port"
-        if [ -z "$before" ]; then
+        if [ -z "$before" ] || [ -z "$after" ]; then
             fail "lsof shows no UDP socket of the tauedge client"
         elif echo "$after" | grep -qx "$(echo "$before" | head -1)"; then
             fail_kind hop "the client is still on its first socket (UDP ports $(echo $before) -> $(echo $after)): no hop completed"
@@ -1071,6 +1060,8 @@ run "vless: REALITY probes (no REALITY auth, wrong SNI) reach the dest" case_vle
 run "vless: tauedge client -> Xray server (TLS, xudp and none)" case_vless_tauedge_client_xray
 run "vless: tauedge client -> sing-box server (TLS, xudp and none)" case_vless_tauedge_client_sing_box
 run "vless: Xray client (TLS, no flow) -> tauedge server" case_vless_xray_tls_client
+run "vless: Xray client (TLS, vision) -> tauedge server" case_vless_xray_tls_client xtls-rprx-vision
+run "vless: tauedge client -> Xray server (TLS, vision, xudp and none)" case_vless_tauedge_client_xray xtls-rprx-vision
 run "vless: sing-box client (TLS, no flow) -> tauedge server" case_vless_sing_box_tls_client
 
 run "hysteria2: hysteria client -> tauedge server (password, salamander, brutal 100 Mbps)" case_hy2_hysteria_client \
@@ -1088,7 +1079,7 @@ run "hysteria2: tauedge client idle 25 s on the hysteria server (keep-alive)" ca
 run "hysteria2: sing-box client -> tauedge server (salamander, 100 Mbps)" case_hy2_sing_box_client
 run "hysteria2: tauedge client -> sing-box server (salamander, 100 Mbps)" case_hy2_tauedge_client_sing_box
 run "hysteria2: HTTP/3 request to the tauedge server gets 404 (masquerade)" case_hy2_masquerade
-# The control: against a PACE server the same client completes its migrations (which shows that the check works).
+# Check that the client actually changed its socket against each server.
 run "hysteria2: tauedge client hopping (new socket every second) -> tauedge server (control)" \
     case_hy2_hop_tauedge_client tauedge loopback
 run "hysteria2: tauedge client hopping (new socket every second) -> hysteria server" case_hy2_hop_tauedge_client \

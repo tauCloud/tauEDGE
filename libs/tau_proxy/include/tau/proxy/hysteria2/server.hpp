@@ -52,10 +52,10 @@ struct server_options
     /// A UDP session ends after this long without a datagram from the client.
     std::chrono::milliseconds udp_idle_timeout = std::chrono::seconds(60);
     /// Answers every HTTP/3 request that is not a successful authentication (masquerade). Empty: 404 Not Found.
-    /// PACE 1.0.0 serves one request per connection before the protocol switch, so the connection closes after
-    /// the answer; see TabNahida/PACE#54.
+    /// The connection can serve multiple requests. Only authenticated responses may hand it off to Hysteria 2.
     pace::http::handler masquerade{};
-    /// QUIC settings. max_datagram_frame_size defaults to 1200 as in the reference.
+    /// Both the local DATAGRAM limit and the fallback for an omitted peer limit default to 1200.
+    /// A peer's explicit limit always wins. Set assume_peer_max_datagram_frame_size to zero to require it.
     pace::quic::transport_options transport = default_transport();
 
     /// The transport defaults of a Hysteria 2 endpoint.

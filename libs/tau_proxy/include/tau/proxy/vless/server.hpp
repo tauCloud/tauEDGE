@@ -20,7 +20,7 @@ class xtls_connection;
 struct server_options
 {
     /// Authorized users. As in Xray, bytes 6 and 7 of a request's UUID are ignored when looking it up (Xray clients
-    /// may carry a "vlessRoute" value there).
+    /// may carry a "vlessRoute" value there). Duplicate lookup keys throw std::invalid_argument.
     std::vector<user> users;
     /// How long an XUDP flow with a GlobalID stays alive without a carrying connection, waiting for the client to
     /// reconnect and rebind it (Xray: one minute).
@@ -45,8 +45,8 @@ struct rejected_connection
 ///
 /// Commands: tcp is handed to handle_stream(); udp (one destination, length-prefixed packets) to handle_datagram();
 /// mux runs Mux.Cool on the connection: every XUDP or UDP session becomes a datagram session and every TCP session a
-/// stream. XUDP sessions with a GlobalID survive reconnection: a new connection naming the same GlobalID takes over
-/// the existing datagram session (full cone, as Xray).
+/// stream. XUDP sessions with a GlobalID survive reconnection: a new connection from the same account naming the same
+/// GlobalID takes over the existing datagram session (full cone, as Xray).
 ///
 /// One server may serve connections on several io_contexts; XUDP rebinding then only joins sessions on the same
 /// context. The handler must outlive every task the server spawned on it.
@@ -59,7 +59,11 @@ public:
     server& operator=(const server&) = delete;
 
     /// Replaces the user table; connections already authenticated keep going.
+    /// Duplicate lookup keys throw std::invalid_argument and leave the old table in effect.
     void set_users(std::vector<user> users);
+
+    /// Snapshot of the current account table for listeners selecting their next outer TLS handshake.
+    [[nodiscard]] bool has_vision_users() const;
 
     /// Serves one connection. Reads and authenticates the request header, then:
     /// - tcp/udp: spawns the handler on the connection's context and returns at once;

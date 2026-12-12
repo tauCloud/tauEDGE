@@ -25,7 +25,7 @@ enum class packet_encoding
 struct client_options
 {
     tau::proxy::uuid id;
-    /// "" or xtls-rprx-vision. Vision needs connect() over an xtls_connection (TCP only for now).
+    /// "" or xtls-rprx-vision. Vision needs an xtls_connection.
     std::string flow;
     vless::packet_encoding packet_encoding = vless::packet_encoding::xudp;
 };
@@ -60,6 +60,12 @@ public:
     /// another peer drops the datagram, and receive() reports `target` as the peer.
     pace::task<std::unique_ptr<datagram_session>> open_datagram(
         std::unique_ptr<tau::proxy::stream> transport,
+        destination target
+    ) const;
+
+    /// For Vision accounts the UDP commands run over TLS without Vision framing, as Xray permits.
+    pace::task<std::unique_ptr<datagram_session>> open_datagram(
+        std::unique_ptr<xtls_connection> transport,
         destination target
     ) const;
 

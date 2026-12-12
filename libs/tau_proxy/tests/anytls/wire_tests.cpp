@@ -12,6 +12,7 @@
 #include <doctest/doctest.h>
 #include <tau/proxy/anytls/padding.hpp>
 #include <tau/proxy/anytls/protocol.hpp>
+#include <tau/proxy/anytls/uot.hpp>
 
 using namespace tau::proxy;
 using namespace tau::proxy::anytls;
@@ -162,6 +163,81 @@ TEST_CASE("anytls server: settings exchange, SYNACK and echo, byte for byte")
             co_await connection.write_all(frame_bytes(command::fin, 5));
             // Close the session: the server side ends too.
             connection.close();
+        }
+    );
+}
+
+TEST_CASE("anytls server: user updates revoke new and half-open streams without dropping active ones")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto running = start_server(io, test_server_options(false));
+            auto connection = co_await connect_raw(running.port);
+            auto receive = [&](command expected, std::uint32_t id) -> pace::task<frame>
+            {
+                auto incoming = co_await pace::with_deadline(pace::deadline::after(3s), read_frame(connection));
+                REQUIRE(incoming.header.command == static_cast<std::uint8_t>(expected));
+                REQUIRE(incoming.header.stream_id == id);
+                co_return incoming;
+            };
+            auto refused = [&](std::uint32_t id) -> pace::task<void>
+            {
+                const auto failure = co_await receive(command::synack, id);
+                REQUIRE_FALSE(failure.data.empty());
+                co_await receive(command::fin, id);
+            };
+            auto hello = authenticated();
+            const auto settings = settings_frame("2", padding_scheme::standard().md5());
+            hello.insert(hello.end(), settings.begin(), settings.end());
+            std::vector<std::byte> address;
+            encode_destination(address, local(80), socks_address_codes);
+            append_frame(hello, command::syn, 1, {});
+            append_frame(hello, command::psh, 1, address);
+            co_await connection.write_all(hello);
+            co_await receive(command::server_settings, 0);
+            REQUIRE((co_await receive(command::synack, 1)).data.empty());
+
+            // Leave stream 2 waiting for a destination and stream 3 waiting for the UoT request.
+            auto pending = frame_bytes(command::syn, 2);
+            std::vector<std::byte> udp;
+            encode_destination(udp, {std::string(uot_magic_address), 0}, socks_address_codes);
+            append_frame(pending, command::syn, 3, {});
+            append_frame(pending, command::psh, 3, udp);
+            co_await connection.write_all(pending);
+            REQUIRE((co_await receive(command::synack, 3)).data.empty());
+
+            running.instance->update_users({{"alice", "rotated"}});
+            co_await connection.write_all(frame_bytes(command::psh, 2, address));
+            co_await refused(2);
+            std::vector<std::byte> request;
+            uot::encode_request(request, {true, local(53)});
+            co_await connection.write_all(frame_bytes(command::psh, 3, request));
+            co_await receive(command::fin, 3);
+
+            // Refuse immediately at SYN after password rotation, reassignment or user removal.
+            co_await connection.write_all(frame_bytes(command::syn, 4));
+            co_await refused(4);
+            running.instance->update_users({{"other", "password"}});
+            co_await connection.write_all(frame_bytes(command::syn, 5));
+            co_await refused(5);
+            running.instance->update_users({});
+            co_await connection.write_all(frame_bytes(command::syn, 6));
+            co_await refused(6);
+
+            co_await connection.write_all(frame_bytes(command::psh, 1, bytes_of("alive")));
+            const auto echo = co_await receive(command::psh, 1);
+            CHECK(text_of(echo.data) == "alive");
+            CHECK(running.handler->streams.size() == 1);
+            CHECK(running.handler->datagram_users.empty());
+
+            running.instance->update_users({{"alice", "password"}});
+            auto restored = frame_bytes(command::syn, 7);
+            append_frame(restored, command::psh, 7, address);
+            co_await connection.write_all(restored);
+            REQUIRE((co_await receive(command::synack, 7)).data.empty());
+            REQUIRE(running.handler->streams.size() == 2);
+            CHECK(running.handler->streams.back().user == "alice");
         }
     );
 }

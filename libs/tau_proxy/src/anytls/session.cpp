@@ -178,8 +178,8 @@ void session::close(std::error_code reason) noexcept
         {
             state->error = error_;
         }
-        state->readable.notify();
-        state->space.notify();
+        state->readable.set();
+        state->space.set();
     }
     if (auto owner = config_.owner.lock())
     {
@@ -304,8 +304,7 @@ pace::task<void> session::write_control(command cmd, std::uint32_t id, std::span
     {
         co_return;
     }
-    co_await write_mutex_.lock();
-    async_mutex::guard guard(write_mutex_);
+    auto guard = co_await write_mutex_.scoped_lock();
     if (closed_)
     {
         co_return;
@@ -331,8 +330,7 @@ pace::task<void> session::write_request(stream_state& target, const destination&
 {
     std::vector<std::byte> address;
     encode_destination(address, where, socks_address_codes);
-    co_await write_mutex_.lock();
-    async_mutex::guard guard(write_mutex_);
+    auto guard = co_await write_mutex_.scoped_lock();
     if (closed_)
     {
         throw_closed();
@@ -379,7 +377,7 @@ pace::task<destination> session::read_destination(stream_state& target)
         if (decoded)
         {
             target.rx.consume(decoded->consumed);
-            target.space.notify();
+            target.space.set();
             co_return std::move(decoded->destination);
         }
         if (decoded.error() != decode_error::need_more)
@@ -443,7 +441,7 @@ pace::task<std::size_t> session::read(stream_state& target, std::span<std::byte>
             const auto size = std::min(buffer.size(), available.size());
             std::memcpy(buffer.data(), available.data(), size);
             target.rx.consume(size);
-            target.space.notify();
+            target.space.set();
             co_return size;
         }
         if (target.error)
@@ -473,8 +471,7 @@ pace::task<void> session::write(stream_state& target, std::span<const std::byte>
     }
     while (!bytes.empty())
     {
-        co_await write_mutex_.lock();
-        async_mutex::guard guard(write_mutex_);
+        auto guard = co_await write_mutex_.scoped_lock();
         if (target.closed)
         {
             throw canceled();
@@ -547,8 +544,8 @@ void session::close_stream(stream_state& target) noexcept
     }
     else
     {
-        target.readable.notify();
-        target.space.notify();
+        target.readable.set();
+        target.space.set();
     }
 }
 
@@ -560,8 +557,8 @@ void session::finish(stream_state& target, bool fin, bool report_failure, std::s
     }
     target.finished = true;
     streams_.erase(target.id);
-    target.readable.notify();
-    target.space.notify();
+    target.readable.set();
+    target.space.set();
     if (fin && !closed_)
     {
         const bool report = report_failure && peer_version_ >= protocol_version;
@@ -697,7 +694,7 @@ pace::task<void> session::handle_push(std::uint32_t id, std::size_t length)
         co_return;
     }
     target->rx.commit(length);
-    target->readable.notify();
+    target->readable.set();
     // Backpressure: stop reading the connection until the stream's reader makes room (see server.hpp).
     while (!target->finished && !target->closed && target->rx.size() >= config_.receive_limit)
     {

@@ -21,6 +21,13 @@ inline constexpr std::uint8_t protocol_version = 0;
 /// The XTLS Vision flow name, as clients send it in the request addons and as user tables configure it.
 inline constexpr std::string_view flow_vision = "xtls-rprx-vision";
 
+/// The lookup key of a configured or received UUID. Xray reserves bytes 6 and 7 for vlessRoute.
+[[nodiscard]] constexpr uuid user_key(uuid id) noexcept
+{
+    id.bytes[6] = id.bytes[7] = 0;
+    return id;
+}
+
 /// The request command byte.
 enum class command : std::uint8_t
 {

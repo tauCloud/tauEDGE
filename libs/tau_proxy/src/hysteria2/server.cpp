@@ -63,6 +63,9 @@ pace::quic::transport_options server_options::default_transport()
 {
     pace::quic::transport_options options;
     options.max_datagram_frame_size = 1200;
+    // The official client may omit this parameter with Chrome emulation disabled. UDP is only
+    // dispatched after Hysteria authentication. Explicit peer limits, including zero, still win.
+    options.assume_peer_max_datagram_frame_size = 1200;
     return options;
 }
 
@@ -132,11 +135,9 @@ struct server::impl : std::enable_shared_from_this<impl>
         const pace::http::request& request,
         const user& account,
         authentication& result,
-        congestion_controller* congestion
+        congestion_controller& congestion
     ) const
     {
-        result.ok = true;
-        result.user = account.name;
         if (!options.ignore_client_bandwidth)
         {
             // actual tx = min(client rx, server max tx); 0 (unknown) keeps BBR.
@@ -147,7 +148,7 @@ struct server::impl : std::enable_shared_from_this<impl>
             }
             if (tx > 0)
             {
-                congestion->use<brutal>(tx, !options.disable_loss_compensation);
+                congestion.use<brutal>(tx, !options.disable_loss_compensation);
             }
         }
         pace::http::response response;
@@ -160,6 +161,9 @@ struct server::impl : std::enable_shared_from_this<impl>
         response.headers.push_back(
             {"hysteria-padding", detail::random_padding(detail::random_length(256, 2048)), false}
         );
+        result.user = account.name;
+        result.ok = true;
+        response.handoff = true;
         return response;
     }
 
@@ -248,40 +252,30 @@ struct server::impl : std::enable_shared_from_this<impl>
         catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the source stays unknown
         {
         }
-        // Kept across the conversion to connection_base: HTTP/3 takes the connection by value and PACE 1.0.0
-        // offers congestion() only on the typed connection (TabNahida/PACE#54). Path 0 keeps its controller
-        // while the handoff runs, and select::reset_path() keeps it across later client migrations.
-        auto* congestion = &connection.congestion();
         authentication result;
         pace::http::handler respond =
-            [self, &result, congestion](pace::http::request request) -> pace::task<pace::http::response>
+            [self, &result, &connection](pace::http::request request) -> pace::task<pace::http::response>
         {
             if (!result.ok && is_auth_request(request))
             {
                 if (const auto* account = self->authenticate(request.header(header_auth)))
                 {
-                    co_return self->accept(request, *account, result, congestion);
+                    co_return self->accept(request, *account, result, connection.congestion());
                 }
             }
-            co_return co_await self->masquerade(std::move(request));
+            auto response = co_await self->masquerade(std::move(request));
+            response.handoff = false; // Only successful authentication can switch protocols.
+            co_return response;
         };
-        // PACE 1.0.0 serves one request and then switches or closes (TabNahida/PACE#54): a masquerading server
-        // closes the connection after each page, and UDP datagrams the client sends while the 233 response awaits
-        // its acknowledgement are dropped by the HTTP/3 layer, as if lost on the way. It also offers HTTP Datagrams
-        // (SETTINGS_H3_DATAGRAM), so a quic-go client (official hysteria, sing-box) reads QUIC DATAGRAMs in its HTTP/3
-        // layer too and loses about every other UDP message we send it (TabNahida/PACE#54, item 6).
-        auto handoff = co_await pace::http3::serve_for_handoff(std::move(connection), std::move(respond));
-        if (!handoff)
+        // Serve ordinary requests until a marked 233 is acknowledged. Handoff leaves early QUIC DATAGRAMs
+        // queued for the application and omits SETTINGS_H3_DATAGRAM on both ends.
+        auto handoff = co_await pace::http3::serve_until_handoff(connection, std::move(respond));
+        if (!handoff || !result.ok)
         {
             co_return;
         }
-        if (!result.ok)
-        {
-            // A masquerade answer with a 2xx status also ends PACE's single-request exchange with a handoff.
-            handoff->transport().close(0x100);
-            co_return;
-        }
-        auto state = std::make_shared<detail::connection_state>(std::move(*handoff), std::move(result.user));
+        handoff.reset(); // The connection must not move while HTTP/3 borrows it.
+        auto state = std::make_shared<detail::connection_state>(std::move(connection), std::move(result.user));
         state->set_from(std::move(from));
         co_await pace::with_task_group(
             [&](pace::task_group& group) -> pace::task<void>

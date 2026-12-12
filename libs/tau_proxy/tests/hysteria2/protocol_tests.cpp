@@ -65,7 +65,7 @@ TEST_CASE("hysteria2 varints")
     CHECK_THROWS(hy2::detail::put_varint(out, std::uint64_t{1} << 62));
 }
 
-TEST_CASE("hysteria2 keep-alive datagram")
+TEST_CASE("hysteria2 legacy keep-alive datagram")
 {
     // What reads it on a quic-go server that offered or received HTTP Datagrams: http3/conn.go receiveDatagrams()
     // parses a quarter stream ID varint and closes the connection with H3_DATAGRAM_ERROR when that fails (the old
