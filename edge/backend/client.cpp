@@ -8,7 +8,6 @@
 #include <fstream>
 #include <span>
 #include <stdexcept>
-#include <stop_token>
 #include <thread>
 #include <utility>
 
@@ -132,6 +131,15 @@ struct client::impl
             aad = local.node.id + "\n" + settings.url;
             http.emplace(settings.url, std::move(token), read_ca(settings));
         }
+        // Android NDK r28's libc++ lacks jthread. Start last, after all fallible
+        // setup, so a constructor failure never destroys a joinable thread.
+        worker = std::thread([this] { storage.run(); });
+    }
+
+    ~impl()
+    {
+        storage.stop();
+        worker.join();
     }
 
     // A different node, backend URL or token cannot load this cache. Only ciphertext reaches disk.
@@ -184,11 +192,7 @@ struct client::impl
     crypto::secret_buffer key;
     std::string aad;
     pace::io_context storage;
-    std::jthread worker{[this](std::stop_token stop)
-                        {
-                            std::stop_callback finish(stop, [this] { storage.stop(); });
-                            storage.run();
-                        }};
+    std::thread worker;
 };
 
 client::client(const config::edge_config& local)

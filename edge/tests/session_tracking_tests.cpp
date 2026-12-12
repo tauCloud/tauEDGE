@@ -3,7 +3,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
-#include <exception>
+#include <future>
 #include <memory>
 #include <string>
 #include <system_error>
@@ -374,26 +374,9 @@ TEST_CASE("sessions: two workers sharing one admission slot cannot both enter")
     };
     const auto run = [&]
     { pace::run([&](pace::io_context& io) { return pace::with_deadline(pace::deadline::after(3s), attempt(io)); }); };
-    std::exception_ptr failure;
-    std::jthread other(
-        [&]
-        {
-            try
-            {
-                run();
-            }
-            catch (...)
-            {
-                failure = std::current_exception();
-            }
-        }
-    );
+    auto other = std::async(std::launch::async, run);
     run();
-    other.join();
-    if (failure)
-    {
-        std::rethrow_exception(failure);
-    }
+    other.get();
     CHECK(accepted.load() == 1);
     CHECK(registry.totals().sessions == 1);
     CHECK(registry.totals().active == 0);

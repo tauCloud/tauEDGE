@@ -8,7 +8,6 @@
 #include <format>
 #include <map>
 #include <memory>
-#include <stop_token>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -173,13 +172,19 @@ server = "127.0.0.1:443"
 password = "test-only"
 tls = { insecure = true }
 )");
-    std::jthread thread(
-        [&](std::stop_token stop)
+
+    struct background_worker
+    {
+        pace::io_context& context;
+        std::thread thread;
+
+        ~background_worker()
         {
-            std::stop_callback finish(stop, [&] { worker.stop(); });
-            worker.run();
+            context.stop();
+            thread.join();
         }
-    );
+    } running{worker, std::thread([&] { worker.run(); })};
+
     pace::run(
         [&]() -> pace::task<void>
         {

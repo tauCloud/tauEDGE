@@ -160,6 +160,27 @@ TEST_CASE("backend policy: exact delegation and no anonymous fallback or unowned
     }
 }
 
+TEST_CASE("backend storage: failed initialization and immediate shutdown both release the ledger")
+{
+    testing::temp_directory dir;
+    auto local = config::parse(base).value();
+    local.accounting = config::accounting_config{.state_file = (dir.path() / "state.json").string()};
+    local.backend = config::backend_config{
+        .url = "https://panel.invalid/api/v1",
+        .token_file = dir.write("token", "invalid\ntoken\n").string(),
+        .enabled = true,
+    };
+    CHECK_THROWS_AS((void)backend::client(local), std::invalid_argument);
+    dir.write("token", "local-test-key\n");
+    // stop() can race run() on a short-lived node. Every new owner must reacquire
+    // the same exclusive lock without needing a delay or an event-loop tick.
+    for (unsigned i = 0; i < 16; ++i)
+    {
+        backend::client client(local);
+        CHECK_FALSE(client.cached_policy());
+    }
+}
+
 TEST_CASE("backend policy: cached credentials are encrypted and bound to the token and backend")
 {
     testing::temp_directory dir;
