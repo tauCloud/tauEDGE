@@ -23,7 +23,8 @@ inline constexpr std::size_t cookie_reply_size = 64;
 inline constexpr std::size_t transport_data_min_size = 32;
 
 /// Classify a UDP payload by WireGuard's framing alone: type byte, zero reserved bytes and the fixed
-/// (or minimum, padded-to-16) size of each message. Authentication (mac1) is checked by the session layer.
+/// or minimum size of each message. Transport padding can be truncated at the inner MTU.
+/// Authentication is checked by the session layer.
 /// Used to demultiplex WireGuard from other protocols that share one UDP port.
 [[nodiscard]] std::optional<message_type> classify(std::span<const std::byte> datagram) noexcept;
 

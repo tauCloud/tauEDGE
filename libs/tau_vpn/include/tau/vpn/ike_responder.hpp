@@ -1,0 +1,170 @@
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <optional>
+#include <span>
+#include <vector>
+
+#include <tau/vpn/esp.hpp>
+#include <tau/vpn/ike_keys.hpp>
+#include <tau/vpn/ike_sk.hpp>
+#include <tau/vpn/ikev2.hpp>
+
+namespace tau::vpn::ikev2
+{
+struct signed_octets
+{
+    std::span<const std::byte> initial_message; ///< Exact IKE_SA_INIT request or response without NAT-T marker.
+    std::span<const std::byte> peer_nonce;      ///< Nr for the initiator, Ni for the responder.
+    std::span<const std::byte> sk_p;            ///< SK_pi for the initiator, SK_pr for the responder.
+    std::span<const std::byte> id_body;         ///< Includes type and reserved bytes, excludes generic header.
+};
+
+/// RFC 7296 section 2.15 using PRF_HMAC_SHA2_256. Returns the complete method-2 AUTH body.
+/// Require a random 32..256 byte PSK and an ID_KEY_ID with 1..256 bytes. Invalid inputs throw
+/// std::invalid_argument. Verification checks the MAC, not the identity's local authorization.
+[[nodiscard]] pace::crypto::secret_buffer make_psk_auth(std::span<const std::byte> psk, const signed_octets& input);
+[[nodiscard]] bool verify_psk_auth(
+    std::span<const std::byte> psk,
+    const signed_octets& input,
+    std::span<const std::byte> auth_body
+);
+
+struct psk_peer
+{
+    std::span<const std::byte> initiator_id; ///< Expected opaque ID_KEY_ID value, without type and reserved bytes.
+    std::span<const std::byte> responder_id;
+    std::span<const std::byte> psk;
+};
+
+/// Exact tunnel-mode ESP policy for a single authenticated peer. Each SPI belongs to its receiving end.
+/// Specify two distinct unicast hosts of the same family as 4 or 16 bytes in network order.
+struct first_child_policy
+{
+    aes_gcm_16 cipher{};
+    std::uint32_t initiator_spi = 0; ///< Zero learns the inbound SPI from the authenticated peer proposal.
+    std::uint32_t responder_spi = 0;
+    std::vector<std::byte> initiator_ip;
+    std::vector<std::byte> responder_ip;
+};
+
+enum class child_send_error
+{
+    not_established,
+    invalid_packet,
+    packet_too_large,
+    rekey_required,
+};
+
+/// Actual UDP endpoints. Addresses are network-order octets and ports are host-order integers.
+struct nat_endpoints
+{
+    std::span<const std::byte> local_ip;
+    std::uint16_t local_port;
+    std::span<const std::byte> peer_ip;
+    std::uint16_t peer_port;
+};
+
+enum class handshake_event
+{
+    none,
+    child_deleted,
+    ike_deleted,
+};
+
+struct handshake_reply
+{
+    std::span<const std::byte> packet; ///< Borrowed until the next new exchange or responder destruction.
+    bool retransmission;               ///< Retransmit verbatim without repeating any side effects.
+    handshake_event event = handshake_event::none;
+};
+
+/// Serialized responder for one peer and one initial exchange. Caller allocates
+/// a fresh, unique, nonzero responder SPI and owns endpoint binding, rate limits, expiry and retransmission.
+/// Without an explicit policy the first Child SA is always declined. Invalid settings throw std::invalid_argument.
+class psk_responder
+{
+public:
+    /// Deferred binding for a shared listener. Never grant access based on pending_identity alone.
+    psk_responder(aes_gcm_16 cipher, std::uint64_t responder_spi);
+    psk_responder(
+        aes_gcm_16 cipher,
+        std::uint64_t responder_spi,
+        const psk_peer& peer,
+        std::optional<first_child_policy> child = std::nullopt
+    );
+    psk_responder(const psk_responder&) = delete;
+    psk_responder& operator=(const psk_responder&) = delete;
+
+    /// Single IKE proposal: AES-GCM-16 with the configured width, PRF_HMAC_SHA2_256 and ECP-256.
+    /// Success alone does not authenticate the initiator. Only byte-identical retries receive a cached reply.
+    [[nodiscard]] std::optional<handshake_reply> respond_init(
+        std::span<const std::byte> request,
+        std::optional<nat_endpoints> endpoints = std::nullopt
+    );
+
+    /// Absent unless the peer supplied a valid NAT detection pair and actual endpoints were available.
+    [[nodiscard]] std::optional<bool> nat_detected() const noexcept
+    {
+        return nat_detected_;
+    }
+
+    /// Only a lookup hint. Possession of SK_ei proves neither identity nor knowledge of the PSK.
+    [[nodiscard]] std::optional<std::vector<std::byte>> pending_identity(std::span<const std::byte> auth_request) const;
+    /// Bind once after INIT and before AUTH. respond_auth independently verifies this choice.
+    [[nodiscard]] bool bind_peer(const psk_peer& peer, const first_child_policy& policy);
+
+    /// Requires SK{IDi, [IDr], AUTH, SA, TSi, TSr}, message ID 1. Verifies the configured identity and PSK,
+    /// then accepts only an exact match for the optional ESP proposal and both host selectors.
+    /// The first well-formed authenticated SK for the expected exchange consumes the attempt even if peer AUTH fails.
+    [[nodiscard]] std::optional<handshake_reply> respond_auth(std::span<const std::byte> request);
+
+    /// Empty authenticated requests (DPD) and single IKE/ESP deletes. Message IDs start at 2.
+    /// Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
+    [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
+
+    [[nodiscard]] bool has_child() const noexcept
+    {
+        return child_.has_value();
+    }
+
+    /// Responder to initiator. Check the inner IP packet before consuming an ESP sequence number.
+    [[nodiscard]] std::expected<std::vector<std::byte>, child_send_error> seal_ip(std::span<const std::byte> packet);
+
+    /// Initiator to responder. Authenticate and reject replays before checking the exact inner IP pair.
+    [[nodiscard]] std::optional<std::vector<std::byte>> open_ip(std::span<const std::byte> packet);
+
+private:
+    struct child_pair
+    {
+        esp::inbound_sa inbound;
+        esp::outbound_sa outbound;
+    };
+
+    void configure(const psk_peer& peer, std::optional<first_child_policy> child);
+    [[nodiscard]] std::optional<sk_message> open_auth(std::span<const std::byte> request) const;
+
+    aes_gcm_16 cipher_;
+    std::uint64_t spi_r_;
+    std::uint64_t spi_i_ = 0;
+    pace::crypto::secret_buffer idi_;
+    pace::crypto::secret_buffer idr_;
+    pace::crypto::secret_buffer psk_;
+    ike_keys keys_;
+    std::vector<std::byte> ni_;
+    std::vector<std::byte> nr_;
+    std::vector<std::byte> init_request_;
+    std::vector<std::byte> init_response_;
+    std::vector<std::byte> auth_request_;
+    std::vector<std::byte> auth_response_;
+    bool attempted_ = false;
+    std::optional<first_child_policy> policy_;
+    std::optional<child_pair> child_;
+    std::optional<bool> nat_detected_;
+    std::optional<sk_sender> sender_;
+    std::uint32_t next_message_id_ = 2;
+    std::vector<std::byte> info_request_;
+    std::vector<std::byte> info_response_;
+};
+} // namespace tau::vpn::ikev2
