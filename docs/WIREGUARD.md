@@ -160,3 +160,15 @@ PersistentKeepalive = 25
 cd scripts/wireguard-interop
 TAUEDGE_BIN=/absolute/path/to/tauedge go test -mod=readonly -count=1 -timeout 50s -v .
 ```
+
+## Linux 内核对端验收
+
+[内核互通脚本](../scripts/e2e_wireguard_kernel.py)需要 Linux 内核 WireGuard、IPv6、Python 3.12 或更高版本，以及 `iproute2`、`wireguard-tools`、`iputils-ping` 和 `util-linux`。请在允许创建网络命名空间的隔离测试机上使用可信的完整版构建，在仓库根目录执行。
+
+```sh
+sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py /absolute/path/to/tauedge
+```
+
+脚本先创建只有回环接口的临时网络命名空间，再启动节点并创建两个内核 WireGuard 接口。两个接口分别移入单独的客户端空间，外层 UDP 留在最初的测试空间内。脚本只在客户端空间添加到对方的 IPv4 和 IPv6 主机路由，无需外网、系统转发或宿主机路由变更。
+
+每次运行生成临时密钥和独立的设备 PSK。两端完成握手后，分别向对端发送小包和恰好达到 1420 字节内层 MTU 的双栈 ICMP 包。脚本会检查节点能否正常停机，退出时释放命名空间和临时目录。测试限时 60 秒，缺少内核支持或权限会报错。此项只覆盖同账号内两台设备的直连地址转发。

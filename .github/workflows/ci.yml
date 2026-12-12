@@ -46,9 +46,11 @@ jobs:
         with:
           xmake-version: latest
           actions-cache-folder: .xmake-cache
-      - name: Install GCC 14
+      - name: Install GCC 14 and kernel WireGuard test tools
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y g++-14
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
@@ -83,6 +85,13 @@ jobs:
           export TAUEDGE_BIN="$PWD/$binary"
           cd scripts/wireguard-interop
           go test -mod=readonly -count=1 -timeout 50s -v .
+      - name: WireGuard kernel peers (isolated Linux network namespaces)
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
       - name: IKEv2 NAT-T, PSK and ESP forwarding (POSIX loopback)
         if: runner.os != 'Windows'
         timeout-minutes: 3
