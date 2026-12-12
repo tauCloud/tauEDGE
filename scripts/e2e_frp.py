@@ -6,7 +6,9 @@ import concurrent.futures
 import contextlib
 import http.client
 import os
+import queue
 import secrets
+import select
 import shutil
 import signal
 import socket
@@ -30,10 +32,35 @@ WEB_PATH = "/echo/bytes?value=123"
 
 class Echo(socketserver.BaseRequestHandler):
     def handle(self):
-        self.request.settimeout(120 if self.server.keepalive else 5)
+        # The caller waits for this signal before opening any other visitors.
+        if self.server.resume is not None and not self.server.received.is_set():
+            self.request.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+            self.server.received.set()
+            if not self.server.resume.wait(15):
+                return
+        self.request.settimeout(120 if self.server.keepalive else 15 if self.server.resume else 5)
         while data := self.request.recv(65536):
             self.server.received.set()
             self.request.sendall(data)
+
+
+class Transport(socketserver.BaseRequestHandler):
+    """Forward opaque TLS over loopback so the test can interrupt the shared TCP connection."""
+
+    def handle(self):
+        with socket.create_connection((HOST, self.server.endpoint), timeout=5) as upstream:
+            self.server.connections.put(self.request)
+            peers = {upstream: self.request, self.request: upstream}
+            readers = list(peers)
+            try:
+                while True:
+                    for source in select.select(readers, [], [])[0]:
+                        data = source.recv(65536)
+                        if not data:
+                            return
+                        peers[source].sendall(data)
+            except ConnectionError:
+                return
 
 
 class EchoDatagram(socketserver.BaseRequestHandler):
@@ -79,8 +106,11 @@ def ports(network):
         return result
 
 
-def configure(root, edge_server, network, service, failure, mux):
+def configure(root, edge_server, network, service, failure, mux, relay):
     endpoint, published, spare = ports(network)
+    if relay:
+        relay.endpoint = endpoint
+    dial = relay.server_address[1] if relay else endpoint
     requested = spare if failure == "port" else published
     handoff = spare if edge_server and network in WEB else published
     server_name = "wrong.invalid" if failure == "hostname" else "localhost"
@@ -105,7 +135,7 @@ tag = "echo"
 protocol = "frp"
 role = "{edge_role}"
 network = "{network}"
-endpoint = "{HOST}:{endpoint}"
+endpoint = "{HOST}:{endpoint if edge_server else dial}"
 local = "{HOST}:{handoff if edge_server else service}"
 token_file = "{edge_role}.token"
 """
@@ -132,7 +162,7 @@ key_path = "example.key"
 """
         frp += f"""
 serverAddr = "{HOST}"
-serverPort = {endpoint}
+serverPort = {dial}
 loginFailExit = false
 transport.protocol = "tcp"
 transport.wireProtocol = "v1"
@@ -212,12 +242,12 @@ def process(binary, root, role, edge):
         raise RuntimeError(f"{binary.name} exited with code {proc.returncode}")
 
 
-def wait_log(root, role, marker, *peers):
+def wait_log(root, role, marker, *peers, count=1):
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         if any(peer.poll() is not None for peer in peers):
             raise RuntimeError(f"a process exited before {role} reported {marker!r}")
-        if marker in (root / f"{role}.log").read_text(errors="replace"):
+        if (root / f"{role}.log").read_text(errors="replace").count(marker) >= count:
             return
         time.sleep(0.025)
     raise RuntimeError(f"timed out waiting for {role} to report {marker!r}")
@@ -225,14 +255,63 @@ def wait_log(root, role, marker, *peers):
 
 def exchange_tcp(stream, payload):
     stream.sendall(payload)
-    reply = bytearray()
-    while len(reply) < len(payload):
-        chunk = stream.recv(len(payload) - len(reply))
+    expect_tcp(stream, payload)
+
+
+def expect_tcp(stream, payload):
+    remaining = memoryview(payload)
+    while remaining:
+        chunk = stream.recv(min(65536, len(remaining)))
         if not chunk:
             raise ConnectionError("stream closed before the full echo")
-        reply.extend(chunk)
-    if reply != payload:
-        raise RuntimeError("concurrent streams mixed or corrupted")
+        if chunk != remaining[:len(chunk)]:
+            raise RuntimeError("concurrent streams mixed or corrupted")
+        remaining = remaining[len(chunk):]
+
+
+def interrupt_mux(port, echo, relay):
+    with contextlib.ExitStack() as stack:
+        slow = stack.enter_context(socket.create_connection((HOST, port), timeout=12))
+        slow.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+        if not echo.received.wait(5):
+            raise RuntimeError("slow stream did not reach the origin")
+        other = stack.enter_context(socket.create_connection((HOST, port), timeout=5))
+        exchange_tcp(other, b"before backpressure")
+        # Wait until the visitor's TCP send buffer actually stalls. The amount
+        # accepted depends on OS buffers and the version of the peer.
+        payload = bytearray()
+        slow.settimeout(0.3)
+        while len(payload) < 32 * 1024 * 1024:
+            chunk = secrets.token_bytes(65536)
+            try:
+                sent = slow.send(chunk)
+            except socket.timeout:
+                break
+            if not sent:
+                raise ConnectionError("slow stream closed before backpressure")
+            payload.extend(chunk[:sent])
+        else:
+            raise RuntimeError("slow reader did not exert backpressure after 32 MiB")
+        if len(payload) < 256 * 1024:
+            raise RuntimeError("writer stalled before filling the initial yamux window")
+        exchange_tcp(other, b"existing stream during backpressure")
+        with socket.create_connection((HOST, port), timeout=5) as new:
+            exchange_tcp(new, b"new stream during backpressure")
+        echo.resume.set()
+        slow.settimeout(8)
+        expect_tcp(slow, payload)
+        exchange_tcp(slow, b"restored flow control")
+        transport = relay.connections.get(timeout=1)
+        if not relay.connections.empty():
+            raise RuntimeError("the streams did not share a single transport")
+        transport.shutdown(socket.SHUT_RDWR)
+        for stream in (slow, other):
+            stream.settimeout(5)
+            try:
+                if stream.recv(1):
+                    raise RuntimeError("old stream received unexpected data after disconnect")
+            except ConnectionResetError:
+                pass
 
 
 def concurrent_echo(network, port, mux):
@@ -328,8 +407,8 @@ def denied(network, port):
     raise RuntimeError("traffic passed through a rejected registration")
 
 
-def run_pair(binary, frp, root, echo, edge_server, network, failure, mux):
-    published, requested, handoff = configure(root, edge_server, network, echo.server_address[1], failure, mux)
+def run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay):
+    published, requested, handoff = configure(root, edge_server, network, echo.server_address[1], failure, mux, relay)
     server = binary if edge_server else frp / "frps"
     client = frp / "frpc" if edge_server else binary
     with process(server, root, "server", edge_server) as listener:
@@ -338,7 +417,12 @@ def run_pair(binary, frp, root, echo, edge_server, network, failure, mux):
             registered = "start proxy success" if edge_server else f"frp {network} service registered"
             if not failure:
                 wait_log(root, "client", registered, listener, dialer)
-                if echo.keepalive:
+                if relay:
+                    interrupt_mux(published, echo, relay)
+                    wait_log(root, "client", registered, listener, dialer, count=2)
+                    with socket.create_connection((HOST, published), timeout=5) as fresh:
+                        exchange_tcp(fresh, b"fresh stream after automatic re-registration")
+                elif echo.keepalive:
                     with socket.create_connection((HOST, published), timeout=6) as stream:
                         exchange_tcp(stream, b"before idle")
                         # Cross three yamux ping intervals and the non-multiplexed control deadline.
@@ -376,7 +460,18 @@ def run_pair(binary, frp, root, echo, edge_server, network, failure, mux):
                 raise RuntimeError("peer stopped during the test")
 
 
-def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=False):
+@contextlib.contextmanager
+def serve(server):
+    worker = threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True)
+    worker.start()
+    try:
+        yield
+    finally:
+        server.shutdown()
+        worker.join()
+
+
+def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=False, interrupt=False):
     if network in WEB:
         service, handler = ThreadingHTTPServer, EchoWeb
     elif network == "udp":
@@ -386,15 +481,22 @@ def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=Fa
     with tempfile.TemporaryDirectory(prefix="tauedge-frp-") as directory, service((HOST, 0), handler) as echo:
         root = Path(directory)
         echo.received = threading.Event()
+        echo.resume = threading.Event() if interrupt else None
         echo.keepalive = keepalive
         echo.tls = None
         if network == "https":
             echo.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             echo.tls.load_cert_chain(ORIGIN_TLS / "localhost.pem", ORIGIN_TLS / "localhost.key")
-        worker = threading.Thread(target=echo.serve_forever, args=(0.05,), daemon=True)
-        worker.start()
         try:
-            run_pair(binary, frp, root, echo, edge_server, network, failure, mux)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(serve(echo))
+                relay = None
+                if interrupt:
+                    relay = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Transport))
+                    relay.connections = queue.Queue()
+                    stack.enter_context(serve(relay))
+                    stack.callback(echo.resume.set)
+                run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay)
         except Exception:
             for log in sorted(root.glob("*.log")):
                 text = log.read_text(errors="replace")
@@ -402,9 +504,6 @@ def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=Fa
                     text = text.replace(key.read_text().strip(), "[redacted]")
                 print(log.name, text[-2000:])
             raise
-        finally:
-            echo.shutdown()
-            worker.join()
 
 
 def main():
@@ -428,6 +527,8 @@ def main():
         for network in ("tcp", "udp", *WEB):
             exercise(binary, frp, edge_server, network, None, mux=True)
             print(f"PASS {direction} {network}: default frp TCP multiplexing")
+        exercise(binary, frp, edge_server, "tcp", None, mux=True, interrupt=True)
+        print(f"PASS {direction} tcp: isolated backpressure and re-registered after shared transport loss")
         exercise(binary, frp, edge_server, "tcp", "token", mux=True)
         print(f"PASS {direction} tcp: rejected invalid token with multiplexing")
         for network in ("tcp", "udp"):
