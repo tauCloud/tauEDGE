@@ -8,8 +8,8 @@
 
 namespace tau::edge
 {
-/// A listener of a node, whatever its protocol: what edge/node starts, stops and asks for its address. The local
-/// proxy inbounds (proxy_inbound) and the protocol servers (anytls, vless, hysteria2) implement it.
+/// A listener of a node, whatever its protocol: what edge/node starts, stops and asks for its address. The Gateway
+/// forwarders, local proxy inbounds (proxy_inbound) and the protocol servers (anytls, vless, hysteria2) implement it.
 class inbound
 {
 public:
@@ -20,8 +20,8 @@ public:
     virtual pace::task<void> run() = 0;
     /// Ends run(); before run(), makes it return at once. Thread-safe.
     virtual void stop() noexcept = 0;
-    /// The bound address and actual port: TCP, or UDP for a QUIC inbound. Throws std::system_error once the listener
-    /// is closed (after run()).
+    /// The bound address and actual port: TCP, or UDP for datagram and QUIC inbounds. Throws std::system_error once the
+    /// listener is closed (after run()).
     [[nodiscard]] virtual target bound_address() const = 0;
     /// The inbound's tag (session_meta::inbound_tag of its sessions).
     [[nodiscard]] virtual const std::string& tag() const noexcept = 0;

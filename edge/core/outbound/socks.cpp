@@ -17,9 +17,7 @@
 #include <edge/core/outbound/proxy_io.hpp>
 #include <edge/core/outbound/socks.hpp>
 
-// The SOCKS5 client handshake and UDP association run here over any stream and datagram session, with PACE's public
-// frame codecs: PACE's own client (pace::proxy::open, chain, udp_association) dials its own TCP socket and UDP socket
-// and cannot run over a detour outbound (TabNahida/PACE#48).
+// The SOCKS5 handshake and UDP association run over the selected detour using PACE wire codecs.
 
 namespace tau::edge
 {
@@ -326,7 +324,10 @@ pace::task<std::unique_ptr<datagram_session>> associate(
     {
         failure = std::current_exception();
     }
-    control.transport->close();
+    if (control.transport)
+    {
+        control.transport->close();
+    }
     std::rethrow_exception(failure);
 }
 

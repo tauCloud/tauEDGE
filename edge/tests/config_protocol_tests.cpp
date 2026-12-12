@@ -106,7 +106,7 @@ max_time_difference = "90s"
 tag = "vless-tls"
 type = "vless"
 listen = "127.0.0.1:8444"
-users = [{{ uuid = "5783a3e7-e373-51cd-8642-c83782b807c5" }}]
+users = [{{ uuid = "5783a3e7-e373-51cd-8642-c83782b807c5", flow = "xtls-rprx-vision" }}]
 
 [inbound.tls]
 {0}
@@ -143,6 +143,7 @@ type = "vless"
 server = "192.0.2.1"
 server_port = 443
 uuid = "b831381d-6324-4d53-ad4f-8cda48b30811"
+flow = "xtls-rprx-vision"
 packet_encoding = "none"
 detour = "direct"
 tls = {{ enabled = true, server_name = "proxy.example.com", insecure = true }}
@@ -197,6 +198,7 @@ tls = {{ server_name = "proxy.example.com", insecure = true }}
     CHECK(vless.fallback->port == 8080);
     const auto vless_tls = node::make_vless_inbound_options(inbounds[2]);
     CHECK(vless_tls.tls);
+    CHECK(vless_tls.server.users.front().flow == "xtls-rprx-vision");
     CHECK_FALSE(vless_tls.reality);
     CHECK_FALSE(vless_tls.fallback);
 
@@ -222,6 +224,7 @@ tls = {{ server_name = "proxy.example.com", insecure = true }}
 
     const auto vless_out = node::make_vless_options(outbounds[2]);
     CHECK(vless_out.server.port == 443);
+    CHECK(vless_out.flow == "xtls-rprx-vision");
     CHECK(vless_out.packet_encoding == tau::proxy::vless::packet_encoding::none);
     CHECK(vless_out.tls.enabled);
     CHECK(vless_out.tls.insecure);
@@ -252,6 +255,28 @@ tls = {{ server_name = "proxy.example.com", insecure = true }}
     CHECK(*again == *parsed);
 }
 
+TEST_CASE("protocol config: Vision cannot run on an unencrypted VLESS connection")
+{
+    const auto problems = problems_of(with_header(R"(
+[[inbound]]
+tag = "plain"
+type = "vless"
+listen = "127.0.0.1:0"
+users = [{ uuid = "bob", flow = "xtls-rprx-vision" }]
+tls = { enabled = false }
+
+[[outbound]]
+tag = "plain-out"
+type = "vless"
+server = "127.0.0.1:443"
+uuid = "bob"
+flow = "xtls-rprx-vision"
+tls = { server_name = "localhost" }
+)"));
+    CHECK(has_problem(problems, "inbound[0].users[0].flow"));
+    CHECK(has_problem(problems, "outbound[0].flow"));
+}
+
 TEST_CASE("protocol config: inbound problems are located and explained")
 {
     auto problems = problems_of(with_header(R"(
@@ -269,7 +294,8 @@ type = "vless"
 listen = "127.0.0.1:443"
 users = [{ uuid = "this string is longer than thirty bytes" }, { password = "p" },
          { uuid = "b831381d-6324-4d53-ad4f-8cda48b30811", flow = "xtls-rprx-vision" },
-         { uuid = "b831381d-6324-4d53-ad4f-8cda48b30811", flow = "xtls-rprx-direct" }]
+         { uuid = "b831381d-6324-4d53-ad4f-8cda48b30811", flow = "xtls-rprx-direct" },
+         { uuid = "b831381d-6324-0000-ad4f-8cda48b30811" }]
 fallback = "nowhere"
 padding_scheme = ["stop=1"]
 
@@ -323,10 +349,11 @@ up_mbps = 10
     CHECK(has_problem(problems, "inbound[0].padding_scheme"));
     CHECK(message_at(problems, "inbound[0].fallback") == "not used by anytls inbounds");
     // vless
+    CHECK(message_at(problems, "inbound[1].users[4].uuid") == "the same id as another user");
     CHECK(message_at(problems, "inbound[1].users[0].uuid") == "a UUID, or a string of 1-30 bytes");
     CHECK(message_at(problems, "inbound[1].users[1].uuid") == "required");
     CHECK(has_problem(problems, "inbound[1].users[1].password"));
-    CHECK(message_at(problems, "inbound[1].users[2].flow").find("PACE#56") != std::string::npos);
+    CHECK_FALSE(has_problem(problems, "inbound[1].users[2].flow")); // Vision is valid with TLS.
     CHECK(message_at(problems, "inbound[1].users[3].uuid") == "the same id as another user");
     CHECK(message_at(problems, "inbound[1].users[3].flow").starts_with("unknown flow"));
     CHECK(has_problem(problems, "inbound[1].fallback"));
@@ -400,8 +427,8 @@ hop_interval = "5s"
     CHECK(message_at(problems, "outbound[0].username") == "not used by anytls outbounds");
     CHECK(has_problem(problems, "outbound[0].idle_session_timeout"));
     CHECK(message_at(problems, "outbound[0].tls.enabled") == "anytls always runs over TLS");
-    CHECK(message_at(problems, "outbound[0].tls.reality") == "the REALITY client is not available yet (M5)");
-    CHECK(message_at(problems, "outbound[1].flow").find("M5") != std::string::npos);
+    CHECK(message_at(problems, "outbound[0].tls.reality") == "the REALITY client is not available yet");
+    CHECK(message_at(problems, "outbound[1].flow").find("tls.enabled = true") != std::string::npos);
     CHECK(message_at(problems, "outbound[1].packet_encoding").starts_with("unknown packet encoding"));
     CHECK(message_at(problems, "outbound[1].obfs") == "not used by vless outbounds");
     CHECK(message_at(problems, "outbound[2].uuid") == "required");

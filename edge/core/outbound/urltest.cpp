@@ -144,7 +144,7 @@ struct urltest_state
     std::vector<measurement> results; ///< By member index, guarded by `mutex`.
 
     std::atomic<bool> loop_running{false};
-    std::atomic<bool> stopped{false};
+    pace::cancellation_source stop;
     std::atomic<clock::rep> last_used{0};
 
     /// sing-box's choice: keep the current member unless one is faster by more than the tolerance; the first member
@@ -311,6 +311,21 @@ pace::task<void> check_members(std::shared_ptr<urltest_state> state, bool force)
     state->reselect();
 }
 
+pace::task<void> probe_loop(const std::shared_ptr<urltest_state>& state)
+{
+    for (;;)
+    {
+        co_await check_members(state, false);
+        co_await pace::sleep_for(state->options.interval);
+        const auto idle = clock::now() - clock::time_point(clock::duration(state->last_used.load()));
+        if (idle >= state->options.idle_timeout)
+        {
+            log::debug("urltest \"{}\": idle, measuring stops", state->tag);
+            co_return;
+        }
+    }
+}
+
 /// The measuring loop (see urltest_outbound): a root task, so it never throws.
 pace::task<void> run_loop(std::shared_ptr<urltest_state> state)
 {
@@ -326,17 +341,7 @@ pace::task<void> run_loop(std::shared_ptr<urltest_state> state)
 
     try
     {
-        while (!state->stopped.load(std::memory_order_acquire))
-        {
-            co_await check_members(state, false);
-            co_await pace::sleep_for(state->options.interval);
-            const auto idle = clock::now() - clock::time_point(clock::duration(state->last_used.load()));
-            if (idle >= state->options.idle_timeout)
-            {
-                log::debug("urltest \"{}\": idle, measuring stops", state->tag);
-                break;
-            }
-        }
+        co_await pace::with_cancellation(state->stop.token(), probe_loop(state));
     }
     catch (...)
     {
@@ -347,6 +352,10 @@ pace::task<void> run_loop(std::shared_ptr<urltest_state> state)
 /// Marks the group used and starts the measuring loop on the caller's context when none runs.
 void touch(const std::shared_ptr<urltest_state>& state)
 {
+    if (state->stop.token().cancelled())
+    {
+        return;
+    }
     state->last_used.store(clock::now().time_since_epoch().count(), std::memory_order_relaxed);
     if (!state->loop_running.exchange(true, std::memory_order_acq_rel))
     {
@@ -405,8 +414,13 @@ urltest_outbound::urltest_outbound(std::string tag, std::vector<outbound*> membe
 
 urltest_outbound::~urltest_outbound()
 {
-    // A sleeping loop holds the state; it wakes, sees this and ends without touching the members.
-    state_->stopped.store(true, std::memory_order_release);
+    (void)try_retire();
+}
+
+bool urltest_outbound::try_retire() noexcept
+{
+    state_->stop.request_cancellation();
+    return !state_->loop_running.load(std::memory_order_acquire);
 }
 
 std::string_view urltest_outbound::tag() const noexcept

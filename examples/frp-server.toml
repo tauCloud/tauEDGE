@@ -1,0 +1,21 @@
+# Local demo only. Replace the public demo certificate, key and token before deploying.
+[node]
+id = "gateway-demo"
+services = ["gateway", "tunnel"]
+
+# Visitors enter through the Gateway. Only trusted processes may share this host.
+[[inbound]]
+tag = "public"
+type = "tcp"
+listen = "127.0.0.1:18080"
+target = "127.0.0.1:18081"
+
+[[tunnel]]
+protocol = "frp"
+tag = "home"
+role = "server"
+endpoint = "127.0.0.1:18443"
+local = "127.0.0.1:18081"
+token_file = "tls/example-tunnel.token"
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"

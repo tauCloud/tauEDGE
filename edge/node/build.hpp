@@ -21,6 +21,7 @@
 #include <vector>
 
 #include <edge/config/config.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
 #include <edge/core/inbound/anytls.hpp>
 #include <edge/core/inbound/hysteria2.hpp>
 #include <edge/core/inbound/proxy_inbound.hpp>
@@ -29,8 +30,9 @@
 #include <edge/core/outbound/http.hpp>
 #include <edge/core/outbound/hysteria2.hpp>
 #include <edge/core/outbound/socks.hpp>
-#include <edge/core/outbound/urltest.hpp>
 #include <edge/core/outbound/vless.hpp>
+#endif
+#include <edge/core/outbound/urltest.hpp>
 #include <edge/route/dns_client.hpp>
 #include <edge/route/router.hpp>
 
@@ -43,7 +45,7 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
 [[nodiscard]] bool is_proxy_inbound(const config::inbound_config& inbound) noexcept;
 /// Whether it is a protocol server (anytls, vless, hysteria2).
 [[nodiscard]] bool is_protocol_inbound(const config::inbound_config& inbound) noexcept;
-/// Whether the node runs a listener for it: a local proxy or a protocol server.
+/// Whether the node runs a listener for it: a gateway forwarder, local proxy or protocol server.
 [[nodiscard]] bool is_listener_inbound(const config::inbound_config& inbound) noexcept;
 
 /// A configured duration (validate() checked it), or `fallback` when unset. Throws std::invalid_argument for an
@@ -82,6 +84,7 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
     outbound* default_detour
 );
 
+#ifndef TAUEDGE_GATEWAY_ONLY
 /// A mixed/socks/http inbound's options: listen address (port 0 picks one), users, udp (default true),
 /// handshake_timeout (default 10 s).
 [[nodiscard]] proxy_inbound_options make_proxy_inbound_options(const config::inbound_config& inbound);
@@ -122,6 +125,7 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
 [[nodiscard]] socks_options make_socks_options(const config::outbound_config& outbound);
 /// An http outbound's options (server, credentials, tls, connect_timeout).
 [[nodiscard]] http_options make_http_options(const config::outbound_config& outbound);
+#endif
 /// A urltest outbound's options: url, interval and tolerance, with urltest_options' defaults (sing-box's) for what
 /// the configuration leaves unset.
 [[nodiscard]] urltest_options make_urltest_options(const config::outbound_config& outbound);

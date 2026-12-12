@@ -26,6 +26,7 @@ edge::network parse_network(const std::string& text)
     throw std::invalid_argument(std::format("unknown network \"{}\"", text));
 }
 
+#ifndef TAUEDGE_GATEWAY_ONLY
 target make_target(const config::outbound_config& outbound)
 {
     if (!outbound.server)
@@ -45,6 +46,7 @@ std::chrono::milliseconds connect_timeout(const config::outbound_config& outboun
     return duration_or(outbound.connect_timeout, std::chrono::seconds(10));
 }
 
+#endif
 std::optional<query_strategy> strategy_of(const std::optional<std::string>& text)
 {
     if (!text)
@@ -59,6 +61,16 @@ std::optional<query_strategy> strategy_of(const std::optional<std::string>& text
     return strategy;
 }
 } // namespace
+
+bool is_protocol_inbound(const config::inbound_config& inbound) noexcept
+{
+    return inbound.type == "anytls" || inbound.type == "vless" || inbound.type == "hysteria2";
+}
+
+bool is_listener_inbound(const config::inbound_config& inbound) noexcept
+{
+    return config::is_gateway_inbound(inbound) || is_proxy_inbound(inbound) || is_protocol_inbound(inbound);
+}
 
 bool is_proxy_inbound(const config::inbound_config& inbound) noexcept
 {
@@ -127,6 +139,8 @@ route::rule_condition make_rule_condition(const config::route_rule_config& rule)
     condition.source_port = rule.source_port.value_or(std::vector<std::uint16_t>{});
     condition.source_port_range = list_or_empty(rule.source_port_range);
     condition.user = list_or_empty(rule.user);
+    condition.account_id = list_or_empty(rule.account_id);
+    condition.device_id = list_or_empty(rule.device_id);
     condition.protocol = list_or_empty(rule.protocol);
     return condition;
 }
@@ -190,7 +204,10 @@ route::router_options make_router_options(const config::edge_config& config)
     options.sniff = make_sniff_options(config, nullptr);
     for (const auto& inbound : config.inbound)
     {
-        options.inbound_sniff.emplace(inbound.tag, make_sniff_options(config, &inbound));
+        options.inbound_sniff.emplace(
+            inbound.tag,
+            config::is_publishing_inbound(inbound) ? route::sniff_options{} : make_sniff_options(config, &inbound)
+        );
     }
     if (route.resolve_strategy && *route.resolve_strategy != "never")
     {
@@ -276,6 +293,7 @@ std::optional<route::dns_client_options> make_dns_options(
     return options;
 }
 
+#ifndef TAUEDGE_GATEWAY_ONLY
 proxy_inbound_options make_proxy_inbound_options(const config::inbound_config& inbound)
 {
     auto listen = config::parse_listen(inbound.listen);
@@ -320,6 +338,7 @@ http_options make_http_options(const config::outbound_config& outbound)
     return options;
 }
 
+#endif
 urltest_options make_urltest_options(const config::outbound_config& outbound)
 {
     urltest_options options;

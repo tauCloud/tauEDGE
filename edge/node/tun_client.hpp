@@ -1,6 +1,6 @@
 #pragma once
 
-// The desktop TUN client ("global mode", PLAN §14 M4): creates the device from the [[inbound]] type = "tun" section,
+// The desktop TUN client ("global mode", PLAN §6): creates the device from the [[inbound]] type = "tun" section,
 // runs the TUN inbound engine(s) with the node's session handler, tracks the physical interface the direct
 // outbounds' sockets must leave through as the network changes, and on the way out closes the device, which removes
 // its routes and restores the system's DNS settings. Linux, macOS, Windows and FreeBSD; Android and iOS get their

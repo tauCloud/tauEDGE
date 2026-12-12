@@ -21,6 +21,7 @@ if is_plat("android") then
     add_cxflags("-fPIC")
 end
 
+option("gateway_only", {default = false, showmenu = true, description = "Build only the edge gateway and its tests"})
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer targets (clang)"})
 
@@ -40,4 +41,21 @@ if has_config("tests") then
     add_requires("doctest")
 end
 
-includes("libs/tau_tun", "libs/tau_proxy", "libs/tau_vpn", "edge", "apps/tauedge", "apps/libtauedge")
+if has_config("gateway_only") then
+    add_defines("TAUEDGE_GATEWAY_ONLY")
+    -- The config parser needs the endpoint codec. Direct egress uses IP addresses and OS interface binding.
+    -- Compile only those files, without the protocol clients, TUN device or TCP/IP stack.
+    target("tauedge_addresses")
+        set_kind("static")
+        add_includedirs("libs/tau_tun/include", "libs/tau_proxy/include", {public = true})
+        add_files("libs/tau_proxy/src/address.cpp", "libs/tau_tun/src/address.cpp",
+                  "libs/tau_tun/src/prefix.cpp", "libs/tau_tun/src/route*.cpp")
+        if is_plat("windows", "mingw") then
+            add_syslinks("iphlpapi", "advapi32", "ws2_32", {public = true})
+            add_defines("_WIN32_WINNT=0x0A00")
+        end
+    target_end()
+    includes("edge", "apps/tauedge")
+else
+    includes("libs/tau_tun", "libs/tau_proxy", "libs/tau_vpn", "edge", "apps/tauedge", "apps/libtauedge")
+end

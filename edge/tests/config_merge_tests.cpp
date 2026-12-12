@@ -256,6 +256,17 @@ TEST_CASE("conf.d: missing files and directories")
     CHECK(filename(missing.error().front().file) == "absent.toml");
 }
 
+TEST_CASE("conf.d: a listing failure does not silently load the main file alone")
+{
+    temp_directory dir;
+    const auto main = dir.write("tauedge.toml", main_file);
+    const auto wrong_type = dir.write("conf.d", "not a directory");
+    const auto result = load(main);
+    REQUIRE_FALSE(result);
+    REQUIRE_FALSE(result.error().empty());
+    CHECK(result.error().front().file == wrong_type.string());
+}
+
 TEST_CASE("parse_sources merges in memory and runs the extra checks only on a valid result")
 {
     const std::vector<source> sources = {

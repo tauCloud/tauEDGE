@@ -11,6 +11,7 @@
 #include "outbound_test_support.hpp"
 #include "protocol_test_support.hpp"
 
+#include <array>
 #include <chrono>
 #include <format>
 #include <fstream>
@@ -32,7 +33,9 @@
 #include <edge/core/outbound/socks.hpp>
 #include <edge/core/outbound/vless.hpp>
 #include <edge/node/node.hpp>
+#include <edge/node/pipeline.hpp>
 #include <tau/proxy/vless/client.hpp>
+#include <tau/proxy/vless/protocol.hpp>
 
 using namespace std::chrono_literals;
 using namespace tau::edge::testing;
@@ -306,6 +309,88 @@ TEST_CASE("vless inbound and outbound: plain TCP and TLS, TCP and XUDP and the u
     );
 }
 
+TEST_CASE("vless UDP bounds the wait for the first datagram and replays empty and maximum-size packets")
+{
+    struct first_packet_handler final : tau::edge::session_handler
+    {
+        std::vector<bytes> packets;
+
+        pace::task<void> handle_stream(tau::edge::session_meta, std::unique_ptr<tau::edge::stream>) override
+        {
+            FAIL("unexpected TCP session");
+            co_return;
+        }
+
+        pace::task<void> handle_datagram(
+            tau::edge::session_meta meta,
+            std::unique_ptr<tau::edge::datagram_session> client
+        ) override
+        {
+            bytes payload(tau::proxy::vless::max_packet_size);
+            const auto first = co_await client->receive(payload);
+            CHECK(first.peer == meta.destination);
+            payload.resize(first.size);
+            packets.push_back(std::move(payload));
+            client->close();
+        }
+    };
+
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto id = *tau::proxy::uuid::parse_id("alice");
+            tau::edge::vless_inbound_options options;
+            options.listener.tag = "vless-in";
+            options.listener.handshake_timeout = 250ms;
+            options.server.users = {{.name = "alice", .id = id, .flow = ""}};
+            first_packet_handler handler;
+            tau::edge::vless_inbound inbound(io, std::move(options), handler);
+            co_await serving(
+                inbound,
+                [&]() -> pace::task<void>
+                {
+                    tau::proxy::vless::request_header header;
+                    header.id = id;
+                    header.command = tau::proxy::vless::command::udp;
+                    header.target = tau::edge::detail::to_destination({"127.0.0.1", 53});
+                    bytes request;
+                    tau::proxy::vless::encode_request(request, header);
+                    std::array<std::byte, 1> response{};
+                    // Authentication has finished. With no packet, only the first-datagram deadline can close it.
+                    auto silent = co_await pace::tcp::connect(inbound.local_endpoint());
+                    co_await silent.write_all(request);
+                    co_await pace::with_deadline(
+                        pace::deadline::after(3s),
+                        [&]() -> pace::task<void>
+                        {
+                            while (inbound.spawned_sessions() == 0)
+                            {
+                                co_await pace::yield();
+                            }
+                            CHECK((co_await silent.read_some(response)) == 0);
+                        }
+                    );
+                    CHECK(handler.packets.empty());
+                    for (const auto size : {std::size_t{0}, tau::proxy::vless::max_packet_size})
+                    {
+                        const bytes packet(size, std::byte{0x5a});
+                        auto frame = request;
+                        tau::proxy::vless::encode_packet(frame, packet);
+                        auto client = co_await pace::tcp::connect(inbound.local_endpoint());
+                        co_await client.write_all(frame);
+                        CHECK(
+                            (co_await pace::with_deadline(pace::deadline::after(3s), client.read_some(response))) == 0
+                        );
+                        REQUIRE_FALSE(handler.packets.empty());
+                        CHECK(handler.packets.back() == packet);
+                    }
+                    CHECK(handler.packets.size() == 2);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("hysteria2 inbound and outbound: sessions with user and source, TCP and UDP over QUIC")
 {
     pace::run(
@@ -471,6 +556,53 @@ TEST_CASE("node: a hysteria2 server node and a client node chained through mixed
                         [&]() -> pace::task<void>
                         { co_await through_mixed(port_of(*client, "mixed-in"), tcp_echo, udp_echo); }
                     );
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("generation: Hysteria2 over a direct detour retires while the loopback server stays live")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto echo = start_tcp_echo(io);
+            auto server = make_node(parse_valid(server_config(
+                "[[inbound]]\ntag = \"hy2-in\"\ntype = \"hysteria2\"\nlisten = \"127.0.0.1:0/udp\"\n"
+                "users = [{ name = \"carol\", password = \"carol-secret\" }]\n"
+                + server_tls()
+            )));
+            co_await with_node(
+                *server,
+                "hy2-in",
+                [&]() -> pace::task<void>
+                {
+                    auto config = parse_valid(client_config(
+                        std::format(
+                            "[[outbound]]\ntag = \"proxy\"\ntype = \"hysteria2\"\nserver = \"127.0.0.1:{}\"\n"
+                            "password = \"carol-secret\"\ndetour = \"direct\"\n{}",
+                            port_of(*server, "hy2-in"),
+                            client_tls()
+                        )
+                    ));
+                    auto old = std::make_unique<node::pipeline>(std::move(config));
+                    REQUIRE(old->requires_shutdown());
+                    {
+                        auto& proxy = dynamic_cast<tau::edge::hysteria2_outbound&>(old->outbounds().at("proxy"));
+                        REQUIRE(proxy.detour() == &old->direct());
+                        auto stream = co_await proxy.connect(tcp_session("127.0.0.1", echo));
+                        REQUIRE(co_await round_trip(*stream, "detoured") == "detoured");
+                        stream->close();
+                    }
+                    const auto deadline = std::chrono::steady_clock::now() + 5s;
+                    while (!old->try_retire())
+                    {
+                        REQUIRE(std::chrono::steady_clock::now() < deadline);
+                        co_await pace::sleep_for(1ms);
+                    }
+                    old.reset();
+                    co_await pace::yield();
                 }
             );
         }
@@ -732,6 +864,113 @@ short_id = [""]
                     }
                     CHECK(*destination.handshakes == 1);
                     CHECK(*site.handshakes == 0);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: VLESS adds and removes TLS Vision in place, keeping authenticated streams")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto echo = start_tcp_echo(io);
+            const auto udp = start_udp_echo(io);
+            const auto destination = start_tls_site(io);
+            const auto id = *tau::proxy::uuid::parse("b831381d-6324-4d53-ad4f-8cda48b30811");
+            const auto settings = [&](std::string_view flow)
+            {
+                return parse_valid(server_config(
+                    std::format(
+                        R"(
+[[inbound]]
+tag = "vision-in"
+type = "vless"
+listen = "127.0.0.1:0"
+users = [{{ name = "alice", uuid = "{}", flow = "{}" }}]
+{}
+)",
+                        id.to_string(),
+                        flow,
+                        server_tls()
+                    )
+                ));
+            };
+            auto server = make_node(settings(""));
+            co_await with_node(
+                *server,
+                "vision-in",
+                [&]() -> pace::task<void>
+                {
+                    const auto port = port_of(*server, "vision-in");
+                    const auto reload = [&](std::string_view flow) -> pace::task<void>
+                    {
+                        auto result = co_await server->apply(settings(flow));
+                        REQUIRE_MESSAGE(result.applied, result.error);
+                        CHECK(result.updated == std::vector<std::string>{"vision-in"});
+                        CHECK(result.restarted.empty());
+                        CHECK(port_of(*server, "vision-in") == port);
+                    };
+                    const auto tls12 = [&]() -> pace::task<std::error_code>
+                    {
+                        auto config = tau::edge::detail::make_client_tls_config(trusted_tls());
+                        config.version = pace::tls::protocol_version::tls12;
+                        co_return co_await failure_of(
+                            pace::tls::connect(io, std::move(config), {"127.0.0.1", port}, "localhost")
+                        );
+                    };
+                    tau::edge::vless_options options;
+                    options.server = {"127.0.0.1", port};
+                    options.id = id;
+                    options.tls = trusted_tls();
+                    tau::edge::vless_outbound ordinary("ordinary", options);
+                    auto held = co_await ordinary.connect(tcp_session("127.0.0.1", echo));
+                    CHECK(co_await round_trip(*held, "before") == "before");
+                    CHECK_FALSE(co_await tls12());
+
+                    options.flow = tau::proxy::vless::flow_vision;
+                    co_await reload(options.flow);
+                    CHECK(co_await tls12());
+                    CHECK(co_await round_trip(*held, "after") == "after");
+                    tau::edge::vless_outbound vision("vision", options);
+                    auto tunnel = co_await vision.connect(tcp_session("127.0.0.1", destination.port));
+                    pace::tls::config inside;
+                    inside.insecure_skip_verify = true;
+                    inside.version = pace::tls::protocol_version::tls13;
+                    pace::tls::stream inner(
+                        tau::edge::detail::owned_stream(std::move(tunnel)),
+                        std::move(inside),
+                        pace::tls::role::client
+                    );
+                    co_await inner.handshake("localhost");
+                    const auto exchange = [&](const std::string& payload) -> pace::task<void>
+                    {
+                        co_await pace::with_task_group(
+                            [&](pace::task_group& group) -> pace::task<void>
+                            {
+                                auto sending = group.spawn(inner.write_all(pace::as_bytes(payload)));
+                                auto reply = co_await pace::read_exact(inner, payload.size());
+                                CHECK(to_text(reply) == payload);
+                                co_await std::move(sending);
+                            }
+                        );
+                    };
+                    co_await exchange("first");
+                    co_await exchange(std::string(100000, 'x'));
+                    CHECK(*destination.handshakes == 1);
+
+                    auto xudp = co_await vision.open_datagram(udp_session("127.0.0.1", udp));
+                    co_await udp_echo_once(*xudp, udp, "xudp");
+                    options.packet_encoding = tau::proxy::vless::packet_encoding::none;
+                    tau::edge::vless_outbound plain_udp("udp", options);
+                    auto single = co_await plain_udp.open_datagram(udp_session("127.0.0.1", udp));
+                    co_await udp_echo_once(*single, udp, "udp");
+                    single->close();
+                    xudp->close();
+                    co_await reload("");
+                    CHECK_FALSE(co_await tls12());
+                    co_await exchange("still connected");
                 }
             );
         }

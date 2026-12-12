@@ -1,18 +1,25 @@
--- tauedge_core: tauEDGE-only logic (config, routing, virtual networks, gateway, accounting, backend).
--- Only this layer may use glaze. Module dependency direction: config -> core -> shared libraries + PACE.
+-- tauedge_core: the internal node runtime, routing, configuration and services.
+-- The node composes services and routing. Only edge may use glaze.
 target("tauedge_core")
     set_kind("static")
-    add_files("core/*.cpp", "config/*.cpp")
-    add_files("core/outbound/*.cpp")
-    add_files("core/inbound/*.cpp") -- local proxy inbounds: socks, http, mixed
-    add_files("core/tun/*.cpp") -- TUN inbound engine: tau_tun driven by PACE
+    add_files("core/*.cpp", "config/*.cpp", "backend/*.cpp")
+    if has_config("gateway_only") then
+        remove_files("config/protocols.cpp")
+        add_files("core/inbound/tcp_inbound.cpp")
+        add_files("core/outbound/block.cpp", "core/outbound/direct.cpp", "core/outbound/registry.cpp",
+                  "core/outbound/selector.cpp", "core/outbound/urltest.cpp", "core/outbound/proxy_io.cpp",
+                  "core/outbound/tls.cpp")
+        add_files("node/build.cpp", "node/control.cpp", "node/credentials.cpp", "node/listeners.cpp", "node/management.cpp", "node/node.cpp", "node/pipeline.cpp")
+        add_deps("tauedge_addresses", {public = true})
+    else
+        add_files("core/outbound/*.cpp", "core/inbound/*.cpp", "core/tun/*.cpp", "node/*.cpp",
+                  "services/tunnel/*.cpp", "services/vpn/*.cpp", "services/vnet/*.cpp")
+        add_deps("tau_proxy", "tau_tun", "tau_vpn", {public = true})
+    end
     add_files("route/*.cpp") -- routing rules, the router (session_handler), sniffing and the DNS client
-    add_files("node/*.cpp") -- a running node assembled from edge_config (TUN client)
+    add_files("services/gateway/*.cpp")
     -- Headers are included as <edge/<module>/<file>.hpp>.
     add_includedirs("$(projectdir)", {public = true})
-    add_deps("tau_proxy", "tau_vpn", {public = true})
-    -- The TUN engine; the direct outbound binds sockets to the egress interface with it.
-    add_deps("tau_tun", {public = true})
     add_packages("pace", "glaze", {public = true})
 target_end()
 
@@ -20,7 +27,14 @@ if has_config("tests") then
     target("tauedge_core_tests")
         set_kind("binary")
         set_default(false)
-        add_files("tests/*.cpp")
+        if has_config("gateway_only") then
+            add_files("tests/backend_*tests.cpp", "tests/account_session_tests.cpp", "tests/management_config_tests.cpp")
+            add_files("tests/main.cpp", "tests/gateway_profile_tests.cpp", "tests/node_status_tests.cpp",
+                      "tests/gateway_tests.cpp", "tests/gateway_capacity_tests.cpp", "tests/session_tracking_tests.cpp", "tests/rate_limit_tests.cpp",
+                      "tests/reverse_proxy_tests.cpp", "tests/tls_passthrough_tests.cpp", "tests/publishing_reload_tests.cpp")
+        else
+            add_files("tests/*.cpp")
+        end
         add_deps("tauedge_core")
         add_packages("doctest")
         -- MSVC needs the real <ostream> for doctest to print std::string_view values.
@@ -31,10 +45,12 @@ if has_config("tests") then
     target_end()
 end
 
--- TUN inbound engine throughput (see bench/tun_bench.cpp): device mode needs root/administrator; `memory` does not.
-target("tauedge_tun_bench")
-    set_kind("binary")
-    set_default(false)
-    add_files("bench/tun_bench.cpp")
-    add_deps("tauedge_core")
-target_end()
+if not has_config("gateway_only") then
+    -- TUN inbound engine throughput (see bench/tun_bench.cpp): device mode needs root/administrator; `memory` does not.
+    target("tauedge_tun_bench")
+        set_kind("binary")
+        set_default(false)
+        add_files("bench/tun_bench.cpp")
+        add_deps("tauedge_core")
+    target_end()
+end

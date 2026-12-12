@@ -88,6 +88,14 @@ static void test_bad_config(void)
     CHECK(node == NULL);
     CHECK(tauedge_create(valid_config, NULL) == TAUEDGE_ERROR_INVALID_ARGUMENT);
 
+    /* An explicit service list cannot turn the TUN SDK into a gateway. Legacy roles are still accepted. */
+    CHECK(tauedge_create("[node]\nid = \"edge\"\nservices = [\"gateway\"]\n", &node) == TAUEDGE_ERROR_INVALID_CONFIG);
+    CHECK(node == NULL);
+    CHECK(strstr(tauedge_last_error(), "node.services") != NULL);
+    CHECK(tauedge_create("[node]\nid = \"phone\"\nservices = [\"tun\"]\n", &node) == TAUEDGE_OK);
+    tauedge_destroy(node);
+    node = NULL;
+
     /* Syntax error. */
     CHECK(tauedge_create("[node\nid = ", &node) == TAUEDGE_ERROR_INVALID_CONFIG);
     CHECK(node == NULL);
@@ -98,6 +106,43 @@ static void test_bad_config(void)
     CHECK(strstr(tauedge_last_error(), "node.id") != NULL);
     CHECK(strstr(tauedge_last_error(), "node.roles") != NULL);
     CHECK(strstr(tauedge_last_error(), "log.level") != NULL);
+
+    /* Valid TOML and schema, but the pipeline needs a DNS client for this strategy. */
+    CHECK(
+        tauedge_create(
+            "[node]\nid = \"phone\"\nroles = [\"client\"]\n"
+            "[route]\nresolve_strategy = \"prefer_ipv4\"\n",
+            &node
+        )
+        == TAUEDGE_ERROR_INVALID_CONFIG
+    );
+    CHECK(node == NULL);
+    CHECK(strstr(tauedge_last_error(), "route.resolve_strategy") != NULL);
+
+    CHECK(
+        tauedge_create(
+            "[node]\nid = \"phone\"\nroles = [\"client\"]\n"
+            "[[outbound]]\ntag = \"hop\"\ntype = \"hysteria2\"\n"
+            "server = \"127.0.0.1:443\"\npassword = \"test\"\nserver_ports = [\"443:445\"]\n",
+            &node
+        )
+        == TAUEDGE_OK
+    );
+    CHECK(tauedge_set_protect_callback(node, on_protect, NULL) == TAUEDGE_ERROR_INVALID_CONFIG);
+    CHECK(strstr(tauedge_last_error(), "server_ports") != NULL);
+    tauedge_destroy(node);
+
+    CHECK(
+        tauedge_create(
+            "[node]\nid = \"phone\"\nroles = [\"client\"]\n"
+            "[[dns.servers]]\ntag = \"system\"\naddress = \"local\"\n",
+            &node
+        )
+        == TAUEDGE_OK
+    );
+    CHECK(tauedge_set_protect_callback(node, on_protect, NULL) == TAUEDGE_ERROR_INVALID_CONFIG);
+    CHECK(strstr(tauedge_last_error(), "protected DNS") != NULL);
+    tauedge_destroy(node);
 }
 
 static void test_lifecycle(void)

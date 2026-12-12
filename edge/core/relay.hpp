@@ -31,6 +31,9 @@ public:
     explicit relay_handler(outbound& target, relay_handler_options options = {});
 
     pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) override;
+    /// Attempt a connection and relay. False only for a retryable dial failure before accessing the client.
+    /// On false the caller may route another destination. On true the session has ended.
+    pace::task<bool> try_stream(const session_meta& session, stream& client);
     pace::task<void> handle_datagram(session_meta session, std::unique_ptr<datagram_session> client) override;
 
 private:

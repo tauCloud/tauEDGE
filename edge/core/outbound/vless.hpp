@@ -21,7 +21,7 @@ struct vless_options
     target server;
     /// The user id.
     tau::proxy::uuid id;
-    /// "" only: the xtls-rprx-vision flow needs the REALITY client (M5).
+    /// "" or "xtls-rprx-vision". Vision uses TLS 1.3, including over a detour.
     std::string flow;
     /// UDP: xudp (full cone over Mux.Cool, the default as in sing-box) or none (the udp command: one destination).
     tau::proxy::vless::packet_encoding packet_encoding = tau::proxy::vless::packet_encoding::xudp;
@@ -39,7 +39,8 @@ class vless_outbound final : public outbound
 {
 public:
     /// `detour` is borrowed and must outlive this outbound; null uses an internal direct outbound. Throws
-    /// std::invalid_argument for an empty tag or server host, port 0, a non-positive timeout or a flow.
+    /// std::invalid_argument for an empty tag or server host, port 0, a non-positive timeout or an invalid flow/TLS
+    /// combination.
     vless_outbound(std::string tag, vless_options options, outbound* detour = nullptr);
     ~vless_outbound() override;
 
@@ -63,6 +64,7 @@ public:
 
 private:
     pace::task<std::unique_ptr<stream>> transport(const session_meta& session);
+    pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> vision_transport(const session_meta& session);
 
     std::string tag_;
     vless_options options_;

@@ -1,15 +1,12 @@
-#include <pace/runtime/operation.hpp>
-
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
 
-#include <edge/core/detail/session_text.hpp>
 #include <edge/core/inbound/detail/protocols.hpp>
 #include <edge/core/inbound/proxy_inbound.hpp>
-#include <edge/core/log.hpp>
 
 namespace tau::edge
 {
@@ -17,10 +14,6 @@ namespace
 {
 void validate(const proxy_inbound_options& options)
 {
-    if (options.max_connections == 0)
-    {
-        throw std::invalid_argument("proxy inbound: max_connections must be at least 1");
-    }
     if (options.handshake_timeout <= std::chrono::milliseconds::zero())
     {
         throw std::invalid_argument("proxy inbound: handshake_timeout must be positive");
@@ -37,17 +30,6 @@ void validate(const proxy_inbound_options& options)
         }
     }
 }
-
-/// Decrements the connection count however the connection ends.
-struct connection_count
-{
-    std::size_t& active;
-
-    ~connection_count()
-    {
-        --active;
-    }
-};
 } // namespace
 
 proxy_inbound::proxy_inbound(
@@ -56,202 +38,17 @@ proxy_inbound::proxy_inbound(
     session_handler& handler,
     std::string_view type
 )
-    : io_(io)
-    , options_((validate(options), std::move(options)))
+    : tcp_inbound(io, (validate(options), options.tag), options.listen, handler, options.max_connections)
+    , options_(std::move(options))
     , type_(type)
-    , handler_(handler)
-    , listener_(io, options_.listen)
 {
 }
 
 proxy_inbound::~proxy_inbound() = default;
 
-pace::task<void> proxy_inbound::run()
+pace::task<void> proxy_inbound::handle_connection(pace::tcp::stream client)
 {
-    if (std::exchange(ran_, true))
-    {
-        throw std::logic_error("tau::edge::proxy_inbound::run() runs once");
-    }
-    if (stop_requested_.load(std::memory_order_relaxed))
-    {
-        listener_.close();
-        co_return;
-    }
-    running_ = true;
-    std::exception_ptr failure;
-    try
-    {
-        co_await pace::with_cancellation(
-            stop_source_.token(),
-            [this]() { return pace::with_task_group([this](pace::task_group& group) { return accept_loop(group); }); }
-        );
-    }
-    catch (const std::system_error& error)
-    {
-        if (error.code() != std::errc::operation_canceled || !stop_requested_.load(std::memory_order_relaxed))
-        {
-            failure = std::current_exception();
-        }
-    }
-    catch (...)
-    {
-        failure = std::current_exception();
-    }
-    running_ = false;
-    listener_.close();
-    if (failure)
-    {
-        std::rethrow_exception(failure);
-    }
-}
-
-void proxy_inbound::stop() noexcept
-{
-    stop_requested_.store(true, std::memory_order_relaxed);
-    stop_source_.request_cancellation();
-}
-
-pace::task<void> proxy_inbound::accept_loop(pace::task_group& group)
-{
-    struct publish
-    {
-        pace::task_group*& slot;
-
-        ~publish()
-        {
-            slot = nullptr;
-        }
-    } published{group_};
-
-    group_ = &group;
-    log::debug(
-        "{}: listening on {}",
-        options_.tag,
-        detail::format_target({listener_.local_endpoint().address, listener_.local_endpoint().port})
-    );
-    while (true)
-    {
-        auto client = co_await listener_.accept();
-        if (active_ >= options_.max_connections)
-        {
-            log::debug(
-                "{}: connection limit ({}) reached, closing a new connection",
-                options_.tag,
-                options_.max_connections
-            );
-            client.close();
-            continue;
-        }
-        ++active_;
-        try
-        {
-            (void)group.spawn(connection(std::move(client)));
-        }
-        catch (...)
-        {
-            --active_;
-            throw;
-        }
-    }
-}
-
-pace::task<void> proxy_inbound::connection(pace::tcp::stream client)
-{
-    connection_count count{active_};
-    try
-    {
-        co_await serve(std::move(client), pace::deadline::after(options_.handshake_timeout));
-    }
-    catch (const std::system_error& error)
-    {
-        if (!detail::is_cancellation(error.code()) || error.code() == std::errc::timed_out)
-        {
-            log::debug("{}: connection ended: {}", options_.tag, error.what());
-        }
-    }
-    catch (const std::exception& error)
-    {
-        log::debug("{}: connection ended: {}", options_.tag, error.what());
-    }
-}
-
-bool proxy_inbound::spawn_session(pace::task<void> session)
-{
-    if (!group_)
-    {
-        return false;
-    }
-    ++sessions_;
-    try
-    {
-        (void)group_->spawn(spawned(std::move(session)));
-    }
-    catch (...)
-    {
-        --sessions_;
-        return false;
-    }
-    return true;
-}
-
-pace::task<void> proxy_inbound::spawned(pace::task<void> session)
-{
-    struct count
-    {
-        std::size_t& sessions;
-
-        ~count()
-        {
-            --sessions;
-        }
-    } counted{sessions_};
-
-    try
-    {
-        co_await std::move(session);
-    }
-    catch (const std::system_error& error)
-    {
-        if (!detail::is_cancellation(error.code()))
-        {
-            log::debug("{}: session ended: {}", options_.tag, error.what());
-        }
-    }
-    catch (const std::exception& error)
-    {
-        log::debug("{}: session ended: {}", options_.tag, error.what());
-    }
-}
-
-pace::tcp::endpoint proxy_inbound::local_endpoint() const
-{
-    return listener_.local_endpoint();
-}
-
-target proxy_inbound::bound_address() const
-{
-    auto endpoint = listener_.local_endpoint();
-    return target{.host = detail::unmap_ipv4(std::move(endpoint.address)), .port = endpoint.port};
-}
-
-std::size_t proxy_inbound::spawned_sessions() const noexcept
-{
-    return sessions_;
-}
-
-bool proxy_inbound::running() const noexcept
-{
-    return running_;
-}
-
-std::size_t proxy_inbound::connections() const noexcept
-{
-    return active_;
-}
-
-const std::string& proxy_inbound::tag() const noexcept
-{
-    return options_.tag;
+    return serve(std::move(client), pace::deadline::after(options_.handshake_timeout));
 }
 
 std::string_view proxy_inbound::type() const noexcept
@@ -264,28 +61,12 @@ const proxy_inbound_options& proxy_inbound::options() const noexcept
     return options_;
 }
 
-pace::io_context& proxy_inbound::context() const noexcept
-{
-    return io_;
-}
-
 namespace detail
 {
 std::chrono::milliseconds remaining(pace::deadline until) noexcept
 {
     const auto left = std::chrono::ceil<std::chrono::milliseconds>(until.time() - pace::deadline::clock::now());
     return std::max(left, std::chrono::milliseconds(1));
-}
-
-std::string unmap_ipv4(std::string address)
-{
-    constexpr std::string_view prefix = "::ffff:";
-    if (address.size() > prefix.size() && address.starts_with(prefix)
-        && address.find('.', prefix.size()) != std::string::npos)
-    {
-        address.erase(0, prefix.size());
-    }
-    return address;
 }
 
 namespace

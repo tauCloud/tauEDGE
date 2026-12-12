@@ -22,18 +22,16 @@
 #include <edge/core/outbound/registry.hpp>
 #include <edge/route/dns_client.hpp>
 #include <edge/route/router.hpp>
-#include <tau/tun/stack.hpp>
+
+namespace tau::edge
+{
+class urltest_outbound;
+} // namespace tau::edge
 
 namespace tau::edge::node
 {
 /// The index of the first inbound of type "tun", if any (validate() allows one).
 [[nodiscard]] std::optional<std::size_t> find_tun_inbound(const config::edge_config& config) noexcept;
-
-/// `base` with the inbound's [inbound.stack] limits applied.
-[[nodiscard]] tau::tun::stack_config apply_stack_limits(
-    const config::inbound_config& inbound,
-    tau::tun::stack_config base
-);
 
 /// The node's direct outbound: the first [[outbound]] of type "direct", or an implicit one tagged "direct" with
 /// default settings. It is the default detour of socks/http outbounds and of the DNS servers, so the TUN client's
@@ -111,8 +109,8 @@ struct direct_entry
 /// - the router of [route], looking outbounds up in the registry;
 /// - the handler chains in front of it: a debug line per session (the end-to-end tests rely on it), then for the
 ///   TUN inbound DNS hijacking when it has dns_hijack upstreams.
-/// Every object is immutable or synchronized, so one pipeline serves every context at once. Destroy it only after
-/// the contexts that used it stopped (the DNS client keeps per-context resolvers; urltest measures on a context).
+/// Every object is immutable or synchronized, so one pipeline serves every context at once. Before destruction
+/// retire context-bound clients on their owners or stop all contexts that used the pipeline.
 class pipeline
 {
 public:
@@ -142,6 +140,11 @@ public:
     [[nodiscard]] route::dns_client* dns() noexcept;
     /// Whether the TUN inbound's port-53 sessions are answered locally.
     [[nodiscard]] bool hijacks_dns() const noexcept;
+    /// Whether the node must retain this generation after the last session for context-bound cleanup.
+    [[nodiscard]] bool requires_shutdown() const noexcept;
+    /// Poll only after the generation is no longer published and its last session has ended. Cancels background
+    /// work and releases pooled clients. False keeps the pipeline and its borrowed dependencies for the next poll.
+    [[nodiscard]] bool try_retire() noexcept;
     [[nodiscard]] const config::edge_config& configuration() const noexcept;
     [[nodiscard]] const std::shared_ptr<const config::edge_config>& configuration_ptr() const noexcept;
 
@@ -158,7 +161,11 @@ private:
     pipeline_options options_;
     /// The node's direct outbound when the configuration has no direct one (not in the registry).
     std::unique_ptr<direct_outbound> implicit_direct_;
+    /// Private direct detours for SOCKS/HTTP proxies overriding the primary socket binding.
+    std::vector<std::unique_ptr<direct_outbound>> proxy_directs_;
     outbound_registry outbounds_;
+    std::vector<urltest_outbound*> probes_;
+    std::vector<std::function<bool()>> retire_clients_;
     std::vector<direct_entry> directs_;
     std::unique_ptr<route::dns_client> dns_;
     std::unique_ptr<dns_forwarder> tun_forwarder_;

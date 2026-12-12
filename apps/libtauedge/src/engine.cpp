@@ -171,7 +171,7 @@ pace::task<void> run_tun_engine(engine_context& context, tau::tun::device& devic
     for (const auto& outbound : context.config.outbound.value_or(std::vector<config::outbound_config>{}))
     {
         const auto bind = outbound.bind_interface.value_or("");
-        if (outbound.type == "direct" && !bind.empty() && bind != "auto" && bind != "none" && !interface_index(bind))
+        if (!bind.empty() && bind != "auto" && bind != "none" && !interface_index(bind))
         {
             log::warn("{}: bind_interface \"{}\" does not exist; direct sockets are not bound", tag, bind);
             settings.require_interfaces = false;

@@ -8,13 +8,12 @@
 #include <algorithm>
 #include <cctype>
 #include <format>
-#include <fstream>
-#include <iterator>
 #include <stdexcept>
 #include <utility>
 
 #include <edge/core/version.hpp>
 #include <edge/node/build.hpp>
+#include <edge/node/credentials.hpp>
 #include <tau/proxy/anytls/padding.hpp>
 
 namespace tau::edge::node
@@ -23,34 +22,6 @@ namespace
 {
 /// 1 Mbps in bytes per second, as sing-box converts up_mbps/down_mbps.
 constexpr std::uint64_t bytes_per_mbps = 125'000;
-
-std::string read_file(const std::string& path, std::string_view what)
-{
-    std::ifstream file(path, std::ios::binary);
-    if (!file)
-    {
-        throw std::invalid_argument(std::format("cannot read the {} file \"{}\"", what, path));
-    }
-    return std::string{std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
-
-/// PEM text given inline or in a file.
-std::string pem_of(
-    const std::optional<std::string>& text,
-    const std::optional<std::string>& path,
-    std::string_view what
-)
-{
-    if (text)
-    {
-        return *text;
-    }
-    if (path)
-    {
-        return read_file(*path, what);
-    }
-    throw std::invalid_argument(std::format("no {}", what));
-}
 
 std::string trimmed(std::string text)
 {
@@ -76,19 +47,6 @@ proxy_inbound_options listener_options(const config::inbound_config& inbound)
     options.listen = pace::tcp::endpoint{listen->host, listen->port};
     options.handshake_timeout = duration_or(inbound.handshake_timeout, std::chrono::seconds(10));
     return options;
-}
-
-/// The server's certificate chain and key from [inbound.tls], as PEM.
-std::pair<std::string, std::string> server_pem(const config::inbound_config& inbound)
-{
-    if (!inbound.tls)
-    {
-        throw std::invalid_argument("TLS needs a certificate and a key ([inbound.tls])");
-    }
-    // Certificate first, so its problem is the one reported. MSVC does not evaluate braced initializers left to right.
-    auto certificate = pem_of(inbound.tls->certificate, inbound.tls->certificate_path, "certificate");
-    auto key = pem_of(inbound.tls->key, inbound.tls->key_path, "key");
-    return {std::move(certificate), std::move(key)};
 }
 
 target server_target(const config::outbound_config& outbound)
@@ -212,16 +170,6 @@ void apply_tls(outbound_tls_options& options, const config::outbound_tls_config&
 }
 } // namespace
 
-bool is_protocol_inbound(const config::inbound_config& inbound) noexcept
-{
-    return inbound.type == "anytls" || inbound.type == "vless" || inbound.type == "hysteria2";
-}
-
-bool is_listener_inbound(const config::inbound_config& inbound) noexcept
-{
-    return is_proxy_inbound(inbound) || is_protocol_inbound(inbound);
-}
-
 std::vector<tau::proxy::anytls::user> make_anytls_users(const config::inbound_config& inbound)
 {
     std::vector<tau::proxy::anytls::user> users;
@@ -286,12 +234,8 @@ vless_inbound_options make_vless_inbound_options(const config::inbound_config& i
     options.server.users = make_vless_users(inbound);
     if (inbound.tls && inbound.tls->enabled.value_or(true))
     {
-        auto [certificate, key] = server_pem(inbound);
         pace::tls::config tls;
-        tls.identity = std::make_shared<const pace::crypto::credentials>(
-            pace::crypto::certificates_from_pem(certificate),
-            std::as_bytes(std::span(key))
-        );
+        tls.identity = make_server_credentials(inbound);
         tls.alpn = inbound.tls->alpn.value_or(std::vector<std::string>{});
         options.tls = std::move(tls);
     }

@@ -33,9 +33,7 @@ struct http_options
 /// An HTTP CONNECT client, optionally over TLS to the proxy. TCP only: open_datagram() fails with
 /// operation_not_supported, as HTTP CONNECT has no UDP.
 ///
-/// The proxy is reached through a detour outbound, as for socks_outbound (null: an internal direct outbound). The
-/// CONNECT exchange is written here: PACE's HTTP CONNECT client is private to pace::proxy::chain, which dials its own
-/// socket (TabNahida/PACE#48).
+/// The proxy is reached through a detour outbound, or an internal direct outbound when none is given.
 class http_outbound final : public outbound
 {
 public:

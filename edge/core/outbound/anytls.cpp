@@ -70,6 +70,11 @@ anytls_outbound::anytls_outbound(std::string tag, anytls_options options, outbou
 
 anytls_outbound::~anytls_outbound() = default;
 
+bool anytls_outbound::try_retire() noexcept
+{
+    return clients_.try_retire();
+}
+
 std::string_view anytls_outbound::tag() const noexcept
 {
     return tag_;
@@ -78,39 +83,37 @@ std::string_view anytls_outbound::tag() const noexcept
 tau::proxy::anytls::client& anytls_outbound::client()
 {
     auto& io = pace::this_context();
-    const std::lock_guard lock(mutex_);
-    auto& slot = clients_[&io];
-    if (!slot)
+    if (auto* existing = clients_.find(io))
     {
-        tau::proxy::anytls::client_options settings;
-        settings.password = options_.password;
-        settings.server = detail::to_destination(options_.server);
-        // Each new session reaches the server through the detour; its log lines carry this outbound's tag.
-        settings.dial = [detour = detour_, server = options_.server, tag = tag_]()
-        {
-            session_meta hop{
-                .id = next_session_id(),
-                .inbound_tag = tag,
-                .inbound_type = {},
-                .transport = network::tcp,
-                .source = {},
-                .destination = server,
-                .user = {},
-            };
-            return dial(detour, std::move(hop));
-        };
-        settings.tls.enabled = true;
-        settings.tls.server_name = options_.tls.server_name;
-        settings.tls.alpn = options_.tls.alpn;
-        settings.tls.insecure = options_.tls.insecure;
-        settings.tls.ca_pem = trusted_pem_;
-        settings.client_name = options_.client_name;
-        settings.idle_session_check_interval = options_.idle_session_check_interval;
-        settings.idle_session_timeout = options_.idle_session_timeout;
-        settings.min_idle_sessions = options_.min_idle_sessions;
-        slot = std::make_unique<tau::proxy::anytls::client>(io, std::move(settings));
+        return *existing;
     }
-    return *slot;
+    tau::proxy::anytls::client_options settings;
+    settings.password = options_.password;
+    settings.server = detail::to_destination(options_.server);
+    // Each new session reaches the server through the detour; its log lines carry this outbound's tag.
+    settings.dial = [detour = detour_, server = options_.server, tag = tag_]()
+    {
+        session_meta hop{
+            .id = next_session_id(),
+            .inbound_tag = tag,
+            .inbound_type = {},
+            .transport = network::tcp,
+            .source = {},
+            .destination = server,
+            .user = {},
+        };
+        return dial(detour, std::move(hop));
+    };
+    settings.tls.enabled = true;
+    settings.tls.server_name = options_.tls.server_name;
+    settings.tls.alpn = options_.tls.alpn;
+    settings.tls.insecure = options_.tls.insecure;
+    settings.tls.ca_pem = trusted_pem_;
+    settings.client_name = options_.client_name;
+    settings.idle_session_check_interval = options_.idle_session_check_interval;
+    settings.idle_session_timeout = options_.idle_session_timeout;
+    settings.min_idle_sessions = options_.min_idle_sessions;
+    return clients_.insert(io, std::make_unique<tau::proxy::anytls::client>(io, std::move(settings)));
 }
 
 pace::task<std::unique_ptr<stream>> anytls_outbound::connect(const session_meta& session)

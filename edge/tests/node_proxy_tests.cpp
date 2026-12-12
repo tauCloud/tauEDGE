@@ -16,6 +16,7 @@
 #include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include <doctest/doctest.h>
@@ -99,9 +100,13 @@ pace::task<void> with_node(node::edge_node& running, std::string_view ready, Bod
     );
 }
 
-std::unique_ptr<socks_outbound> socks_client(std::uint16_t port)
+std::unique_ptr<socks_outbound> socks_client(std::uint16_t port, std::string username = {})
 {
-    return std::make_unique<socks_outbound>("client", socks_options{.server = {"127.0.0.1", port}});
+    const auto password = username.empty() ? "" : "test";
+    return std::make_unique<socks_outbound>(
+        "client",
+        socks_options{.server = {"127.0.0.1", port}, .username = std::move(username), .password = password}
+    );
 }
 
 std::unique_ptr<http_outbound> http_client(std::uint16_t port)
@@ -290,8 +295,48 @@ server = "tcp"
     CHECK(built.direct().name_resolver() == built.dns());
 }
 
+TEST_CASE("node: SOCKS and HTTP socket overrides are local to their default detours")
+{
+    const auto configuration = parse_valid(R"(
+[node]
+id = "bindings"
+roles = ["client"]
+[[outbound]]
+tag = "direct"
+type = "socks"
+server = "127.0.0.1:1080"
+bind_interface = "auto"
+[[outbound]]
+tag = "web"
+type = "http"
+server = "127.0.0.1:8080"
+bind_interface = "none"
+)");
+    node::pipeline built(configuration, {.default_interface = 17});
+    auto& socks = dynamic_cast<socks_outbound&>(built.outbounds().at("direct"));
+    auto& web = dynamic_cast<http_outbound&>(built.outbounds().at("web"));
+    auto& dialer = dynamic_cast<tau::edge::direct_outbound&>(socks.detour());
+    CHECK(&dialer != &built.direct());
+    CHECK(dialer.egress()->interface_index == 17);
+    built.set_default_interface(23);
+    CHECK(dialer.egress()->interface_index == 23);
+    CHECK_FALSE(built.direct().egress()->interface_index);
+    CHECK_FALSE(dynamic_cast<tau::edge::direct_outbound&>(web.detour()).egress()->interface_index);
+}
+
 TEST_CASE("node: check locates what the pipeline would reject")
 {
+    const auto unavailable = problems_of(R"(
+[node]
+id = "planned"
+roles = ["server"]
+[[inbound]]
+tag = "wg"
+type = "wireguard"
+listen = "127.0.0.1:51820/udp"
+)");
+    CHECK(has_problem(unavailable, "inbound[0].type"));
+
     auto problems = problems_of(R"(
 [node]
 id = "bad"
@@ -341,7 +386,7 @@ address = "h3://192.0.2.53/dns-query"
     CHECK(has_problem(problems, "inbound[0].users[0].username"));
     CHECK(has_problem(problems, "route.rules[0].protocol[0]"));
     CHECK(has_problem(problems, "dns.servers[0].address_resolver"));
-    CHECK(has_problem(problems, "dns.servers[2]"));
+    CHECK_FALSE(has_problem(problems, "dns.servers[2]")); // PACE 1.1 supports DoH over the proxy detour.
     CHECK(has_problem(problems, "dns.servers[3]"));
     CHECK_FALSE(has_problem(problems, "dns.servers[1]"));
     CHECK_FALSE(has_problem(problems, "outbound[1]")); // interfaces are the running node's business
@@ -596,6 +641,35 @@ TEST_CASE("node: reloads start, stop and keep listeners; new sessions follow the
                     REQUIRE(pick);
                     CHECK(pick->select("block"));
 
+                    auto invalid = std::make_shared<config::edge_config>(running.current()->configuration());
+                    invalid->inbound[1].listen = "localhost:1234";
+                    const auto rejected = co_await running.apply(invalid);
+                    CHECK_FALSE(rejected.applied);
+                    CHECK(rejected.error.starts_with("inbound[1].listen"));
+                    CHECK(port_of(running, "b") == port_b);
+
+                    // An occupied replacement port must leave both the old listener and the generation intact.
+                    auto conflict = std::make_shared<config::edge_config>(running.current()->configuration());
+                    conflict->inbound[1].listen = std::format("127.0.0.1:{}", echo);
+                    const auto failed = co_await running.apply(conflict);
+                    CHECK_FALSE(failed.applied);
+                    CHECK_FALSE(failed.error.empty());
+                    CHECK(failed.restarted.empty());
+                    CHECK(running.generation() == 1);
+                    CHECK(port_of(running, "b") == port_b);
+
+                    // Two replacements competing for b's old port fail only after b stops. Restore that port.
+                    auto duplicate = std::make_shared<config::edge_config>(*conflict);
+                    duplicate->inbound[1].listen = std::format("127.0.0.1:{}", port_b);
+                    auto extra = duplicate->inbound[1];
+                    extra.tag = "extra";
+                    duplicate->inbound.push_back(extra);
+                    const auto rolled_back = co_await running.apply(duplicate);
+                    CHECK_FALSE(rolled_back.applied);
+                    CHECK(running.generation() == 1);
+                    CHECK_FALSE(running.listening("extra"));
+                    CHECK(port_of(running, "b") == port_b);
+
                     // b goes, c comes, a stays; the echo port is now blocked.
                     const auto blocking = std::format("[[route.rules]]\nport = [{}]\noutbound = \"block\"\n", echo);
                     auto result = co_await running.apply(
@@ -641,6 +715,155 @@ TEST_CASE("node: reloads start, stop and keep listeners; new sessions follow the
                     CHECK_FALSE(result.applied);
                     CHECK(running.generation() == 3);
                     CHECK(running.listening("c"));
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: a named user shares a live session cap across reloads and blocking interrupts only that user")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto echo = start_tcp_echo(io);
+            auto initial = parse_valid(R"(
+[node]
+id = "account-test"
+services = ["proxy"]
+[[inbound]]
+tag = "local"
+type = "socks"
+listen = "127.0.0.1:0"
+users = [
+  {username = "alice", password = "test", max_sessions = 1},
+  {username = "bob", password = "test"}
+]
+)");
+            auto created = node::edge_node::create(initial, {.tun = false});
+            REQUIRE(created);
+            auto& running = **created;
+            co_await with_node(
+                running,
+                "local",
+                [&]() -> pace::task<void>
+                {
+                    const auto port = port_of(running, "local");
+                    auto alice = socks_client(port, "alice");
+                    auto bob = socks_client(port, "bob");
+                    auto first = co_await alice->connect(tcp_session("127.0.0.1", echo));
+                    CHECK(co_await round_trip(*first, "hello") == "hello");
+                    auto other = co_await bob->connect(tcp_session("127.0.0.1", echo));
+                    CHECK(co_await round_trip(*other, "other") == "other");
+                    auto extra = co_await alice->connect(tcp_session("127.0.0.1", echo));
+                    CHECK(co_await failure_of(round_trip(*extra, "blocked by cap")));
+                    const auto totals = running.sessions().totals("local", "alice");
+                    CHECK(totals.active == 1);
+                    CHECK(totals.sessions == 1);
+                    CHECK(totals.uplink_bytes == 5);
+                    CHECK(totals.downlink_bytes == 5);
+
+                    auto blocked = std::make_shared<config::edge_config>(*initial);
+                    blocked->inbound.front().users->front().blocked = true;
+                    const auto result = co_await running.apply(blocked);
+                    REQUIRE_MESSAGE(result.applied, result.error);
+                    CHECK(result.restarted.empty());
+                    CHECK(port_of(running, "local") == port);
+                    CHECK(co_await failure_of(round_trip(*first, "cancelled")));
+                    extra = co_await alice->connect(tcp_session("127.0.0.1", echo));
+                    CHECK(co_await failure_of(round_trip(*extra, "blocked")));
+                    CHECK(co_await round_trip(*other, "still open") == "still open");
+
+                    const auto unblocked = co_await running.apply(initial);
+                    REQUIRE(unblocked.applied);
+                    extra = co_await alice->connect(tcp_session("127.0.0.1", echo));
+                    CHECK(co_await round_trip(*extra, "back") == "back");
+                    CHECK(running.sessions().totals("local", "alice").sessions == 2);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("node: SOCKS routes use server-mapped accounts and devices across rate and identity changes")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto echo = start_tcp_echo(io);
+            const auto initial = parse_valid(R"(
+[node]
+id = "identity-test"
+services = ["proxy"]
+[[inbound]]
+tag = "local"
+type = "socks"
+listen = "127.0.0.1:0"
+users = [
+  {username = "alice", password = "test", account_id = "team", device_id = "laptop"},
+  {username = "bob", password = "test", account_id = "other", device_id = "laptop"},
+  {username = "carol", password = "test", account_id = "team", device_id = "phone"},
+  {username = "team", password = "test"}
+]
+[[outbound]]
+tag = "allow"
+type = "direct"
+[[outbound]]
+tag = "deny"
+type = "block"
+[route]
+final = "deny"
+[[route.rules]]
+account_id = ["team"]
+device_id = ["laptop"]
+outbound = "allow"
+)");
+            auto created = node::edge_node::create(initial, {.tun = false});
+            REQUIRE(created);
+            auto& running = **created;
+            co_await with_node(
+                running,
+                "local",
+                [&]() -> pace::task<void>
+                {
+                    const auto port = port_of(running, "local");
+                    const auto destination = tcp_session("127.0.0.1", echo);
+                    auto existing = co_await socks_client(port, "alice")->connect(destination);
+                    CHECK(co_await round_trip(*existing, "allowed") == "allowed");
+                    const auto active = running.sessions().active();
+                    REQUIRE(active.size() == 1);
+                    CHECK(active.front().meta.user == "alice");
+                    CHECK(active.front().meta.account_id == "team");
+                    CHECK(active.front().meta.device_id == "laptop");
+                    for (const auto* name : {"bob", "carol", "team"})
+                    {
+                        CAPTURE(name);
+                        auto denied = co_await socks_client(port, name)->connect(destination);
+                        CHECK(co_await failure_of(round_trip(*denied, "denied")));
+                    }
+
+                    auto limited = std::make_shared<config::edge_config>(*initial);
+                    auto& alice = limited->inbound.front().users->front();
+                    alice.uplink_bytes_per_second = 65536;
+                    alice.downlink_bytes_per_second = 65536;
+                    const auto rates = co_await running.apply(limited);
+                    REQUIRE_MESSAGE(rates.applied, rates.error);
+                    CHECK(rates.restarted.empty());
+                    CHECK(port_of(running, "local") == port);
+                    CHECK(co_await round_trip(*existing, "still open") == "still open");
+
+                    auto remapped = std::make_shared<config::edge_config>(*limited);
+                    auto& users = *remapped->inbound.front().users;
+                    std::swap(users[0].account_id, users[1].account_id);
+                    const auto identities = co_await running.apply(remapped);
+                    REQUIRE_MESSAGE(identities.applied, identities.error);
+                    CHECK(identities.restarted == std::vector<std::string>{"local"});
+                    CHECK(co_await failure_of(round_trip(*existing, "revoked")));
+                    const auto current = port_of(running, "local");
+                    auto denied = co_await socks_client(current, "alice")->connect(destination);
+                    CHECK(co_await failure_of(round_trip(*denied, "denied")));
+                    auto allowed = co_await socks_client(current, "bob")->connect(destination);
+                    CHECK(co_await round_trip(*allowed, "allowed") == "allowed");
                 }
             );
         }

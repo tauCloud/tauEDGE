@@ -1,0 +1,14 @@
+# Start a TCP service on loopback port 8080. Use a private token and CA outside this demo.
+[node]
+id = "home-demo"
+services = ["tunnel"]
+
+[[tunnel]]
+tag = "home"
+role = "client"
+endpoint = "127.0.0.1:18443"
+local = "127.0.0.1:8080"
+token_file = "tls/example-tunnel.token"
+server_name = "localhost"
+ca_file = "tls/example-ca.pem"
+pool_size = 4

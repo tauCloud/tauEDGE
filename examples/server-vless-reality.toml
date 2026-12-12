@@ -1,5 +1,5 @@
 # A VLESS server (M2) as Xray runs it: VLESS + REALITY + XTLS Vision on 443, and VLESS over ordinary TLS on 8443 for
-# clients without REALITY (tauEDGE's own vless outbound until M5). Xray, sing-box and mihomo clients connect with the
+# clients without REALITY (including tauEDGE's current vless outbound). Xray, sing-box and mihomo clients connect with the
 # public key printed next to the private key.
 #
 #   tauedge generate reality-keypair   # PrivateKey (here), PublicKey (clients), ShortId (both)

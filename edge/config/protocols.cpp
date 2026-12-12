@@ -24,74 +24,8 @@ namespace detail
 {
 namespace
 {
-constexpr std::string_view protocol_types[] = {"anytls", "vless", "hysteria2"};
 constexpr std::string_view packet_encodings[] = {"xudp", "none"};
 constexpr std::string_view masquerade_types[] = {"string", "proxy"};
-
-/// Which inbound types use a field, for "not used by <type> inbounds".
-struct inbound_field
-{
-    std::string_view key;
-    bool set;
-    std::vector<std::string_view> types;
-};
-
-void check_inbound_fields(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
-{
-    const inbound_field fields[] = {
-        {"tls", inbound.tls.has_value(), {"anytls", "vless", "hysteria2"}},
-        {"reality", inbound.reality.has_value(), {"vless"}},
-        {"fallback", inbound.fallback.has_value(), {"vless"}},
-        {"padding_scheme", inbound.padding_scheme.has_value(), {"anytls"}},
-        {"up_mbps", inbound.up_mbps.has_value(), {"hysteria2"}},
-        {"down_mbps", inbound.down_mbps.has_value(), {"hysteria2"}},
-        {"obfs", inbound.obfs.has_value(), {"hysteria2"}},
-        {"ignore_client_bandwidth", inbound.ignore_client_bandwidth.has_value(), {"hysteria2"}},
-        {"masquerade", inbound.masquerade.has_value(), {"hysteria2"}},
-    };
-    for (const auto& field : fields)
-    {
-        if (field.set && std::ranges::find(field.types, inbound.type) == field.types.end())
-        {
-            out.push_back(
-                {std::format("{}.{}", path, field.key), std::format("not used by {} inbounds", inbound.type)}
-            );
-        }
-    }
-}
-
-/// One of two alternatives (PEM text or a file) must be given, and not both.
-void check_one_of(
-    std::vector<problem>& out,
-    const std::string& path,
-    const std::optional<std::string>& text,
-    std::string_view text_key,
-    const std::optional<std::string>& file,
-    std::string_view file_key
-)
-{
-    if (text && file)
-    {
-        out.push_back(
-            {std::format("{}.{}", path, file_key), std::format("give {} or {}, not both", text_key, file_key)}
-        );
-    }
-    else if (!text && !file)
-    {
-        out.push_back({std::format("{}.{}", path, text_key), std::format("required ({} or {})", text_key, file_key)});
-    }
-    else if ((text && text->empty()) || (file && file->empty()))
-    {
-        out.push_back({std::format("{}.{}", path, text ? text_key : file_key), "must not be empty"});
-    }
-}
-
-/// The server certificate of an inbound that terminates TLS.
-void check_server_tls(std::vector<problem>& out, const std::string& path, const inbound_tls_config& tls)
-{
-    check_one_of(out, path, tls.certificate, "certificate", tls.certificate_path, "certificate_path");
-    check_one_of(out, path, tls.key, "key", tls.key_path, "key_path");
-}
 
 /// The accounts of an anytls, vless or hysteria2 inbound.
 void check_server_users(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
@@ -129,7 +63,7 @@ void check_server_users(std::vector<problem>& out, const std::string& path, cons
             {
                 out.push_back({user_path + ".uuid", "a UUID, or a string of 1-30 bytes"});
             }
-            else if (!ids.insert(*id).second)
+            else if (!ids.insert(tau::proxy::vless::user_key(*id)).second)
             {
                 out.push_back({user_path + ".uuid", "the same id as another user"});
             }
@@ -144,13 +78,12 @@ void check_server_users(std::vector<problem>& out, const std::string& path, cons
                      )}
                 );
             }
-            else if (user.flow == tau::proxy::vless::flow_vision && !inbound.reality)
+            else if (
+                user.flow == tau::proxy::vless::flow_vision && !inbound.reality
+                && (!inbound.tls || !inbound.tls->enabled.value_or(true))
+            )
             {
-                out.push_back(
-                    {user_path + ".flow",
-                     "xtls-rprx-vision needs [inbound.reality]: Vision over plain TLS is not supported yet "
-                     "(TabNahida/PACE#56)"}
-                );
+                out.push_back({user_path + ".flow", "xtls-rprx-vision needs TLS 1.3 or REALITY"});
             }
         }
         else
@@ -260,22 +193,6 @@ void check_masquerade(std::vector<problem>& out, const std::string& path, const 
     }
 }
 
-void check_listen_transport(
-    std::vector<problem>& out,
-    const std::string& path,
-    const inbound_config& inbound,
-    transport wanted
-)
-{
-    if (auto listen = parse_listen(inbound.listen); listen && listen->transport && *listen->transport != wanted)
-    {
-        out.push_back(
-            {path + ".listen",
-             std::format("{} inbounds listen on {}", inbound.type, wanted == transport::udp ? "UDP" : "TCP")}
-        );
-    }
-}
-
 /// The TLS settings of a client (outbound).
 void check_client_tls(std::vector<problem>& out, const std::string& path, const outbound_config& outbound)
 {
@@ -303,28 +220,29 @@ void check_client_tls(std::vector<problem>& out, const std::string& path, const 
     }
     if (tls.reality)
     {
-        out.push_back({tls_path + ".reality", "the REALITY client is not available yet (M5)"});
+        out.push_back({tls_path + ".reality", "the REALITY client is not available yet"});
     }
 }
 } // namespace
 
-bool uses_detour(std::string_view type) noexcept
+void check_protocol_inbound(
+    std::vector<problem>& out,
+    const std::string& path,
+    const inbound_config& inbound,
+    bool delegated
+)
 {
-    return type == "socks" || type == "http" || contains(protocol_types, type);
-}
-
-void check_protocol_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
-{
-    check_inbound_fields(out, path, inbound);
-    if (!contains(protocol_types, inbound.type))
+    if (!contains(protocol_inbound_types, inbound.type))
     {
         return;
     }
-    check_server_users(out, path, inbound);
+    if (!delegated || inbound.users)
+    {
+        check_server_users(out, path, inbound);
+    }
     const auto tls_path = path + ".tls";
     if (inbound.type == "anytls" || inbound.type == "hysteria2")
     {
-        check_listen_transport(out, path, inbound, inbound.type == "anytls" ? transport::tcp : transport::udp);
         if (!inbound.tls)
         {
             out.push_back(
@@ -358,7 +276,6 @@ void check_protocol_inbound(std::vector<problem>& out, const std::string& path, 
     }
     if (inbound.type == "vless")
     {
-        check_listen_transport(out, path, inbound, transport::tcp);
         const bool tls = inbound.tls && inbound.tls->enabled.value_or(true);
         if (tls && inbound.reality)
         {
@@ -426,9 +343,10 @@ void check_protocol_outbound(std::vector<problem>& out, const std::string& path,
         }
         if (outbound.flow == tau::proxy::vless::flow_vision)
         {
-            out.push_back(
-                {path + ".flow", "xtls-rprx-vision needs the REALITY client, which is not available yet (M5)"}
-            );
+            if (!outbound.tls || !outbound.tls->enabled.value_or(false))
+            {
+                out.push_back({path + ".flow", "xtls-rprx-vision needs TLS 1.3 (set tls.enabled = true)"});
+            }
         }
         else if (outbound.flow && !outbound.flow->empty())
         {

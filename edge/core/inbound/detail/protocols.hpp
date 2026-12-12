@@ -15,6 +15,7 @@
 #include <string_view>
 #include <vector>
 
+#include <edge/core/detail/address.hpp>
 #include <edge/core/inbound/proxy_inbound.hpp>
 
 namespace tau::edge::detail
@@ -46,9 +47,6 @@ pace::task<void> serve_http(
 
 /// The milliseconds left before `until`, at least 1 (PACE's timeouts must be positive).
 [[nodiscard]] std::chrono::milliseconds remaining(pace::deadline until) noexcept;
-
-/// A dual-stack socket reports IPv4 peers as ::ffff:a.b.c.d; sessions speak plain IPv4.
-[[nodiscard]] std::string unmap_ipv4(std::string address);
 
 /// The account matching `username` and `password`, compared in constant time per account.
 [[nodiscard]] bool check_user(

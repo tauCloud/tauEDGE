@@ -150,6 +150,22 @@ final = "first"
     CHECK(dns_changes.inbounds_changed.empty());
 }
 
+TEST_CASE("diff: reordering direct outbounds changes the default detour even when the first tag stays")
+{
+    auto before = parsed(proxy_config("127.0.0.1:0"));
+    before.outbound = std::vector<outbound_config>{
+        {.tag = "block", .type = "block"},
+        {.tag = "a", .type = "direct"},
+        {.tag = "b", .type = "direct"},
+    };
+    auto after = before;
+    std::swap(after.outbound->at(1), after.outbound->at(2));
+    const auto changes = diff(before, after);
+    CHECK_FALSE(changes.empty());
+    CHECK_FALSE(changes.default_outbound_changed);
+    CHECK(changes.primary_direct_changed);
+}
+
 TEST_CASE("diff: the implicit direct outbound")
 {
     const auto implicit = parsed("[node]\nid = \"a\"\nroles = [\"client\"]\n");
@@ -181,10 +197,16 @@ TEST_CASE("config_source: reload on demand publishes valid changes and keeps the
             REQUIRE(first);
             CHECK(first->inbound[0].listen == "127.0.0.1:2080");
             auto events = source.subscribe(io);
+            auto valid = source.subscribe(io, 1, true);
 
             // Comments and formatting only: nothing to publish.
             dir.write("tauedge.toml", "# edited\n" + proxy_config("127.0.0.1:2080"));
+            const auto drop_in = dir.write("conf.d/comment.toml", "# empty\n");
             auto same = source.reload();
+            CHECK(source.files() == std::vector<std::filesystem::path>{main, drop_in});
+            auto retry = valid.try_receive();
+            REQUIRE(retry);
+            CHECK(retry->status == reload_status::unchanged);
             CHECK(same.status == reload_status::unchanged);
             CHECK(same.revision == 1);
             CHECK(source.current() == first);
@@ -210,6 +232,11 @@ TEST_CASE("config_source: reload on demand publishes valid changes and keeps the
             CHECK(rejected.problems.front().path == "inbound[0].listen");
             CHECK(rejected.problems.front().file == main.string());
             CHECK(source.snapshot().get()->inbound[0].listen == "127.0.0.1:2081");
+
+            auto latest = valid.try_receive();
+            REQUIRE(latest);
+            CHECK(latest->status == reload_status::applied);
+            CHECK(latest->config == applied.config);
 
             // Subscribers saw the applied and the rejected reload, not the unchanged one.
             auto seen = events.try_receive();
@@ -243,6 +270,55 @@ TEST_CASE("config_source: open fails with the problems of the files")
             co_return;
         }
     );
+}
+
+TEST_CASE("config_source: edits between open and watch include same-name changes and new drop-ins")
+{
+    for (const bool drop_in : {false, true})
+    {
+        CAPTURE(drop_in);
+        temp_directory dir;
+        const auto main = dir.write("tauedge.toml", proxy_config("127.0.0.1:2080"));
+        pace::run(
+            [&](pace::io_context& io) -> pace::task<void>
+            {
+                auto opened = config_source::open(main, {&io}, {.debounce = 20ms, .rescan = 1h});
+                REQUIRE(opened);
+                auto& source = **opened;
+                auto valid = source.subscribe(io, 4, true);
+                if (drop_in)
+                {
+                    dir.write("conf.d/10-log.toml", "[log]\nlevel = \"debug\"\n");
+                }
+                else
+                {
+                    dir.write("tauedge.toml", proxy_config("127.0.0.1:2081"));
+                }
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(patience)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto watching = group.spawn(source.watch());
+                        const auto event = co_await valid.receive();
+                        REQUIRE(event);
+                        CHECK(event->status == reload_status::applied);
+                        CHECK(event->revision == 2);
+                        if (drop_in)
+                        {
+                            CHECK(source.current()->log.level == "debug");
+                            CHECK(source.files().size() == 2);
+                        }
+                        else
+                        {
+                            CHECK(source.current()->inbound[0].listen == "127.0.0.1:2081");
+                        }
+                        source.stop();
+                        co_await std::move(watching);
+                    }
+                );
+            }
+        );
+    }
 }
 
 TEST_CASE("config_source: watched files reload after a change; a broken edit keeps the old snapshot")
@@ -319,12 +395,16 @@ TEST_CASE("config_source: stop() ends an idle watch and its waiters")
             auto opened = config_source::open(main, {&io}, {.debounce = 20ms, .rescan = 50ms});
             REQUIRE(opened);
             auto& source = **opened;
+            auto valid = source.subscribe(io, 4, true);
+            const auto extra = dir.write("conf.d/00-empty.toml", "# no semantic change\n");
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto watching = group.spawn(source.watch());
                     auto waiting = group.spawn(source.wait_for_revision(1));
                     co_await pace::sleep_for(150ms);
+                    CHECK_FALSE(valid.try_receive());
+                    CHECK(source.files() == std::vector<std::filesystem::path>{main, extra});
                     source.stop();
                     co_await pace::with_deadline(
                         pace::deadline::after(patience),

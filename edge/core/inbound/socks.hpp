@@ -6,8 +6,7 @@ namespace tau::edge
 {
 /// A SOCKS inbound (sing-box's `socks`): SOCKS5 and SOCKS4/4a on one port, told apart by the version byte.
 ///
-/// SOCKS5 (RFC 1928), negotiated with PACE's frame codecs and authentication policies (TabNahida/PACE#50 asks
-/// PACE for this handshake as an API; pace::proxy::serve() connects by itself):
+/// SOCKS5 (RFC 1928) uses PACE's frame codecs and authentication policies.
 /// - authentication: no-auth without users, else username/password (RFC 1929) only; a wrong password is
 ///   refused with status 1 and the connection closes;
 /// - CONNECT: answered with success at once, before the handler connects anywhere, as sing-box does, so a router

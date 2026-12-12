@@ -25,13 +25,21 @@ struct config_diff
     std::vector<std::string> outbounds_changed;
     /// The default (first) outbound is another tag.
     bool default_outbound_changed = false;
+    /// The first direct outbound (default detour for proxies and DNS) is another tag.
+    bool primary_direct_changed = false;
+    /// [[upstream]] definitions changed, even if the listeners referencing them stayed the same.
+    bool upstream_changed = false;
     /// [route] differs (rules, final, sniff defaults, resolve strategy).
     bool route_changed = false;
     /// [dns] differs.
     bool dns_changed = false;
     /// [log] differs (applied in place).
     bool log_changed = false;
-    /// [node], [backend] or [vnet] differ: what a running node may only apply at the next start.
+    /// [[account]] quotas and revocations apply without rebinding.
+    bool accounts_changed = false;
+    bool tunnels_changed = false;
+    /// [node], [backend], [accounting] or [vnet] differ: service constraints apply on reload, other node settings on
+    /// restart.
     bool node_changed = false;
 
     /// Whether nothing changed.

@@ -8,6 +8,11 @@
 
 #include <edge/core/stream.hpp>
 
+namespace pace::tls
+{
+struct config;
+} // namespace pace::tls
+
 namespace tau::edge
 {
 /// TLS client settings of an outbound, as sing-box's outbound `tls` object (the subset M1 needs).
@@ -32,10 +37,10 @@ namespace detail
 /// The PEM CA certificates of `options` (the file, then the inline ones), or empty for the system roots. Throws
 /// std::system_error for an unreadable file.
 [[nodiscard]] std::string trusted_pem(const outbound_tls_options& options);
-} // namespace detail
 
-namespace detail
-{
+/// Configure peer verification and ALPN consistently for TLS over every outbound transport.
+[[nodiscard]] pace::tls::config make_client_tls_config(const outbound_tls_options& options);
+
 /// Runs a TLS client handshake over `transport` (any stream, such as one from a detour outbound) and returns the
 /// encrypted stream. `server_address` is the fallback for an empty server_name. Throws std::system_error on a failed
 /// handshake (protocol_error for TLS failures), std::invalid_argument for invalid options, and std::system_error for

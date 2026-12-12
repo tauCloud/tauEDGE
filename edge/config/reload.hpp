@@ -47,8 +47,7 @@ struct source_options
     checker extra;
     /// watch(): quiet time after the last file event before reloading, since editors write in several steps.
     std::chrono::milliseconds debounce{200};
-    /// watch(): how often conf.d is listed for added or removed files. pace::file_watch follows one name, so a new
-    /// drop-in is only noticed by listing (TabNahida/PACE#47; kqueue platforms also see it at once).
+    /// Periodic fallback if a directory watch is unavailable or misses events.
     std::chrono::milliseconds rescan{2000};
 };
 
@@ -88,6 +87,8 @@ public:
     [[nodiscard]] const pace::snapshot<edge_config>& snapshot() const noexcept;
     /// The configuration in effect, from any thread.
     [[nodiscard]] std::shared_ptr<const edge_config> current() const;
+    /// A consistent configuration and revision pair, including during a concurrent reload.
+    [[nodiscard]] reload_event current_event() const;
     /// The revision in effect: 1 after open(), incremented by every applied reload. Thread-safe.
     [[nodiscard]] std::uint64_t revision() const noexcept;
     /// The files the configuration in effect was read from (config_files() at that load).
@@ -109,7 +110,13 @@ public:
     /// A queue on `owner` receiving every later applied or rejected reload. When full, the oldest event is
     /// dropped: each event carries the configuration in effect, so the latest one is enough. Close the channel to
     /// unsubscribe; stop() closes it.
-    [[nodiscard]] pace::channel<reload_event> subscribe(pace::io_context& owner, std::size_t capacity = 8);
+    /// With valid_only, receive applied and unchanged loads instead. This lets the node retry a failed bind
+    /// when the same configuration is loaded again, without a rejected edit displacing a valid revision.
+    [[nodiscard]] pace::channel<reload_event> subscribe(
+        pace::io_context& owner,
+        std::size_t capacity = 8,
+        bool valid_only = false
+    );
 
     /// Waits on the calling context until revision() exceeds `after`, and returns it. Returns revision() at once
     /// if it already does, and after stop().
@@ -129,10 +136,17 @@ private:
     source_options options_;
     pace::snapshot<edge_config> snapshot_;
     std::atomic<std::uint64_t> revision_{1};
-    std::mutex reload_mutex_;  ///< One reload at a time.
-    mutable std::mutex mutex_; ///< Guards the members below.
+    mutable std::mutex reload_mutex_; ///< One reload at a time.
+    mutable std::mutex mutex_;        ///< Guards the members below.
     std::vector<std::filesystem::path> files_;
-    std::vector<pace::channel<reload_event>> subscribers_;
+
+    struct subscription
+    {
+        pace::channel<reload_event> channel;
+        bool valid_only;
+    };
+
+    std::vector<subscription> subscribers_;
     bool stopped_ = false;
     bool watching_ = false;
     std::optional<pace::channel<int>> stop_signal_; ///< Closed by stop() to end watch().

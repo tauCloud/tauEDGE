@@ -20,7 +20,6 @@ namespace tau::edge::config::detail
 namespace
 {
 constexpr std::string_view proxy_inbound_types[] = {"mixed", "socks", "http"};
-constexpr std::string_view protocol_inbound_types[] = {"anytls", "vless", "hysteria2"};
 constexpr std::string_view udp_inbound_types[] = {"mixed", "socks"};
 constexpr std::string_view networks[] = {"tcp", "udp"};
 constexpr std::string_view sniffed_protocols[] =
@@ -190,12 +189,14 @@ std::vector<std::string_view> conditions_set(const route_rule_config& rule)
     add(rule.domain_regex.has_value(), "domain_regex");
     add(rule.ip_cidr.has_value(), "ip_cidr");
     add(rule.source_ip_cidr.has_value(), "source_ip_cidr");
-    add(rule.ip_is_private.has_value(), "ip_is_private");
+    add(rule.ip_is_private.value_or(false), "ip_is_private");
     add(rule.port.has_value(), "port");
     add(rule.port_range.has_value(), "port_range");
     add(rule.source_port.has_value(), "source_port");
     add(rule.source_port_range.has_value(), "source_port_range");
     add(rule.user.has_value(), "user");
+    add(rule.account_id.has_value(), "account_id");
+    add(rule.device_id.has_value(), "device_id");
     add(rule.protocol.has_value(), "protocol");
     return set;
 }
@@ -262,6 +263,8 @@ void check_route_rule(
         check_strings(out, path + ".port_range", rule.port_range, valid_port_range);
         check_strings(out, path + ".source_port_range", rule.source_port_range, valid_port_range);
         check_strings(out, path + ".user", rule.user, non_empty);
+        check_strings(out, path + ".account_id", rule.account_id, non_empty);
+        check_strings(out, path + ".device_id", rule.device_id, non_empty);
         check_strings(out, path + ".protocol", rule.protocol, one_of(sniffed_protocols, "protocol"));
     }
 
@@ -496,7 +499,7 @@ void check_outbound_cycles(std::vector<problem>& out, const std::vector<outbound
                 edges[i].push_back({found->second, std::move(key)});
             }
         };
-        if (outbound.detour && uses_detour(outbound.type))
+        if (outbound.detour && is_proxy_protocol(outbound.type))
         {
             add(*outbound.detour, "detour");
         }
@@ -574,6 +577,16 @@ tag_set outbound_tag_set(const edge_config& config)
 }
 } // namespace
 
+bool is_proxy_protocol(std::string_view type) noexcept
+{
+    return type == "socks" || type == "http" || contains(protocol_inbound_types, type);
+}
+
+bool has_proxy_egress(const edge_config& config)
+{
+    return config.outbound && std::ranges::any_of(*config.outbound, is_proxy_protocol, &outbound_config::type);
+}
+
 void check_proxy_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
 {
     const bool proxy = contains(proxy_inbound_types, inbound.type);
@@ -581,6 +594,64 @@ void check_proxy_inbound(std::vector<problem>& out, const std::string& path, con
     if (inbound.users && !proxy && !server)
     {
         out.push_back({path + ".users", "only available for mixed, socks, http, anytls, vless and hysteria2 inbounds"});
+    }
+    if (inbound.users && (proxy || server))
+    {
+        std::map<std::string_view, std::size_t> occurrences;
+        if (server)
+        {
+            for (const auto& user : *inbound.users)
+            {
+                if (user.name)
+                {
+                    ++occurrences[*user.name];
+                }
+            }
+        }
+        for (std::size_t i = 0; i < inbound.users->size(); ++i)
+        {
+            const auto& user = (*inbound.users)[i];
+            if (!user.max_sessions && !user.blocked && !user.account_id && !user.device_id
+                && !user.uplink_bytes_per_second && !user.downlink_bytes_per_second && !user.expires_at)
+            {
+                continue;
+            }
+            const auto location = std::format("{}.users[{}]", path, i);
+            if (user.expires_at && *user.expires_at <= 0)
+            {
+                out.push_back({location + ".expires_at", "must be positive Unix seconds, omit for no expiry"});
+            }
+            if (user.max_sessions == 0)
+            {
+                out.push_back({location + ".max_sessions", "must be positive, omit for unlimited sessions"});
+            }
+            if (user.account_id && user.account_id->empty())
+            {
+                out.push_back({location + ".account_id", "must not be empty"});
+            }
+            if (user.device_id && user.device_id->empty())
+            {
+                out.push_back({location + ".device_id", "must not be empty"});
+            }
+            else if (user.device_id && (!user.account_id || user.account_id->empty()))
+            {
+                out.push_back({location + ".device_id", "requires a nonempty account_id"});
+            }
+            if (user.uplink_bytes_per_second == 0)
+            {
+                out.push_back({location + ".uplink_bytes_per_second", "must be positive, omit for unlimited uplink"});
+            }
+            if (user.downlink_bytes_per_second == 0)
+            {
+                out.push_back(
+                    {location + ".downlink_bytes_per_second", "must be positive, omit for unlimited downlink"}
+                );
+            }
+            if (server && (!user.name || user.name->empty() || occurrences[*user.name] != 1))
+            {
+                out.push_back({location + ".name", "session policies require a unique, nonempty user name"});
+            }
+        }
     }
     if (inbound.users && proxy)
     {
@@ -631,16 +702,9 @@ void check_proxy_inbound(std::vector<problem>& out, const std::string& path, con
         }
         check_duration(out, path + ".handshake_timeout", *inbound.handshake_timeout);
     }
-    if (inbound.sniff_timeout)
+    if (inbound.sniff_timeout && !is_publishing_inbound(inbound))
     {
         check_duration(out, path + ".sniff_timeout", *inbound.sniff_timeout);
-    }
-    if (proxy)
-    {
-        if (auto listen = parse_listen(inbound.listen); listen && listen->transport == transport::udp)
-        {
-            out.push_back({path + ".listen", std::format("{} inbounds listen on TCP (remove \"/udp\")", inbound.type)});
-        }
     }
 }
 
@@ -657,10 +721,12 @@ void check_outbounds(std::vector<problem>& out, const edge_config& config)
         const auto& outbound = outbounds[i];
         const auto path = std::format("outbound[{}]", i);
         check_outbound_fields(out, path, outbound);
-        if (uses_detour(outbound.type))
+        if (is_proxy_protocol(outbound.type))
         {
             check_proxy_outbound(out, path, outbound, tags);
+#if !defined(TAUEDGE_GATEWAY_ONLY)
             check_protocol_outbound(out, path, outbound);
+#endif
         }
         else if (outbound.type == "selector" || outbound.type == "urltest")
         {
@@ -782,6 +848,17 @@ void check_dns(std::vector<problem>& out, const edge_config& config)
         if (server.detour && !outbounds.contains(*server.detour))
         {
             out.push_back({path + ".detour", std::format("unknown outbound {}", in_quotes(*server.detour))});
+        }
+        else if (server.detour && address)
+        {
+            if (address->scheme == dns_scheme::local || address->scheme == dns_scheme::h3)
+            {
+                out.push_back({path + ".detour", "detours require UDP, TCP, TLS, HTTPS over HTTP/2 or QUIC"});
+            }
+            else if (address->is_domain && server.address_resolver && !server.bootstrap)
+            {
+                out.push_back({path + ".bootstrap", "a detoured DNS server needs numeric bootstrap addresses"});
+            }
         }
         check_known(out, path + ".strategy", server.strategy, strategies, "strategy");
     }

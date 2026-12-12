@@ -16,10 +16,8 @@
 #include <edge/core/inbound/http.hpp>
 #include <edge/core/stream.hpp>
 
-// PACE's HTTP/1 server parses and validates the requests (limits, framing, smuggling checks) and hands the
-// connection over: accept_tunnel() for CONNECT, takeover() for forwarded requests. PACE has no HTTP proxy server
-// that hands out (stream, target, user) instead of answering itself; TabNahida/PACE#51 asks for one, and for the
-// details worked around here (the original request-target form, an owned tunnel, base64).
+// The HTTP/1 server parses and validates framing before accept_tunnel() or takeover() hands
+// the connection to the node's session handler.
 
 namespace tau::edge
 {

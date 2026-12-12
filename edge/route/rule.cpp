@@ -299,6 +299,8 @@ struct rule_matcher::fields
     port_set ports;
     port_set source_ports;
     std::vector<std::string> users;
+    std::vector<std::string> accounts;
+    std::vector<std::string> devices;
     std::vector<std::string> protocols;
 };
 
@@ -311,7 +313,7 @@ rule_matcher::rule_matcher(const rule_condition& condition)
                             || !c.domain_keyword.empty() || !c.domain_regex.empty() || !c.ip_cidr.empty()
                             || c.ip_is_private || !c.source_ip_cidr.empty() || c.source_ip_is_private || !c.port.empty()
                             || !c.port_range.empty() || !c.source_port.empty() || !c.source_port_range.empty()
-                            || !c.user.empty() || !c.protocol.empty();
+                            || !c.user.empty() || !c.account_id.empty() || !c.device_id.empty() || !c.protocol.empty();
     if (logical_)
     {
         if (c.rules.empty())
@@ -383,6 +385,16 @@ rule_matcher::rule_matcher(const rule_condition& condition)
         f.source_ports.add_range(item);
     }
     f.users = c.user;
+    if (contains_text(c.account_id, ""))
+    {
+        throw std::invalid_argument("account_id entries must not be empty");
+    }
+    if (contains_text(c.device_id, ""))
+    {
+        throw std::invalid_argument("device_id entries must not be empty");
+    }
+    f.accounts = c.account_id;
+    f.devices = c.device_id;
     f.protocols = c.protocol;
     uses_address_ = !f.addresses.empty() || f.address_private;
 }
@@ -426,6 +438,14 @@ bool rule_matcher::matches_fields(const match_context& context) const
         return false;
     }
     if (!f.users.empty() && !contains_text(f.users, context.user))
+    {
+        return false;
+    }
+    if (!f.accounts.empty() && (context.user.empty() || !contains_text(f.accounts, context.account_id)))
+    {
+        return false;
+    }
+    if (!f.devices.empty() && (context.user.empty() || !contains_text(f.devices, context.device_id)))
     {
         return false;
     }

@@ -19,6 +19,8 @@ static pthread_key_t detach_key;
 static jobject logger = NULL; /* global reference to a TauEdge.Logger */
 static jmethodID logger_log = NULL;
 static pthread_mutex_t logger_mutex = PTHREAD_MUTEX_INITIALIZER;
+/* Serialize the reference swap and the sink installation without holding logger_mutex across a C API call. */
+static pthread_mutex_t install_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 static jmethodID vpn_protect = NULL; /* android.net.VpnService.protect(int) */
 
@@ -50,7 +52,11 @@ static JNIEnv* current_env(void)
     {
         return NULL;
     }
-    pthread_setspecific(detach_key, env); /* any non-null value: run detach_thread at thread exit */
+    if (pthread_setspecific(detach_key, env) != 0)
+    {
+        (*java_vm)->DetachCurrentThread(java_vm);
+        return NULL;
+    }
     return env;
 }
 
@@ -92,6 +98,13 @@ static void throw_status(JNIEnv* env, tauedge_status status)
 static struct jni_node* from_handle(jlong handle)
 {
     return (struct jni_node*)(intptr_t)handle;
+}
+
+/* The C API turns a null node into a descriptive INVALID_ARGUMENT error. */
+static tauedge_node* node_from_handle(jlong handle)
+{
+    struct jni_node* wrapper = from_handle(handle);
+    return wrapper != NULL ? wrapper->node : NULL;
 }
 
 static void forward_log(void* context, tauedge_log_level level, const char* message)
@@ -140,26 +153,40 @@ JNIEXPORT jstring JNICALL Java_tau_edge_TauEdge_version(JNIEnv* env, jclass type
 
 JNIEXPORT void JNICALL Java_tau_edge_TauEdge_setLogger(JNIEnv* env, jclass type, jobject new_logger, jint level)
 {
+    jobject replacement = NULL;
+    jmethodID method = NULL;
     (void)type;
-    tauedge_set_log_level(level);
+    if (new_logger != NULL)
+    {
+        jclass logger_type = (*env)->GetObjectClass(env, new_logger);
+        if (logger_type == NULL)
+        {
+            return;
+        }
+        method = (*env)->GetMethodID(env, logger_type, "log", "(ILjava/lang/String;)V");
+        (*env)->DeleteLocalRef(env, logger_type);
+        if (method == NULL)
+        {
+            return;
+        }
+        replacement = (*env)->NewGlobalRef(env, new_logger);
+        if (replacement == NULL)
+        {
+            return;
+        }
+    }
+    pthread_mutex_lock(&install_mutex);
     pthread_mutex_lock(&logger_mutex);
     if (logger != NULL)
     {
         (*env)->DeleteGlobalRef(env, logger);
-        logger = NULL;
     }
-    if (new_logger != NULL)
-    {
-        jclass logger_type = (*env)->GetObjectClass(env, new_logger);
-        logger_log = (*env)->GetMethodID(env, logger_type, "log", "(ILjava/lang/String;)V");
-        (*env)->DeleteLocalRef(env, logger_type);
-        if (logger_log != NULL)
-        {
-            logger = (*env)->NewGlobalRef(env, new_logger);
-        }
-    }
+    logger = replacement;
+    logger_log = method;
     pthread_mutex_unlock(&logger_mutex);
-    tauedge_set_log_callback(logger != NULL ? forward_log : NULL, NULL);
+    tauedge_set_log_level(level);
+    tauedge_set_log_callback(replacement != NULL ? forward_log : NULL, NULL);
+    pthread_mutex_unlock(&install_mutex);
 }
 
 JNIEXPORT jlong JNICALL Java_tau_edge_TauEdge_create(JNIEnv* env, jclass type, jstring config)
@@ -171,7 +198,7 @@ JNIEXPORT jlong JNICALL Java_tau_edge_TauEdge_create(JNIEnv* env, jclass type, j
     (void)type;
     if (config == NULL)
     {
-        throw_status(env, TAUEDGE_ERROR_INVALID_ARGUMENT);
+        throw_status(env, tauedge_create(NULL, &node));
         return 0;
     }
     text = (*env)->GetStringUTFChars(env, config, NULL);
@@ -217,7 +244,7 @@ JNIEXPORT void JNICALL Java_tau_edge_TauEdge_start(JNIEnv* env, jclass type, jlo
 {
     tauedge_status status;
     (void)type;
-    status = tauedge_start(from_handle(handle)->node);
+    status = tauedge_start(node_from_handle(handle));
     if (status != TAUEDGE_OK)
     {
         throw_status(env, status);
@@ -228,7 +255,7 @@ JNIEXPORT void JNICALL Java_tau_edge_TauEdge_stop(JNIEnv* env, jclass type, jlon
 {
     tauedge_status status;
     (void)type;
-    status = tauedge_stop(from_handle(handle)->node);
+    status = tauedge_stop(node_from_handle(handle));
     if (status != TAUEDGE_OK)
     {
         throw_status(env, status);
@@ -241,7 +268,11 @@ JNIEXPORT void JNICALL Java_tau_edge_TauEdge_setProtector(JNIEnv* env, jclass ty
     jobject reference = service != NULL ? (*env)->NewGlobalRef(env, service) : NULL;
     tauedge_status status;
     (void)type;
-    status = tauedge_set_protect_callback(wrapper->node, reference != NULL ? protect_socket : NULL, wrapper);
+    if (service != NULL && reference == NULL)
+    {
+        return; /* OutOfMemoryError pending; keep the previous protector. */
+    }
+    status = tauedge_set_protect_callback(node_from_handle(handle), reference != NULL ? protect_socket : NULL, wrapper);
     if (status != TAUEDGE_OK)
     {
         if (reference != NULL)
@@ -264,13 +295,8 @@ Java_tau_edge_TauEdge_attachTun(JNIEnv* env, jclass type, jlong handle, jint fd,
 {
     tauedge_status status;
     (void)type;
-    if (mtu <= 0)
-    {
-        throw_status(env, TAUEDGE_ERROR_INVALID_ARGUMENT);
-        return;
-    }
     status = tauedge_attach_tun(
-        from_handle(handle)->node,
+        node_from_handle(handle),
         fd,
         (uint32_t)mtu,
         TAUEDGE_FRAMING_NONE,
@@ -286,7 +312,7 @@ JNIEXPORT void JNICALL Java_tau_edge_TauEdge_detachTun(JNIEnv* env, jclass type,
 {
     tauedge_status status;
     (void)type;
-    status = tauedge_detach_tun(from_handle(handle)->node);
+    status = tauedge_detach_tun(node_from_handle(handle));
     if (status != TAUEDGE_OK)
     {
         throw_status(env, status);
@@ -303,7 +329,7 @@ Java_tau_edge_TauEdge_networkChanged(JNIEnv* env, jclass type, jlong handle, jst
     {
         return; /* OutOfMemoryError pending */
     }
-    status = tauedge_notify_network_change(from_handle(handle)->node, name);
+    status = tauedge_notify_network_change(node_from_handle(handle), name);
     if (name != NULL)
     {
         (*env)->ReleaseStringUTFChars(env, interface_name, name);
@@ -323,7 +349,7 @@ JNIEXPORT jlongArray JNICALL Java_tau_edge_TauEdge_stats(JNIEnv* env, jclass typ
     tauedge_status status;
     (void)type;
     stats.size = sizeof(stats);
-    status = tauedge_get_stats(from_handle(handle)->node, &stats);
+    status = tauedge_get_stats(node_from_handle(handle), &stats);
     if (status != TAUEDGE_OK)
     {
         throw_status(env, status);

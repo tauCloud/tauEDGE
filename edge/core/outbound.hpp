@@ -3,7 +3,9 @@
 #include <pace/runtime/task.hpp>
 
 #include <memory>
+#include <string>
 #include <string_view>
+#include <system_error>
 
 #include <edge/core/datagram.hpp>
 #include <edge/core/session.hpp>
@@ -30,6 +32,12 @@ class session_handler
 {
 public:
     virtual ~session_handler() = default;
+
+    /// Dial a fixed HTTP backend under the same policy as a relayed stream. The caller drives HTTP framing.
+    virtual pace::task<std::unique_ptr<stream>> connect_stream(session_meta, std::string)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
 
     virtual pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) = 0;
     virtual pace::task<void> handle_datagram(session_meta session, std::unique_ptr<datagram_session> client) = 0;

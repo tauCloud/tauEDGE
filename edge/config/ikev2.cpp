@@ -1,0 +1,92 @@
+#include <chrono>
+#include <format>
+#include <map>
+#include <set>
+#include <string_view>
+#include <utility>
+
+#include <edge/config/detail/checks.hpp>
+#include <tau/tun/address.hpp>
+
+namespace tau::edge::config::detail
+{
+void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
+{
+    using namespace std::chrono_literals;
+    using key = std::pair<std::string_view, std::string_view>;
+    const auto valid_id = [](std::string_view id)
+    { return !id.empty() && id.size() <= 256 && id.find_first_of("\r\n\0", 0, 3) == std::string_view::npos; };
+    const auto bind = parse_listen(settings.listen);
+    if (!bind || bind->transport == transport::tcp)
+    {
+        out.push_back({"ikev2.listen", "expected a numeric IP address and UDP port for IKE and ESP"});
+    }
+    if (!valid_id(settings.responder_id))
+    {
+        out.push_back({"ikev2.responder_id", "expected an ID_KEY_ID of 1 to 256 bytes"});
+    }
+    if (settings.aes_bits != 128 && settings.aes_bits != 256)
+    {
+        out.push_back({"ikev2.aes_bits", "expected 128 or 256"});
+    }
+    // Leave room for ESP, the explicit IV, padding, the trailer and the authentication tag.
+    if (settings.mtu < 1280 || settings.mtu > 65507 - 40)
+    {
+        out.push_back({"ikev2.mtu", "expected an inner MTU between 1280 and 65467"});
+    }
+    const auto idle = parse_duration(settings.idle_timeout);
+    const auto lifetime = parse_duration(settings.lifetime);
+    if (!idle || *idle < 1s || *idle > 24h)
+    {
+        out.push_back({"ikev2.idle_timeout", "expected a duration between 1s and 24h"});
+    }
+    if (!lifetime || *lifetime < 1s || *lifetime > 24h || (idle && *lifetime < *idle))
+    {
+        out.push_back({"ikev2.lifetime", "expected 1s to 24h, at least as long as idle_timeout"});
+    }
+    if (settings.peers.size() < 2 || settings.peers.size() > 256 || settings.peers.size() % 2 != 0)
+    {
+        out.push_back({"ikev2.peers", "expected 1 to 128 host pairs"});
+        return;
+    }
+    std::map<key, const ikev2_peer*> devices;
+    std::set<std::string_view> identities, paths;
+    std::set<std::pair<std::string_view, tun::ip_address>> addresses;
+    for (std::size_t i = 0; i < settings.peers.size(); ++i)
+    {
+        const auto& peer = settings.peers[i];
+        const auto path = std::format("ikev2.peers[{}]", i);
+        if (!valid_id(peer.account_id) || !valid_id(peer.device_id)
+            || !devices.emplace(key{peer.account_id, peer.device_id}, &peer).second)
+        {
+            out.push_back({path, "expected an account and a distinct device ID within it"});
+        }
+        if (!valid_id(peer.key_id) || peer.key_id == settings.responder_id || !identities.insert(peer.key_id).second)
+        {
+            out.push_back({path + ".key_id", "expected a distinct ID_KEY_ID of 1 to 256 bytes"});
+        }
+        if (peer.psk_file.empty() || peer.psk_file.contains('\0') || !paths.insert(peer.psk_file).second)
+        {
+            out.push_back({path + ".psk_file", "expected a separate PSK file for each device"});
+        }
+        const auto ip = tun::ip_address::parse(peer.address);
+        if (!ip || !addresses.emplace(peer.account_id, *ip).second)
+        {
+            out.push_back({path + ".address", "expected a unique numeric host address within the account"});
+        }
+    }
+    for (std::size_t i = 0; i < settings.peers.size(); ++i)
+    {
+        const auto& peer = settings.peers[i];
+        const auto partner = devices.find({peer.account_id, peer.partner});
+        if (partner == devices.end() || peer.partner == peer.device_id || partner->second->partner != peer.device_id
+            || peer.address.contains(':') != partner->second->address.contains(':'))
+        {
+            out.push_back(
+                {std::format("ikev2.peers[{}].partner", i),
+                 "expected a reciprocal device in the same account and IP family"}
+            );
+        }
+    }
+}
+} // namespace tau::edge::config::detail

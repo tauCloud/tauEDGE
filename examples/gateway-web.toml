@@ -1,0 +1,28 @@
+# Loopback only. Replace the example key and certificate before use outside a test.
+[node]
+id = "web"
+services = ["gateway"]
+
+# TLS terminates here. The default and API backends both speak HTTP/1.1.
+[[inbound]]
+tag = "site"
+type = "reverse_proxy"
+listen = "127.0.0.1:18443"
+target = "127.0.0.1:8080"
+routes = [
+    { host = "localhost", path = "/api", target = "127.0.0.1:8081" },
+]
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+alpn = ["http/1.1"]
+
+# TLS terminates at the backend on 9443. Unknown and missing SNI are refused.
+[[inbound]]
+tag = "passthrough"
+type = "tls_passthrough"
+listen = "127.0.0.1:19443"
+routes = [
+    { host = "app.example.org", target = "127.0.0.1:9443" },
+]

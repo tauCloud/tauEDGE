@@ -49,7 +49,8 @@ anytls_inbound::anytls_inbound(pace::io_context& io, anytls_inbound_options opti
               options.listener.tag,
               "anytls",
               handler,
-              [this](pace::task<void> session) { return spawn_session(std::move(session)); }
+              [this](pace::task<void> session) { return spawn_session(std::move(session)); },
+              options.listener.handshake_timeout
           )
       )
 {

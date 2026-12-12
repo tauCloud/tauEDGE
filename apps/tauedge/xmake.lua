@@ -3,10 +3,19 @@ target("tauedge")
     add_files("*.cpp")
     add_deps("tauedge_core")
     add_tests("version", {runargs = "--version", pass_outputs = "tauedge 0.1.0\n"})
-    for _, example in ipairs({"tauedge", "client-tun", "client-proxy", "server-anytls", "server-vless-reality",
-                              "server-hysteria2", "client-anytls", "client-vless", "client-hysteria2"}) do
+    local examples = {"gateway", "gateway-pool", "gateway-web"}
+    if not has_config("gateway_only") then
+        for _, name in ipairs({"tauedge", "client-tun", "client-proxy", "proxy-access", "server-anytls", "server-vless-reality",
+                              "server-hysteria2", "client-anytls", "client-vless", "client-hysteria2",
+                              "tunnel-server", "tunnel-client", "tunnel-udp-server", "tunnel-udp-client",
+                              "frp-server", "frp-client", "ikev2"}) do
+            table.insert(examples, name)
+        end
+        add_tests("generate_reality_keypair", {runargs = {"generate", "reality-keypair"}})
+        add_tests("generate_uuid", {runargs = {"generate", "uuid"}})
+        add_tests("generate_wireguard_keypair", {runargs = {"generate", "wireguard-keypair"}})
+    end
+    for _, example in ipairs(examples) do
         add_tests("check_" .. example:gsub("-", "_"), {runargs = {"check", "-c", path.join(os.projectdir(), "examples", example .. ".toml")}})
     end
-    add_tests("generate_reality_keypair", {runargs = {"generate", "reality-keypair"}})
-    add_tests("generate_uuid", {runargs = {"generate", "uuid"}})
 target_end()

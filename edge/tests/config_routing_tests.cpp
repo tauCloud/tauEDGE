@@ -7,6 +7,7 @@
 
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
+#include <edge/node/build.hpp>
 
 using namespace tau::edge::config;
 
@@ -106,6 +107,106 @@ TEST_CASE("route and DNS sections parse strictly")
     CHECK_FALSE(parse("[[dns.servers]]\ntag = \"a\"\naddress = \"local\"\nresolver = \"b\"\n"));
     CHECK_FALSE(parse("[[route.rules]]\nport = [70000]\n"));
     CHECK_FALSE(parse("[[outbound]]\ntag = \"g\"\ntype = \"selector\"\ndefault_ = \"x\"\n"));
+}
+
+TEST_CASE("account and device policies round-trip and retain nested route conditions")
+{
+    auto config = parse(R"(
+[node]
+id = "identities"
+services = ["proxy"]
+
+[[inbound]]
+tag = "local"
+type = "socks"
+listen = "127.0.0.1:0"
+[[inbound.users]]
+username = "alice"
+password = "secret"
+account_id = "team"
+device_id = "phone"
+uplink_bytes_per_second = 1
+downlink_bytes_per_second = 4096
+expires_at = 4102444800
+
+[[route.rules]]
+type = "logical"
+mode = "and"
+action = "reject"
+[[route.rules.rules]]
+account_id = ["team", "staff"]
+[[route.rules.rules]]
+device_id = ["laptop"]
+invert = true
+)");
+    REQUIRE_MESSAGE(config, first_problem(config ? std::vector<problem>{} : config.error()));
+    const auto problems = validate(*config);
+    REQUIRE_MESSAGE(problems.empty(), listing(problems));
+    const auto text = to_toml(*config);
+    REQUIRE(text);
+    const auto round_trip = parse(*text);
+    REQUIRE_MESSAGE(round_trip, *text);
+    CHECK(*round_trip == *config);
+
+    const auto options = tau::edge::node::make_router_options(*round_trip);
+    REQUIRE(options.rules.size() == 1);
+    const tau::edge::route::rule_matcher matcher(options.rules.front().condition);
+    CHECK(matcher.matches({.user = "alice", .account_id = "team", .device_id = "phone"}));
+    CHECK_FALSE(matcher.matches({.user = "alice", .account_id = "team", .device_id = "laptop"}));
+    CHECK_FALSE(matcher.matches({.user = "alice", .account_id = "other", .device_id = "phone"}));
+}
+
+TEST_CASE("user policies need valid identifiers, positive limits and unambiguous authenticated names")
+{
+    const auto problems = problems_of(R"(
+[[inbound]]
+tag = "local"
+type = "socks"
+listen = "127.0.0.1:0"
+users = [
+  {username = "a", password = "a", account_id = "", device_id = ""},
+  {username = "b", password = "b", device_id = "phone"},
+  {username = "c", password = "c", uplink_bytes_per_second = 0, downlink_bytes_per_second = 0, max_sessions = 0, expires_at = 0}
+]
+
+[[inbound]]
+tag = "remote"
+type = "vless"
+listen = "127.0.0.1:0"
+users = [
+  {uuid = "one", account_id = "team"},
+  {uuid = "two", name = "", uplink_bytes_per_second = 1},
+  {uuid = "three", name = "shared", downlink_bytes_per_second = 2},
+  {uuid = "four", name = "shared"},
+  {uuid = "five", name = "unique", account_id = "team", device_id = "laptop"}
+]
+[inbound.tls]
+enabled = false
+)");
+    check_paths(
+        problems,
+        {"inbound[0].users[0].account_id",
+         "inbound[0].users[0].device_id",
+         "inbound[0].users[1].device_id",
+         "inbound[0].users[2].uplink_bytes_per_second",
+         "inbound[0].users[2].downlink_bytes_per_second",
+         "inbound[0].users[2].max_sessions",
+         "inbound[0].users[2].expires_at",
+         "inbound[1].users[0].name",
+         "inbound[1].users[1].name",
+         "inbound[1].users[2].name"}
+    );
+    CHECK_FALSE(has_problem(problems, "inbound[1].users[4].name"));
+}
+
+TEST_CASE("a disabled private-address matcher cannot silently admit every destination")
+{
+    const auto problems = problems_of(R"(
+[[route.rules]]
+ip_is_private = false
+outbound = "direct"
+)");
+    CHECK(has_problem(problems, "route.rules[0]"));
 }
 
 TEST_CASE("without [[outbound]] the implicit direct outbound can be referenced")
@@ -328,6 +429,8 @@ port_range = ["1000:2000", "3000:1000", "x:y", ":"]
 source_port_range = ["70000:"]
 protocol = ["tls", "gopher"]
 user = [""]
+account_id = ["account", ""]
+device_id = [""]
 outbound = "out"
 
 [[route.rules]]
@@ -341,6 +444,8 @@ outbound = "out"
 [[route.rules]]
 action = "teleport"
 domain = []
+account_id = []
+device_id = []
 
 [[route.rules]]
 outbound = "out"
@@ -349,6 +454,8 @@ outbound = "out"
 type = "logical"
 mode = "xor"
 domain = ["c.example"]
+account_id = ["account"]
+device_id = ["device"]
 outbound = "missing"
 [[route.rules.rules]]
 domain = ["d.example"]
@@ -382,13 +489,19 @@ outbound = "out"
          "route.rules[0].source_port_range[0]",
          "route.rules[0].protocol[1]",
          "route.rules[0].user[0]",
+         "route.rules[0].account_id[1]",
+         "route.rules[0].device_id[0]",
          "route.rules[1].outbound",
          "route.rules[2].outbound",
          "route.rules[3].action",
          "route.rules[3].domain",
+         "route.rules[3].account_id",
+         "route.rules[3].device_id",
          "route.rules[4]",
          "route.rules[5].mode",
          "route.rules[5].domain",
+         "route.rules[5].account_id",
+         "route.rules[5].device_id",
          "route.rules[5].outbound",
          "route.rules[5].rules[0].action",
          "route.rules[5].rules[0].outbound",
@@ -495,6 +608,42 @@ action = "forward"
         [](const problem& p) { return p.message.starts_with("address resolvers form a cycle"); }
     );
     CHECK_MESSAGE(cycles == 1, listing(problems));
+}
+
+TEST_CASE("DNS detours accept encrypted endpoints and reject unsupported paths")
+{
+    CHECK(problems_of(R"(
+[[dns.servers]]
+tag = "tls"
+address = "tls://dns.example"
+bootstrap = ["192.0.2.1"]
+detour = "direct"
+[[dns.servers]]
+tag = "https"
+address = "https://[::1]/dns-query"
+detour = "direct"
+[[dns.servers]]
+tag = "quic"
+address = "quic://127.0.0.1"
+detour = "direct"
+)")
+              .empty());
+    const auto problems = problems_of(R"(
+[[dns.servers]]
+tag = "local"
+address = "local"
+detour = "direct"
+[[dns.servers]]
+tag = "h3"
+address = "h3://[::1]/dns-query"
+detour = "direct"
+[[dns.servers]]
+tag = "doh"
+address = "https://dns.example/dns-query"
+address_resolver = "local"
+detour = "direct"
+)");
+    check_paths(problems, {"dns.servers[0].detour", "dns.servers[1].detour", "dns.servers[2].bootstrap"});
 }
 
 TEST_CASE("DNS server addresses")

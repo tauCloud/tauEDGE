@@ -26,8 +26,10 @@ namespace tau::edge::config
 struct node_config
 {
     std::string id;
-    /// Any of "client", "server", "gateway".
+    /// Legacy roles "client", "server", "gateway". Required only when services is absent.
     std::vector<std::string> roles;
+    /// Explicitly enabled services. Unset means infer them from the configuration.
+    std::optional<std::vector<std::string>> services;
 
     friend bool operator==(const node_config&, const node_config&) = default;
 };
@@ -48,8 +50,122 @@ struct backend_config
     std::vector<std::string> managed;
     std::string sync_interval = "60s";
     std::string report_interval = "60s";
+    /// Opt in. Earlier configurations contained an inert [backend] table.
+    bool enabled = false;
+    std::optional<std::string> ca_file;
 
     friend bool operator==(const backend_config&, const backend_config&) = default;
+};
+
+/// One reverse service. Both endpoints are static and the local handoff stays on loopback.
+struct tunnel_config
+{
+    std::string tag;
+    std::string role;
+    std::string endpoint;
+    std::string local;
+    std::string token_file;
+    std::string certificate_path;
+    std::string key_path;
+    std::string server_name;
+    std::string ca_file;
+    std::optional<std::uint32_t> pool_size;
+    /// Local transport at both ends. The authenticated work connection always uses TLS over TCP.
+    std::string network = "tcp";
+    /// The native tunnel and frp v1 are distinct protocols, selected before opening a socket.
+    std::string protocol = "tauedge";
+    std::optional<std::uint16_t> remote_port;
+    /// One exact HTTP Host or TLS SNI registration for frp web proxies.
+    std::string domain;
+    /// Optional frp v1 yamux transport inside TLS. Existing configurations use independent TLS connections.
+    std::optional<bool> tcp_mux;
+
+    friend bool operator==(const tunnel_config&, const tunnel_config&) = default;
+};
+
+struct accounting_config
+{
+    std::string state_file;
+    std::string checkpoint_interval = "10s";
+    /// A node-wide monotonically increasing period selected at startup. Zero is lifetime accounting.
+    std::uint64_t billing_period = 0;
+
+    friend bool operator==(const accounting_config&, const accounting_config&) = default;
+};
+
+/// A separate local control socket. It is never exposed on a wildcard address.
+struct management_config
+{
+    std::string listen;
+    std::string token_file;
+    std::optional<std::string> read_only_token_file;
+
+    friend bool operator==(const management_config&, const management_config&) = default;
+};
+
+struct wireguard_peer
+{
+    std::string public_key;
+    std::optional<std::string> preshared_key_file;
+    std::string account_id;
+    std::string device_id;
+    std::vector<std::string> address;
+    /// Optional allowlist of destination device IDs in this account. An empty list denies all.
+    std::optional<std::vector<std::string>> allow;
+    /// Opt in to one address from each configured pool instead of supplying explicit addresses.
+    bool auto_address = false;
+    /// Private LAN prefixes behind this peer. Routed packets also require an explicit sender allowlist.
+    std::vector<std::string> subnets{};
+
+    friend bool operator==(const wireguard_peer&, const wireguard_peer&) = default;
+};
+
+struct wireguard_config
+{
+    std::string listen;
+    std::string private_key_file;
+    /// Maximum inner IP packet length including any WireGuard padding.
+    std::size_t mtu = 1420;
+    std::vector<wireguard_peer> peers;
+
+    friend bool operator==(const wireguard_config&, const wireguard_config&) = default;
+};
+
+/// A single authenticated host-to-host Child SA, with both identities pinned by local configuration.
+struct ikev2_peer
+{
+    std::string account_id;
+    std::string device_id;
+    std::string key_id;
+    std::string psk_file;
+    std::string address;
+    std::string partner;
+
+    friend bool operator==(const ikev2_peer&, const ikev2_peer&) = default;
+};
+
+struct ikev2_config
+{
+    std::string listen;
+    std::string responder_id;
+    std::uint16_t aes_bits = 256;
+    std::size_t mtu = 1400;
+    std::string idle_timeout = "5m";
+    std::string lifetime = "1h";
+    std::vector<ikev2_peer> peers;
+
+    friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
+};
+
+/// Limits shared by every credential mapped to the same account_id on this node.
+struct account_config
+{
+    std::string id;
+    std::optional<std::uint64_t> quota_bytes;
+    std::optional<std::uint32_t> max_sessions;
+    bool blocked = false;
+
+    friend bool operator==(const account_config&, const account_config&) = default;
 };
 
 /// REALITY on a vless inbound (Xray's names where sing-box has none: dest, server_names): TLS 1.3 that
@@ -101,8 +217,8 @@ struct masquerade_config
     friend bool operator==(const masquerade_config&, const masquerade_config&) = default;
 };
 
-/// TLS termination of an anytls, vless or hysteria2 inbound (sing-box's inbound `tls`). The certificate chain and its
-/// key, each either in PEM text or a file (a path relative to the configuration file).
+/// TLS termination of a reverse_proxy, anytls, vless or hysteria2 inbound. The certificate chain and its key,
+/// each either in PEM text or a file (a path relative to the configuration file).
 struct inbound_tls_config
 {
     /// Default true; false is only accepted for vless (plain TCP).
@@ -113,7 +229,7 @@ struct inbound_tls_config
     /// Unencrypted PEM private key of the leaf.
     std::optional<std::string> key;
     std::optional<std::string> key_path;
-    /// ALPN protocols offered, in preference order (anytls, vless; hysteria2 always uses h3).
+    /// ALPN protocols in preference order. reverse_proxy uses http/1.1 and hysteria2 uses h3.
     std::optional<std::vector<std::string>> alpn;
 
     friend bool operator==(const inbound_tls_config&, const inbound_tls_config&) = default;
@@ -147,7 +263,7 @@ struct tun_stack_config
 /// - mixed, socks, http: `username` and `password` (SOCKS5, RFC 1929, limits both to 1-255 bytes);
 /// - anytls, hysteria2: `password`, and an optional `name` (session_meta::user, for rules and logs);
 /// - vless: `uuid` (a UUID, or any other string of 1-30 bytes mapped to one as Xray does), an optional `name`, and
-///   `flow` ("" or "xtls-rprx-vision", which needs REALITY).
+///   `flow` ("" or "xtls-rprx-vision", which needs TLS 1.3 or REALITY).
 struct user_config
 {
     std::optional<std::string> username;
@@ -156,18 +272,49 @@ struct user_config
     std::optional<std::string> uuid;
     std::optional<std::string> flow;
 
+    /// Local policy for the authenticated name within this inbound. Unset means no limit.
+    std::optional<std::uint32_t> max_sessions;
+    std::optional<bool> blocked;
+    std::optional<std::string> account_id;
+    std::optional<std::string> device_id;
+    /// Payload bytes per second shared by this credential's sessions, relative to the client.
+    std::optional<std::uint32_t> uplink_bytes_per_second;
+    std::optional<std::uint32_t> downlink_bytes_per_second;
+    /// Absolute UTC expiry as positive Unix seconds. Unset means no expiry.
+    std::optional<std::int64_t> expires_at;
+
     friend bool operator==(const user_config&, const user_config&) = default;
+};
+
+/// A backend selected by HTTP Host and path, or by the server name in a TLS ClientHello.
+struct http_route_config
+{
+    /// An exact host without a port. Empty matches all HTTP hosts. TLS passthrough requires a DNS name.
+    std::string host;
+    /// HTTP path prefix matched on a segment boundary. TLS passthrough accepts only the default.
+    std::string path = "/";
+    /// Backend address, "host:port" or "[v6]:port".
+    std::string target;
+
+    friend bool operator==(const http_route_config&, const http_route_config&) = default;
 };
 
 struct inbound_config
 {
     std::string tag;
-    /// Protocol name, e.g. "mixed", "socks", "http", "vless", "anytls", "hysteria2", "wireguard", "tun".
+    /// Protocol name, e.g. "tcp", "udp", "reverse_proxy", "tls_passthrough", "mixed", "socks", "http", "tun".
     std::string type;
     /// "host:port", "[v6]:port", optionally suffixed with "/tcp" or "/udp". Port 0 lets the system pick a free port
-    /// (the node logs it; for tests). Not used by "tun". mixed, socks, http, anytls and vless listen on TCP,
-    /// hysteria2 on UDP.
+    /// (the node logs it; for tests). Not used by "tun". udp and hysteria2 listen on UDP, the others on TCP.
     std::string listen;
+
+    /// Fixed "host:port" or "[v6]:port" destination for tcp and udp. For reverse_proxy and tls_passthrough,
+    /// the optional default backend when no route matches.
+    std::optional<std::string> target;
+    /// tcp, udp: the tag of an [[upstream]] group used instead of target.
+    std::optional<std::string> upstream;
+    /// reverse_proxy, tls_passthrough: routing to plain HTTP/1.1 backends or transparent TLS backends.
+    std::optional<std::vector<http_route_config>> routes;
 
     // ---- type = "mixed", "socks", "http", and the protocol servers "anytls", "vless", "hysteria2" ----
     /// Accepted accounts (see user_config for the fields of each type). mixed/socks/http: none (or unset) means no
@@ -179,9 +326,10 @@ struct inbound_config
     /// the TLS handshake and the first request). Default "10s".
     std::optional<std::string> handshake_timeout;
 
-    // ---- type = "anytls", "vless", "hysteria2" (sing-box's inbounds of the same names) ----
-    /// TLS termination: required by anytls and hysteria2; optional for vless (plain TCP without it).
+    /// TLS termination is required by anytls and hysteria2 and optional for vless and reverse_proxy.
     std::optional<inbound_tls_config> tls;
+
+    // ---- type = "anytls", "vless", "hysteria2" (sing-box's inbounds of the same names) ----
     /// vless: REALITY instead of TLS.
     std::optional<reality_config> reality;
     /// vless: where connections that fail before authentication (not VLESS, an unknown user) go, "host:port":
@@ -201,10 +349,11 @@ struct inbound_config
     /// hysteria2: the answer to anything but an authentication. Unset: 404 Not Found.
     std::optional<masquerade_config> masquerade;
 
-    // ---- every type: protocol sniffing of new sessions (edge/route) ----
+    // ---- protocol sniffing of new sessions except reverse_proxy and tls_passthrough ----
     /// Sniff the protocol (TLS SNI, HTTP Host, QUIC, DNS, ...) for routing. Default: route.sniff, else false.
     std::optional<bool> sniff;
     /// Replace the destination with the sniffed domain. Default: route.sniff_override_destination, else false.
+    /// Must be false for tcp and udp forwarding.
     std::optional<bool> sniff_override_destination;
     /// How long to wait for the first bytes to sniff. Default: route.sniff_timeout, else "300ms".
     std::optional<std::string> sniff_timeout;
@@ -243,8 +392,28 @@ struct inbound_config
     friend bool operator==(const inbound_config&, const inbound_config&) = default;
 };
 
+/// A named group of forwarding destinations shared by gateway listeners.
+struct upstream_config
+{
+    std::string tag;
+    /// From 1 to 256 unique destinations, each in the same form as inbound.target.
+    std::vector<std::string> targets;
+    /// "round_robin" or "failover". The declaration order is significant.
+    std::string strategy = "round_robin";
+    /// Set to start periodic TCP probes. Requires TCP listeners and no proxy egress or TUN inbound.
+    std::optional<std::string> health_interval;
+    /// Probe timeout. Defaults to "2s".
+    std::optional<std::string> health_timeout;
+    /// Consecutive failed probes before a target is unavailable. Defaults to 2.
+    std::optional<unsigned> failure_threshold;
+    /// Consecutive successful probes before a target is available again. Defaults to 1.
+    std::optional<unsigned> recovery_threshold;
+
+    friend bool operator==(const upstream_config&, const upstream_config&) = default;
+};
+
 /// REALITY client settings of an outbound's TLS (sing-box `tls.reality`). The schema accepts them so that a sing-box
-/// style configuration gets a clear answer: the REALITY client comes with M5.
+/// style configuration gets a clear answer that the REALITY client is not available yet.
 struct outbound_reality_config
 {
     std::optional<bool> enabled;
@@ -269,7 +438,7 @@ struct outbound_tls_config
     /// CA certificates to trust instead of the system roots: PEM text, or a file relative to the configuration file.
     std::optional<std::string> certificate;
     std::optional<std::string> certificate_path;
-    /// Not supported yet (M5).
+    /// Not supported yet.
     std::optional<outbound_reality_config> reality;
 
     friend bool operator==(const outbound_tls_config&, const outbound_tls_config&) = default;
@@ -312,7 +481,7 @@ struct outbound_config
     // ---- vless ----
     /// The user id: a UUID, or a string of 1-30 bytes mapped to one as Xray does.
     std::optional<std::string> uuid;
-    /// "" only for now: "xtls-rprx-vision" needs the REALITY client (M5).
+    /// "" or "xtls-rprx-vision". Vision requires tls.enabled = true and negotiates only TLS 1.3.
     std::optional<std::string> flow;
     /// UDP: "xudp" (the default, full cone over Mux.Cool) or "none" (the udp command: one destination).
     std::optional<std::string> packet_encoding;
@@ -392,8 +561,11 @@ struct route_rule_config
     std::optional<std::vector<std::string>> port_range;
     std::optional<std::vector<std::uint16_t>> source_port;
     std::optional<std::vector<std::string>> source_port_range;
-    /// Inbound usernames (users of mixed/socks/http inbounds).
+    /// Authenticated inbound usernames.
     std::optional<std::vector<std::string>> user;
+    /// Exact, case-sensitive identifiers mapped from an authenticated inbound user.
+    std::optional<std::vector<std::string>> account_id;
+    std::optional<std::vector<std::string>> device_id;
     /// Sniffed protocols: "http", "tls", "quic", "dns", "stun", "bittorrent", "dtls", "ssh", "rdp", "ntp".
     std::optional<std::vector<std::string>> protocol;
     std::optional<bool> invert;
@@ -493,6 +665,9 @@ struct vnet_config
     std::string ipv4_pool;
     std::uint8_t per_account_prefix = 24;
     std::string ipv6_pool;
+    std::uint8_t per_account_ipv6_prefix = 64;
+    /// Optional persistent assignments. Only the offline leases command may write this file.
+    std::optional<std::string> lease_file;
 
     friend bool operator==(const vnet_config&, const vnet_config&) = default;
 };
@@ -505,12 +680,19 @@ struct edge_config
     node_config node;
     log_config log;
     std::optional<backend_config> backend;
+    std::optional<accounting_config> accounting;
+    std::optional<std::vector<account_config>> account;
+    std::optional<std::vector<tunnel_config>> tunnel;
     std::vector<inbound_config> inbound;
+    std::optional<std::vector<upstream_config>> upstream;
     /// The first one is the default; none means an implicit direct outbound tagged implicit_outbound_tag.
     std::optional<std::vector<outbound_config>> outbound;
     std::optional<route_config> route;
     std::optional<dns_config> dns;
     std::optional<vnet_config> vnet;
+    std::optional<management_config> management;
+    std::optional<wireguard_config> wireguard;
+    std::optional<ikev2_config> ikev2;
 
     friend bool operator==(const edge_config&, const edge_config&) = default;
 };
@@ -542,11 +724,13 @@ struct source
 /// Parse each source, merge them in order, then validate the result (and run `extra`). Relative file paths in a
 /// source (tls.certificate_path, tls.key_path, reality.private_key_file) are made absolute against the directory of
 /// the source's name, when it has one. How sources merge (the conf.d rules):
-/// - arrays of tables are appended in source order: [[inbound]], [[outbound]], [[route.rules]], [[dns.servers]],
-///   [[dns.rules]]. The first [[outbound]] of the merged list is the default.
+/// - arrays of tables are appended in source order: [[inbound]], [[upstream]], [[outbound]], [[account]],
+///   [[tunnel]], [[route.rules]], [[dns.servers]], [[dns.rules]]. The first [[outbound]] of the merged list is the
+///   default.
 /// - [route] and [dns] are merged key by key: each of their other keys (final, strategy, cache, ...) may be set in
 ///   one source only.
-/// - every other top-level table or key ([node], [log], [backend], [vnet]) belongs to one source as a whole.
+/// - every other top-level table or key ([node], [log], [backend], [accounting], [vnet]) belongs to one source as a
+///   whole.
 /// - setting a key in a second source is a problem in that source naming the first one.
 /// Every source is parsed strictly: an unknown key is a problem of its file. Problems carry the source name, and
 /// array indices in their paths are those of the source the entry comes from.
@@ -561,13 +745,15 @@ struct source
 /// end in ".toml" and do not start with ".", sorted by name (byte order). A missing conf.d is no error.
 [[nodiscard]] std::vector<std::filesystem::path> config_files(const std::filesystem::path& file);
 
-/// Read config_files(file) and parse_sources() them, named by their paths.
+/// Read and merge the main file and drop-ins. Listing errors reject the load. On success, loaded_files
+/// receives the exact list used for this snapshot when supplied.
 [[nodiscard]] std::expected<edge_config, std::vector<problem>> load(
     const std::filesystem::path& file,
-    const checker& extra = {}
+    const checker& extra = {},
+    std::vector<std::filesystem::path>* loaded_files = nullptr
 );
 
-/// Semantic checks: required fields, known roles/types/levels, unique tags, listen and server addresses,
+/// Semantic checks: required fields, known services/roles/types/levels, unique tags, listen and server addresses,
 /// durations, TUN prefixes and DNS settings, route and DNS rules (CIDRs, port ranges, regexes), and references:
 /// every outbound tag used by a rule, route.final, a group or a detour exists, groups and detours form no cycle,
 /// DNS rules and resolvers name existing servers. What depends on the platform (a TUN device needs an address on
@@ -575,6 +761,15 @@ struct source
 [[nodiscard]] std::vector<problem> validate(const edge_config& config);
 /// Serialize back to TOML (normalized form, used by `tauedge check --dump` and config export).
 [[nodiscard]] std::expected<std::string, std::string> to_toml(const edge_config& config);
+
+/// The declared services in order, or those used by inbounds, upstreams and outbounds in order of first use.
+[[nodiscard]] std::vector<std::string> effective_services(const edge_config& config);
+/// TCP/UDP forwarding, HTTP reverse proxying and TLS passthrough.
+[[nodiscard]] bool is_gateway_inbound(const inbound_config& inbound) noexcept;
+/// Gateway listeners that select backends by HTTP Host/path or TLS server name.
+[[nodiscard]] bool is_publishing_inbound(const inbound_config& inbound) noexcept;
+/// Whether the listening socket uses UDP (udp and hysteria2).
+[[nodiscard]] bool is_udp_listener(const inbound_config& inbound) noexcept;
 
 /// The outbound tags a configuration defines: its [[outbound]] tags, or implicit_outbound_tag when it has none.
 [[nodiscard]] std::vector<std::string> outbound_tags(const edge_config& config);
@@ -598,7 +793,7 @@ struct listen_address
 /// Parse an inbound listen string. The host must be an IP literal (no DNS at bind time); the port may be 0.
 [[nodiscard]] std::expected<listen_address, std::string> parse_listen(std::string_view text);
 
-/// A proxy server address (socks/http outbounds).
+/// A proxy server or fixed forwarding target.
 struct server_address
 {
     /// An IP literal (IPv6 without brackets) or a domain name.
@@ -607,7 +802,7 @@ struct server_address
     bool is_domain = false;
 };
 
-/// The server of a socks/http outbound: `server` as "host:port", or "host" with `server_port`.
+/// Parse "host:port", or a host with a separate server_port for an outbound. Port zero is invalid.
 [[nodiscard]] std::expected<server_address, std::string> parse_server(
     std::string_view server,
     std::optional<std::uint16_t> server_port

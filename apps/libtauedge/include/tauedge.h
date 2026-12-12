@@ -147,7 +147,8 @@ TAUEDGE_API void tauedge_default_limits(tauedge_limits* limits);
 
 /*
  * Create a stopped node from a tauedge.toml document (UTF-8, NUL-terminated). The configuration is parsed and
- * validated here; TAUEDGE_ERROR_INVALID_CONFIG lists every problem in tauedge_last_error().
+ * validated here. TAUEDGE_ERROR_INVALID_CONFIG lists every problem in tauedge_last_error().
+ * An explicit node.services list must include "tun". Gateway listeners run in the tauedge executable.
  */
 TAUEDGE_API tauedge_status tauedge_create(const char* config_toml, tauedge_node** out);
 
@@ -165,7 +166,10 @@ TAUEDGE_API tauedge_status tauedge_set_limits(tauedge_node* node, const tauedge_
 
 /*
  * Set the socket protection callback (null removes it); only while stopped. Without one, outbound sockets
- * are not protected, which on Android loops them back into the tunnel.
+ * are not protected, which on Android loops them back into the tunnel. Setting a callback with Hysteria 2
+ * server_ports returns TAUEDGE_ERROR_INVALID_CONFIG because port hopping uses an unprotected socket.
+ * Configured DNS servers must have a numeric address or bootstrap IPs. The local resolver has no socket
+ * that the callback can protect. Violations return TAUEDGE_ERROR_INVALID_CONFIG at registration.
  */
 TAUEDGE_API tauedge_status tauedge_set_protect_callback(tauedge_node* node, tauedge_protect_fn callback, void* context);
 

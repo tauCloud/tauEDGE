@@ -26,6 +26,8 @@ handshake_timeout = "10s"
 
 [[inbound.users]]
 name = "alice"
+# Optional limits count TCP streams and UDP associations together. Set blocked = true to revoke live sessions.
+# max_sessions = 32
 password = "change-me-alice"
 
 [[inbound.users]]

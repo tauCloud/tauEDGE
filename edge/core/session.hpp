@@ -2,7 +2,9 @@
 
 #include <atomic>
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace tau::edge
 {
@@ -38,6 +40,15 @@ struct session_meta
     target destination;
     /// The authenticated user; empty when the inbound has no authentication.
     std::string user;
+    /// Only this destination is allowed. Sniffing may influence routing but cannot change it.
+    bool fixed_destination = false;
+    /// Additional TCP destinations, in order, to consider before relaying the first byte. Recheck routing for each.
+    std::vector<target> alternatives;
+    /// Present when the inbound already parsed a TLS ClientHello. An empty value means it carried no SNI.
+    std::optional<std::string> tls_server_name;
+    /// Trusted local mapping of (inbound_tag, user). Empty for unmapped and anonymous clients.
+    std::string account_id;
+    std::string device_id;
 };
 
 /// A process-wide unique session_meta::id, shared by every inbound. Starts at 1.

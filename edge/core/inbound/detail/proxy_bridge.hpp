@@ -5,6 +5,7 @@
 
 #include <pace/runtime/task.hpp>
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -32,7 +33,14 @@ public:
     using spawner = std::function<bool(pace::task<void>)>;
 
     /// `type` is a string literal ("anytls", ...). `handler` must stay valid until detach().
-    proxy_bridge(std::string tag, std::string_view type, session_handler& handler, spawner spawn = {});
+    /// Each authenticated UDP session has its own timeout to supply a destination in the first datagram.
+    proxy_bridge(
+        std::string tag,
+        std::string_view type,
+        session_handler& handler,
+        spawner spawn = {},
+        std::chrono::milliseconds first_datagram_timeout = std::chrono::seconds(10)
+    );
 
     /// Called with the connection of every request handed on, before the handler (the VLESS inbound ends its
     /// handshake deadline with it).
@@ -71,6 +79,7 @@ private:
     std::string_view type_;
     session_handler* handler_;
     spawner spawn_;
+    std::chrono::milliseconds first_datagram_timeout_;
     std::function<void(const tau::proxy::connection_info&)> observer_;
 };
 } // namespace tau::edge::detail

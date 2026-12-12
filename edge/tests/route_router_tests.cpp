@@ -179,6 +179,49 @@ TEST_CASE("router: match() takes the first matching rule, else the final outboun
     );
 }
 
+TEST_CASE("router: identical credentials on different inbounds can have different account and device mappings")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            recording_outbound direct(io, "direct");
+            recording_outbound proxy(io, "proxy");
+            outbound_table table{{{"direct", &direct}, {"proxy", &proxy}}};
+            router_options options;
+            options.rules = {{
+                .condition = {.account_id = {"staff"}, .device_id = {"phone"}},
+                .action = {.outbound = "proxy"},
+            }};
+            options.final_outbound = "direct";
+            router routing(std::move(options), table.lookup());
+
+            auto session = tcp_session("example.test", 443, "one");
+            session.user = "alice";
+            session.account_id = "staff";
+            session.device_id = "phone";
+            (co_await routing.connect_stream(session, "example.test"))->close();
+            session.inbound_tag = "two";
+            session.account_id = "other";
+            (co_await routing.connect_stream(session, "example.test"))->close();
+            session.account_id = "staff";
+            session.device_id = "tablet";
+            (co_await routing.connect_stream(session, "example.test"))->close();
+            session.account_id.clear();
+            session.device_id.clear();
+            (co_await routing.connect_stream(session, "example.test"))->close();
+
+            REQUIRE(proxy.sessions.size() == 1);
+            CHECK(proxy.sessions.front().inbound_tag == "one");
+            CHECK(proxy.sessions.front().account_id == "staff");
+            CHECK(proxy.sessions.front().device_id == "phone");
+            REQUIRE(direct.sessions.size() == 3);
+            CHECK(direct.sessions[0].account_id == "other");
+            CHECK(direct.sessions[1].device_id == "tablet");
+            CHECK(direct.sessions[2].account_id.empty());
+        }
+    );
+}
+
 TEST_CASE("router: TLS sniffing routes by SNI and replays the peeked bytes")
 {
     pace::run(
@@ -190,9 +233,10 @@ TEST_CASE("router: TLS sniffing routes by SNI and replays the peeked bytes")
             auto options = sample_rules();
             options.sniff = {.enabled = true, .timeout = 2s};
             options.inbound_sniff["override-in"] = {.enabled = true, .timeout = 2s, .override_destination = true};
+            options.inbound_sniff["fixed-in"] = options.inbound_sniff.at("override-in");
             router routing(std::move(options), table.lookup());
 
-            for (const std::string inbound : {"mixed-in", "override-in"})
+            for (const std::string inbound : {"mixed-in", "override-in", "fixed-in"})
             {
                 CAPTURE(inbound);
                 auto [app, inbound_end] = tau::edge::testing::make_stream_pair(io);
@@ -200,9 +244,9 @@ TEST_CASE("router: TLS sniffing routes by SNI and replays the peeked bytes")
                 co_await pace::with_task_group(
                     [&](pace::task_group& group) -> pace::task<void>
                     {
-                        auto done = group.spawn(
-                            routing.handle_stream(tcp_session("93.184.216.34", 443, inbound), std::move(inbound_end))
-                        );
+                        auto session = tcp_session("93.184.216.34", 443, inbound);
+                        session.fixed_destination = inbound == "fixed-in";
+                        auto done = group.spawn(routing.handle_stream(std::move(session), std::move(inbound_end)));
                         // The ClientHello in two writes: the sniffer reads until it is complete.
                         co_await app->write_all(std::span(hello).first(20));
                         co_await app->write_all(std::span(hello).subspan(20));
@@ -215,9 +259,10 @@ TEST_CASE("router: TLS sniffing routes by SNI and replays the peeked bytes")
                     }
                 );
             }
-            REQUIRE(proxy.sessions.size() == 2);
+            REQUIRE(proxy.sessions.size() == 3);
             CHECK(direct.sessions.empty());
             CHECK(proxy.sessions[0].destination == target{"93.184.216.34", 443});
+            CHECK(proxy.sessions[2].destination == target{"93.184.216.34", 443});   // fixed despite SNI
             CHECK(proxy.sessions[1].destination == target{"www.example.com", 443}); // override_destination
         }
     );
@@ -405,6 +450,44 @@ TEST_CASE("router: hijack-dns answers sniffed DNS from the resolver; other datag
                     }
                 );
             }
+            CHECK(direct.sessions.size() == 1);
+        }
+    );
+}
+
+TEST_CASE("router: a UDP association cannot reuse the first peer's route for rejected or differently routed peers")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            recording_outbound direct(io, "direct");
+            outbound_table table{{{"direct", &direct}}};
+            auto options = sample_rules();
+            options.sniff.enabled = true;
+            router routing(std::move(options), table.lookup());
+            auto client = std::make_unique<tau::edge::testing::fake_datagram_session>(io);
+            auto& fake = *client;
+            fake.inject({"203.0.113.7", 4000}, to_bytes("first"));
+            fake.inject({"blocked.example", 4000}, to_bytes("reject"));
+            fake.inject({"10.1.1.1", 4000}, to_bytes("different outbound"));
+            fake.inject({"203.0.113.8", 5000}, to_bytes("allowed"));
+            fake.inject({"203.0.113.7", 4000}, to_bytes("original"));
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto done =
+                        group.spawn(routing.handle_datagram(udp_session("203.0.113.7", 4000), std::move(client)));
+                    for (const std::string_view expected : {"first", "allowed", "original"})
+                    {
+                        const auto echoed = co_await fake.next_sent();
+                        REQUIRE(echoed);
+                        CHECK(tau::edge::testing::to_text(echoed->payload) == expected);
+                    }
+                    fake.close();
+                    co_await std::move(done);
+                }
+            );
             CHECK(direct.sessions.size() == 1);
         }
     );

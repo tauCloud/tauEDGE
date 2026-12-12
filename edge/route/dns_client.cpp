@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <atomic>
 #include <list>
-#include <map>
 #include <mutex>
 #include <random>
 #include <stdexcept>
@@ -15,6 +14,9 @@
 #include <unordered_map>
 #include <utility>
 
+#include <edge/core/detail/address.hpp>
+#include <edge/core/detail/context_pool.hpp>
+#include <edge/core/detail/owned_stream.hpp>
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/dns_message.hpp>
 #include <edge/core/log.hpp>
@@ -120,88 +122,155 @@ bool is_numeric(std::string_view host)
     return tau::tun::ip_address::parse(host).has_value();
 }
 
-/// The wire RDATA of a record PACE decoded, or nothing for a type this cannot encode.
-std::optional<std::vector<std::byte>> encode_rdata(const pace::dns::record& record)
+// A resolver can release its connection before PACE's HTTP/2 or QUIC tasks finish using the transport.
+// The pool owns one reference, each dial and its resulting connection own one more. The factories use
+// weak references so saving the resolver options never keeps an outbound alive.
+struct detour_lifetime
 {
-    std::vector<std::byte> out;
-    const auto put_u16 = [&out](std::uint16_t value)
+    // Synchronize admission with retirement. A QUIC detour can still ask for a name while it closes.
+    std::mutex mutex;
+    bool draining = false;
+
+    void require_active() const
     {
-        out.push_back(static_cast<std::byte>(value >> 8));
-        out.push_back(static_cast<std::byte>(value & 0xff));
-    };
-    const auto put_name = [&out](const std::string& name)
-    {
-        const auto wire = dns_wire::encode_name(name);
-        out.insert(out.end(), wire.begin(), wire.end());
-    };
-    if (const auto* address = record.as_address())
-    {
-        return dns_wire::address_rdata(*address);
-    }
-    if (const auto* name = record.as_name())
-    {
-        put_name(*name);
-        return out;
-    }
-    if (const auto* strings = record.as_txt())
-    {
-        for (const auto& item : *strings)
+        if (draining)
         {
-            out.push_back(static_cast<std::byte>(std::min<std::size_t>(item.size(), 255)));
-            out.insert(
-                out.end(),
-                item.begin(),
-                item.begin() + static_cast<std::ptrdiff_t>(std::min<std::size_t>(item.size(), 255))
-            );
+            throw std::system_error(std::make_error_code(std::errc::operation_canceled), "dns: detour retired");
         }
-        return out;
     }
-    if (const auto* mx = record.as_mx())
+};
+
+#ifdef PACE_HAS_DNS_ENCRYPTED
+using lease = std::shared_ptr<detour_lifetime>;
+
+lease borrow(const std::weak_ptr<detour_lifetime>& lifetime)
+{
+    auto held = lifetime.lock();
+    if (!held)
     {
-        put_u16(mx->preference);
-        put_name(mx->exchange);
-        return out;
+        throw std::system_error(std::make_error_code(std::errc::operation_canceled), "dns: detour retired");
     }
-    if (const auto* srv = record.as_srv())
-    {
-        put_u16(srv->priority);
-        put_u16(srv->weight);
-        put_u16(srv->port);
-        put_name(srv->target);
-        return out;
-    }
-    if (const auto* binding = record.as_service_binding())
-    {
-        put_u16(binding->priority);
-        put_name(binding->target);
-        for (const auto& parameter : binding->parameters)
-        {
-            put_u16(parameter.key);
-            put_u16(static_cast<std::uint16_t>(parameter.value.size()));
-            out.insert(out.end(), parameter.value.begin(), parameter.value.end());
-        }
-        return out;
-    }
-    return std::nullopt;
+    const std::lock_guard lock(held->mutex);
+    held->require_active();
+    return held;
 }
 
-bool pace_knows(std::uint16_t type)
+session_meta dns_session(network transport, const std::string& host, std::uint16_t port)
 {
-    switch (type)
+    return {
+        .id = next_session_id(),
+        .inbound_tag = "dns",
+        .transport = transport,
+        .destination = {host, port},
+        .fixed_destination = true,
+    };
+}
+
+pace::task<pace::any_stream> dial_stream(lease held, outbound* via, pace::tcp::endpoint peer)
+{
+    const auto session = dns_session(network::tcp, peer.address, peer.port);
+    auto connection = co_await via->connect(session);
+    co_return detail::owned_stream(std::move(connection), std::move(held));
+}
+
+#ifdef PACE_HAS_DOQ
+struct dns_datagrams
+{
+    lease held;
+    std::unique_ptr<datagram_session> path;
+    pace::udp::endpoint server;
+
+    pace::task<std::size_t> send_to(std::span<const std::byte> bytes, pace::udp::endpoint peer)
     {
-        case dns_wire::type::a:
-        case dns_wire::type::cname:
-        case dns_wire::type::ptr:
-        case dns_wire::type::mx:
-        case dns_wire::type::txt:
-        case dns_wire::type::aaaa:
-        case dns_wire::type::srv:
-        case dns_wire::type::svcb:
-        case dns_wire::type::https:
-            return true;
-        default:
-            return false;
+        if (peer.address != server.address || peer.port != server.port || peer.scope_id != server.scope_id)
+        {
+            throw std::system_error(std::make_error_code(std::errc::invalid_argument), "dns: unexpected DoQ peer");
+        }
+        const target destination{server.address, server.port};
+        co_await path->send(destination, bytes);
+        co_return bytes.size();
     }
+
+    pace::task<pace::received_datagram<pace::udp::endpoint>> receive_from(std::span<std::byte> bytes)
+    {
+        // PACE supplies a full 65535-byte buffer and requires the original numeric spelling of the sender.
+        for (;;)
+        {
+            auto packet = co_await path->receive(bytes);
+            if (packet.peer.port == server.port && detail::same_host(packet.peer.host, server.address))
+            {
+                co_return pace::received_datagram<pace::udp::endpoint>{packet.size, server};
+            }
+        }
+    }
+
+    void close() noexcept
+    {
+        path->close();
+    }
+
+    [[nodiscard]] pace::io_context& context() const noexcept
+    {
+        return path->context();
+    }
+};
+
+pace::task<pace::any_datagram_transport<pace::udp::endpoint>> dial_datagram(
+    lease held,
+    outbound* via,
+    pace::udp::endpoint peer
+)
+{
+    const auto session = dns_session(network::udp, peer.address, peer.port);
+    auto path = co_await via->open_datagram(session);
+    co_return dns_datagrams{std::move(held), std::move(path), std::move(peer)};
+}
+#endif
+
+pace::dns::custom_transport custom_route(outbound* via, std::weak_ptr<detour_lifetime> lifetime, bool datagrams)
+{
+    pace::dns::custom_transport result;
+    if (via && !datagrams)
+    {
+        result.open_stream = [via, lifetime](const pace::tcp::endpoint& peer)
+        { return dial_stream(borrow(lifetime), via, peer); };
+    }
+#ifdef PACE_HAS_DOQ
+    else if (via)
+    {
+        result.open_datagram = [via, lifetime](const pace::udp::endpoint& peer)
+        { return dial_datagram(borrow(lifetime), via, peer); };
+    }
+#endif
+    return result;
+}
+#endif
+
+/// Encrypted exchanges can return 64 KiB even when the original UDP client advertised a smaller buffer.
+/// A truncated reply carries the original question and asks the client to retry over TCP.
+void limit_datagram(std::span<const std::byte> query, std::vector<std::byte>& reply)
+{
+    if (reply.size() <= 512)
+    {
+        return;
+    }
+    auto truncated = dns_wire::make_response(query, dns_wire::rcode::no_error);
+    if (!truncated)
+    {
+        return;
+    }
+    const auto offset = truncated->size();
+    const auto read = [&](std::size_t i)
+    { return (std::to_integer<unsigned>(query[i]) << 8) | std::to_integer<unsigned>(query[i + 1]); };
+    // For a standard single-question query the OPT record follows the question. Otherwise use the DNS default.
+    if (read(6) == 0 && read(8) == 0 && read(10) && query.size() >= offset + 11 && query[offset] == std::byte{}
+        && read(offset + 1) == dns_wire::type::opt && reply.size() <= std::min(read(offset + 3), 65507u))
+    {
+        return;
+    }
+    (*truncated)[2] = reply[2] | std::byte{0x02};
+    (*truncated)[3] = reply[3] & std::byte{0xdf}; // omit AD when the records have been removed
+    reply = std::move(*truncated);
 }
 
 std::system_error outcome_error(const lookup_outcome& outcome, std::string_view name)
@@ -326,6 +395,10 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
         const std::string_view rest = scheme_end == std::string_view::npos ? address : address.substr(scheme_end + 3);
         if (address == "local")
         {
+            if (config.detour)
+            {
+                throw std::invalid_argument("a local resolver cannot use a detour");
+            }
             result.kind = server_kind::local;
         }
         else if (scheme.empty() || scheme == "udp" || scheme == "tcp")
@@ -348,10 +421,6 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
         }
         else if (scheme == "tls" || scheme == "quic" || scheme == "https")
         {
-            if (config.detour)
-            {
-                throw std::invalid_argument("a detour works with udp:// and tcp:// servers only (TabNahida/PACE#52)");
-            }
 #ifndef PACE_HAS_DNS_ENCRYPTED
             throw std::invalid_argument("this build has no encrypted DNS");
 #else
@@ -374,7 +443,7 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
                     }
                     servers_list.push_back(endpoint_text(item, port));
                 }
-                if (servers_list.empty() && scheme != "https")
+                if (servers_list.empty() && (scheme != "https" || config.detour))
                 {
                     throw std::invalid_argument("a domain server address needs numeric bootstrap addresses");
                 }
@@ -383,16 +452,19 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
             settings.servers = std::move(servers_list);
             settings.timeout = options.timeout;
             settings.max_ttl = std::chrono::seconds(0); // this client caches
+            pace::tls::config tls;
+            tls.trust = config.trust;
+            auto via = custom_route(config.detour, detours, scheme == "quic");
             if (scheme == "tls")
             {
                 result.kind = server_kind::tls;
-                settings.upstream = pace::dns::dns_over_tls(name);
+                settings.upstream = pace::dns::dns_over_tls(name, std::move(tls), {.via = std::move(via)});
             }
             else if (scheme == "quic")
             {
 #ifdef PACE_HAS_DOQ
                 result.kind = server_kind::quic;
-                settings.upstream = pace::dns::dns_over_quic(name);
+                settings.upstream = pace::dns::dns_over_quic(name, std::move(tls), {.via = std::move(via)});
 #else
                 throw std::invalid_argument("this build has no DNS over QUIC");
 #endif
@@ -401,7 +473,8 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
             {
 #ifdef PACE_HAS_DOH
                 result.kind = server_kind::https;
-                settings.upstream = pace::dns::dns_over_https(std::string(address));
+                settings.upstream =
+                    pace::dns::dns_over_https(std::string(address), std::move(tls), {.via = std::move(via)});
 #else
                 throw std::invalid_argument("this build has no DNS over HTTPS");
 #endif
@@ -532,20 +605,27 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
 
     // ---- upstream queries ----------------------------------------------------------------------------------------
 
+    std::shared_ptr<implementation> begin_query()
+    {
+        const std::lock_guard lock(detours->mutex);
+        detours->require_active();
+        return shared_from_this();
+    }
+
     pace::dns::resolver& pace_resolver(std::size_t server_index)
     {
         auto& io = pace::this_context();
-        const std::lock_guard lock(mutex);
-        auto& slot = resolvers[{&io, server_index}];
-        if (!slot)
+        const bool routed = servers[server_index].config.detour != nullptr;
+        auto& pool = routed ? detoured_resolvers : resolvers;
+        if (auto* existing = pool.find(io, server_index))
         {
-            slot = std::make_unique<pace::dns::resolver>(io, servers[server_index].resolver_options);
+            return *existing;
         }
-        return *slot;
+        auto client = std::make_unique<pace::dns::resolver>(io, servers[server_index].resolver_options);
+        return pool.insert(io, std::move(client), server_index);
     }
 
-    /// Plain servers: PACE's resolver cannot send through an outbound (TabNahida/PACE#52), so the query is built
-    /// and parsed here and travels through dns_forwarder over the server's detour.
+    /// Plain servers use dns_forwarder for the attempt budget and the zone's negative-caching TTL.
     pace::task<lookup_outcome> query_plain(std::size_t server_index, std::string name, std::uint16_t type)
     {
         const auto& chosen = servers[server_index];
@@ -812,7 +892,9 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
     std::list<cache_entry> entries;
     std::unordered_map<std::string, std::list<cache_entry>::iterator> index;
     std::unordered_map<std::string, std::shared_ptr<flight>> flights;
-    std::map<std::pair<pace::io_context*, std::size_t>, std::unique_ptr<pace::dns::resolver>> resolvers;
+    std::shared_ptr<detour_lifetime> detours = std::make_shared<detour_lifetime>();
+    detail::context_pool<pace::dns::resolver> detoured_resolvers;
+    detail::context_pool<pace::dns::resolver> resolvers;
 };
 
 dns_client::dns_client(dns_client_options options)
@@ -821,6 +903,33 @@ dns_client::dns_client(dns_client_options options)
 }
 
 dns_client::~dns_client() = default;
+
+bool dns_client::idle() const noexcept
+{
+    // Every resolve(), answer() and detached fly() pins impl_ for its whole lifetime. The flights map can
+    // already have dropped an old query after its waiters timed out, even though its detour is still in use.
+    return impl_.use_count() == 1;
+}
+
+bool dns_client::drain_detours() noexcept
+{
+    {
+        // Block all new queries, including plain dns_forwarder calls through a retiring proxy.
+        // An already admitted query owns a reference until its last detached flight completes.
+        const std::lock_guard lock(impl_->detours->mutex);
+        impl_->detours->draining = true;
+        if (!idle())
+        {
+            return false;
+        }
+    }
+    return impl_->detoured_resolvers.try_retire() && impl_->detours.use_count() == 1;
+}
+
+bool dns_client::try_retire() noexcept
+{
+    return drain_detours() && impl_->resolvers.try_retire();
+}
 
 std::string_view dns_client::server_for(std::string_view name, std::uint16_t type, const session_meta* session) const
 {
@@ -853,7 +962,7 @@ std::uint64_t dns_client::upstream_queries() const noexcept
 
 pace::task<resolved_addresses> dns_client::resolve(std::string host, std::optional<query_strategy> strategy)
 {
-    auto self = impl_; // the client may go away while this runs; its state may not
+    auto self = impl_->begin_query();
     if (const auto address = tau::tun::ip_address::parse(host))
     {
         const bool v6 = address->version == tau::tun::ip_version::v6;
@@ -958,7 +1067,7 @@ pace::task<std::optional<std::vector<std::byte>>> dns_client::answer(
     std::vector<std::byte> query
 )
 {
-    auto self = impl_;
+    auto self = impl_->begin_query();
     const auto question = dns_wire::parse_query(query);
     if (!question)
     {
@@ -998,12 +1107,10 @@ pace::task<std::optional<std::vector<std::byte>>> dns_client::answer(
         co_return dns_wire::make_response(query, outcome.code, answers);
     }
 
-    // Anything else: forwarded, not cached. PACE has no raw exchange (TabNahida/PACE#52): encrypted servers answer
-    // through its typed query, re-encoded here.
     auto& server = self->servers[chosen.server];
-    ++self->queries;
     if (server.forwarder)
     {
+        ++self->queries;
         session_meta meta = session;
         if (server.kind == server_kind::tcp)
         {
@@ -1011,45 +1118,28 @@ pace::task<std::optional<std::vector<std::byte>>> dns_client::answer(
         }
         co_return co_await server.forwarder->answer(meta, std::move(query));
     }
-    if (question->klass != 1 || !pace_knows(question->type))
+
+    // Raw exchange preserves unknown RR types, authority/additional records and DNSSEC data.
+    // PACE accepts one standard IN question and excludes zone transfers.
+    if (question->klass != 1 || question->type == 251 || question->type == 252)
     {
-        co_return dns_wire::make_response(query, dns_wire::rcode::no_error);
+        co_return dns_wire::make_response(query, dns_wire::rcode::refused);
     }
+    ++self->queries;
     auto& lookup = self->pace_resolver(chosen.server);
-    std::error_code failure;
-    pace::dns::answer found;
+    std::vector<std::byte> reply;
     try
     {
-        found = co_await pace::with_deadline(
-            pace::deadline::after(self->options.timeout),
-            lookup.query(name + ".", static_cast<pace::dns::record_type>(question->type))
-        );
+        reply = co_await pace::with_deadline(pace::deadline::after(self->options.timeout), lookup.exchange(query));
     }
-    catch (const std::system_error& error)
+    catch (const std::invalid_argument&)
     {
-        failure = error.code();
+        co_return dns_wire::make_response(query, dns_wire::rcode::format_error);
     }
-    if (failure == pace::dns::errc::not_found)
+    if (session.transport == network::udp)
     {
-        co_return dns_wire::make_response(query, dns_wire::rcode::name_error);
+        limit_datagram(query, reply);
     }
-    if (failure && failure != pace::dns::errc::no_data)
-    {
-        throw std::system_error(failure, "dns: " + name);
-    }
-    std::vector<dns_wire::answer_record> answers;
-    for (const auto& record : found.records)
-    {
-        if (auto data = encode_rdata(record))
-        {
-            answers.push_back({
-                .owner = record.owner,
-                .type = static_cast<std::uint16_t>(record.type),
-                .ttl = static_cast<std::uint32_t>(std::max<std::chrono::seconds::rep>(record.ttl.count(), 0)),
-                .data = std::move(*data),
-            });
-        }
-    }
-    co_return dns_wire::make_response(query, dns_wire::rcode::no_error, answers);
+    co_return reply;
 }
 } // namespace tau::edge::route

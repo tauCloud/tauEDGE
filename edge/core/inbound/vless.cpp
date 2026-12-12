@@ -2,6 +2,7 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/operation.hpp>
 
+#include <algorithm>
 #include <exception>
 #include <stdexcept>
 #include <string_view>
@@ -15,6 +16,7 @@
 #include <edge/core/inbound/vless.hpp>
 #include <edge/core/log.hpp>
 #include <tau/proxy/vless/protocol.hpp>
+#include <tau/proxy/vless/tls.hpp>
 
 namespace tau::edge
 {
@@ -74,7 +76,7 @@ private:
     std::shared_ptr<detail::handshake_guard> guard_;
 };
 
-/// The same for a REALITY connection, which XTLS Vision may leave for the raw transport.
+/// The same for a TLS 1.3 or REALITY connection that Vision may leave for the raw transport.
 class guarded_xtls final : public tau::proxy::vless::xtls_connection
 {
 public:
@@ -141,25 +143,26 @@ std::string source_key(const tau::proxy::connection_info& from)
     return from.source ? from.source->to_string() : std::string();
 }
 
+void check_vision_users(
+    const std::vector<tau::proxy::vless::user>& users,
+    const std::optional<pace::tls::config>& tls,
+    bool reality
+)
+{
+    if (!reality && (!tls || tls->version == pace::tls::protocol_version::tls12)
+        && std::ranges::any_of(users, [](const auto& user) { return user.flow == tau::proxy::vless::flow_vision; }))
+    {
+        throw std::invalid_argument("vless inbound: the xtls-rprx-vision flow needs TLS 1.3 or REALITY");
+    }
+}
+
 void check_options(const vless_inbound_options& options)
 {
     if (options.tls && options.reality)
     {
         throw std::invalid_argument("vless inbound: TLS and REALITY are exclusive");
     }
-    if (!options.reality)
-    {
-        for (const auto& user : options.server.users)
-        {
-            if (user.flow == tau::proxy::vless::flow_vision)
-            {
-                throw std::invalid_argument(
-                    "vless inbound: the xtls-rprx-vision flow needs REALITY (Vision over plain TLS is not supported "
-                    "yet, TabNahida/PACE#56)"
-                );
-            }
-        }
-    }
+    check_vision_users(options.server.users, options.tls, options.reality.has_value());
     if (options.fallback && (options.fallback->host.empty() || options.fallback->port == 0))
     {
         throw std::invalid_argument("vless inbound: the fallback needs a host and a port");
@@ -209,7 +212,8 @@ vless_inbound::vless_inbound(pace::io_context& io, vless_inbound_options options
               options.listener.tag,
               "vless",
               handler,
-              [this](pace::task<void> session) { return spawn_session(std::move(session)); }
+              [this](pace::task<void> session) { return spawn_session(std::move(session)); },
+              options.listener.handshake_timeout
           )
       )
 {
@@ -228,6 +232,7 @@ vless_inbound::~vless_inbound()
 
 void vless_inbound::set_users(std::vector<tau::proxy::vless::user> users)
 {
+    check_vision_users(users, tls_, reality_ != nullptr);
     server_->set_users(std::move(users));
 }
 
@@ -287,6 +292,16 @@ pace::task<void> vless_inbound::serve(pace::tcp::stream client, pace::deadline h
         {
             co_return;
         }
+        std::unique_ptr<tau::proxy::vless::xtls_connection> connection =
+            std::make_unique<guarded_xtls>(std::move(secured), guard);
+        rejected = co_await server_->serve(std::move(connection), from);
+    }
+    else if (tls_ && server_->has_vision_users())
+    {
+        auto secured = co_await pace::with_deadline(
+            handshake,
+            tau::proxy::vless::start_tls13(std::move(client), *tls_, pace::tls::role::server)
+        );
         std::unique_ptr<tau::proxy::vless::xtls_connection> connection =
             std::make_unique<guarded_xtls>(std::move(secured), guard);
         rejected = co_await server_->serve(std::move(connection), from);

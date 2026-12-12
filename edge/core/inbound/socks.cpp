@@ -22,10 +22,8 @@
 #include <edge/core/log.hpp>
 #include <edge/core/stream.hpp>
 
-// PACE has a complete SOCKS5 server (pace::proxy::serve), but it connects and relays by itself; there is no API that
-// completes the server handshake and hands out (stream, target, user) or the UDP association. Until
-// TabNahida/PACE#50 adds one, the handshake is assembled here from PACE's public frame codecs
-// (pace::proxy::socks5::wire) and authentication policies (pace::proxy::authentication).
+// The shared listener selects SOCKS4 or SOCKS5. The handshake here uses PACE wire codecs and
+// authentication policies, then lets the node route the accepted session.
 
 namespace tau::edge
 {

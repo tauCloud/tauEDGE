@@ -1,0 +1,28 @@
+# Loopback only. These public demo PSKs must be replaced before deployment. See docs/IPSEC.md.
+[node]
+id = "ike-demo"
+services = ["vpn", "vnet"]
+
+[ikev2]
+listen = "127.0.0.1:14500/udp"
+responder_id = "edge"
+aes_bits = 256
+mtu = 1400
+idle_timeout = "5m"
+lifetime = "1h"
+
+[[ikev2.peers]]
+account_id = "team"
+device_id = "phone"
+key_id = "alice"
+address = "10.23.0.1"
+partner = "laptop"
+psk_file = "tls/example-ike-alice.psk"
+
+[[ikev2.peers]]
+account_id = "team"
+device_id = "laptop"
+key_id = "bob"
+address = "10.23.0.2"
+partner = "phone"
+psk_file = "tls/example-ike-bob.psk"

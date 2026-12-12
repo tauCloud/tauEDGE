@@ -169,8 +169,9 @@ private:
 class to_proxy_datagram final : public tau::proxy::datagram_session
 {
 public:
-    explicit to_proxy_datagram(std::unique_ptr<edge::datagram_session> inner) noexcept
-        : inner_(std::move(inner))
+    explicit to_proxy_datagram(std::unique_ptr<edge::datagram_session> inner, std::shared_ptr<void> lease = {}) noexcept
+        : lease_(std::move(lease))
+        , inner_(std::move(inner))
     {
     }
 
@@ -206,6 +207,7 @@ public:
     }
 
 private:
+    std::shared_ptr<void> lease_; // Released after the inner session, including any borrowed resolver.
     std::unique_ptr<edge::datagram_session> inner_;
 };
 } // namespace tau::edge::detail

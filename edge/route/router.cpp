@@ -142,7 +142,9 @@ pace::task<std::deque<prefixed_datagram_session::datagram>> peek_datagrams(
         }
         const auto payload = std::span<const std::byte>(buffer).first(got->size);
         taken.push_back({.peer = got->peer, .payload = {payload.begin(), payload.end()}});
-        if (sniffer.add(payload, taken.back().peer.port, result) != sniff_status::need_more)
+        // Never assemble one ClientHello from fragments sent to different peers.
+        if (taken.back().peer != taken.front().peer
+            || sniffer.add(payload, taken.back().peer.port, result) != sniff_status::need_more)
         {
             break;
         }
@@ -278,7 +280,7 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
     if (!sniffed.domain.empty())
     {
         domain = sniffed.domain;
-        if (override_destination && session.transport == network::tcp)
+        if (override_destination && !session.fixed_destination && session.transport == network::tcp)
         {
             session.destination.host = sniffed.domain;
             addresses.clear();
@@ -293,6 +295,8 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
         .source_address = tau::tun::ip_address::parse(session.source.host),
         .source_port = session.source.port,
         .user = session.user,
+        .account_id = session.account_id,
+        .device_id = session.device_id,
         .protocol = sniffed.protocol,
     };
     std::size_t begin = 0;
@@ -311,7 +315,9 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
             std::error_code failure;
             try
             {
-                const auto found = co_await names_->resolve(domain, options_.resolve_strategy);
+                // A published Host/SNI selects domain rules, never the IP used for a fixed backend's CIDR rules.
+                const auto& lookup = session.fixed_destination ? session.destination.host : domain;
+                const auto found = co_await names_->resolve(lookup, options_.resolve_strategy);
                 for (const auto& text : found.addresses)
                 {
                     if (const auto address = tau::tun::ip_address::parse(text))
@@ -336,6 +342,19 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
     co_return match_range(context, begin, matchers_.size());
 }
 
+pace::task<std::unique_ptr<stream>> router::connect_stream(session_meta session, std::string host)
+{
+    session.fixed_destination = true;
+    const sniff_result request{.protocol = "http", .domain = std::move(host)};
+    const auto decision = co_await decide(session, request, false);
+    auto* selected = decision.action == action_type::route ? outbounds_(decision.outbound) : nullptr;
+    if (!selected)
+    {
+        throw std::system_error(std::make_error_code(std::errc::permission_denied));
+    }
+    co_return co_await selected->connect(session);
+}
+
 pace::task<void> router::handle_stream(session_meta session, std::unique_ptr<stream> client)
 {
     std::exception_ptr failure;
@@ -344,7 +363,11 @@ pace::task<void> router::handle_stream(session_meta session, std::unique_ptr<str
     {
         const auto& sniff = sniffing_for(session.inbound_tag);
         sniff_result sniffed;
-        if (sniff.enabled)
+        if (session.tls_server_name)
+        {
+            sniffed = {.protocol = "tls", .domain = *session.tls_server_name};
+        }
+        else if (sniff.enabled)
         {
             auto peeked = co_await peek_stream(*client, sniff.timeout, session.destination.port, sniffed);
             if (!peeked.empty())
@@ -352,16 +375,43 @@ pace::task<void> router::handle_stream(session_meta session, std::unique_ptr<str
                 client = std::make_unique<prefixed_stream>(std::move(peeked), std::move(client));
             }
         }
-        decision = co_await decide(session, sniffed, sniff.override_destination);
-        log::debug(
-            "[{}] tcp {} {}{}{} -> {}",
-            session.id,
-            detail::format_target(session.destination),
-            sniffed.protocol,
-            sniffed.domain.empty() ? "" : " ",
-            sniffed.domain,
-            action_name(*decision)
-        );
+        auto alternatives = std::move(session.alternatives);
+        auto next = alternatives.begin();
+        for (;;)
+        {
+            decision = co_await decide(session, sniffed, sniff.override_destination);
+            log::debug(
+                "[{}] tcp {} {}{}{} -> {}",
+                session.id,
+                detail::format_target(session.destination),
+                sniffed.protocol,
+                sniffed.domain.empty() ? "" : " ",
+                sniffed.domain,
+                action_name(*decision)
+            );
+            if (next == alternatives.end() || decision->action != action_type::route)
+            {
+                break;
+            }
+            auto* selected = outbounds_(decision->outbound);
+            if (!selected)
+            {
+                break;
+            }
+            // Sniff once and retain the replay buffer. Every new destination gets its own policy decision.
+            relay_handler relay(*selected, options_.relay);
+            if (co_await relay.try_stream(session, *client))
+            {
+                co_return;
+            }
+            const auto token = co_await pace::this_task::cancellation();
+            if (token.cancelled())
+            {
+                client->close();
+                co_return;
+            }
+            session.destination = std::move(*next++);
+        }
     }
     catch (...)
     {
@@ -454,6 +504,78 @@ pace::task<void> router::dispatch_stream(route_decision decision, session_meta s
     client->close();
 }
 
+// SOCKS, TUN and some protocol associations can address several peers. The first peer selects a single
+// outbound. A later peer cannot inherit that decision if its own rules reject it or require another route.
+class router::routed_datagrams final : public datagram_session
+{
+public:
+    routed_datagrams(
+        router& owner,
+        std::unique_ptr<datagram_session> client,
+        const session_meta& initial,
+        std::string_view outbound
+    )
+        : owner_(owner)
+        , client_(std::move(client))
+        , initial_(initial)
+        , outbound_(outbound)
+        , sniff_(owner.sniffing_for(initial.inbound_tag).enabled)
+    {
+    }
+
+    pace::task<received> receive(std::span<std::byte> buffer) override
+    {
+        for (;;)
+        {
+            auto packet = co_await client_->receive(buffer);
+            if (packet.peer == initial_.destination)
+            {
+                co_return packet;
+            }
+            if (initial_.fixed_destination)
+            {
+                continue;
+            }
+            auto next = initial_;
+            next.destination = packet.peer;
+            sniff_result sniffed;
+            if (sniff_
+                && datagram_sniffer{}.add(buffer.first(packet.size), packet.peer.port, sniffed)
+                       == sniff_status::need_more)
+            {
+                continue;
+            }
+            const auto route = co_await owner_.decide(next, sniffed, false);
+            if (route.action == action_type::route && route.outbound == outbound_)
+            {
+                co_return packet;
+            }
+        }
+    }
+
+    pace::task<void> send(const target& peer, std::span<const std::byte> payload) override
+    {
+        return client_->send(peer, payload);
+    }
+
+    void close() noexcept override
+    {
+        client_->close();
+    }
+
+    pace::io_context& context() const noexcept override
+    {
+        return client_->context();
+    }
+
+private:
+    router& owner_;
+    std::unique_ptr<datagram_session> client_;
+    session_meta initial_;
+    std::string_view outbound_;
+    bool sniff_;
+};
+
 pace::task<void> router::dispatch_datagram(
     route_decision decision,
     session_meta session,
@@ -470,6 +592,10 @@ pace::task<void> router::dispatch_datagram(
                 log::warn("[{}] route: no outbound '{}'", session.id, decision.outbound);
                 client->close();
                 co_return;
+            }
+            if (!matchers_.empty())
+            {
+                client = std::make_unique<routed_datagrams>(*this, std::move(client), session, decision.outbound);
             }
             relay_handler relay(*target, options_.relay);
             co_await relay.handle_datagram(std::move(session), std::move(client));

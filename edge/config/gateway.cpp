@@ -1,0 +1,324 @@
+#include <algorithm>
+#include <cstdint>
+#include <format>
+#include <map>
+#include <optional>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include <edge/config/detail/checks.hpp>
+#include <edge/core/detail/address.hpp>
+#include <edge/core/detail/publishing.hpp>
+
+namespace tau::edge::config::detail
+{
+namespace
+{
+// Parse and normalize each destination once, even when several listeners reference the same group.
+std::optional<server_address> check_target(std::vector<problem>& out, const std::string& path, std::string_view value)
+{
+    auto target = parse_server(value, std::nullopt);
+    if (!target
+        || (target->is_domain
+            && (target->host.size() > 253 || target->host.find_first_of(" /\\@[]?#") != std::string::npos
+                || std::ranges::any_of(target->host, [](unsigned char c) { return c < 32 || c == 127; }))))
+    {
+        out.push_back({path, "expected host:port or [v6]:port with a port from 1 to 65535"});
+        return std::nullopt;
+    }
+    if (target->is_domain)
+    {
+        for (char& c : target->host)
+        {
+            if (c >= 'A' && c <= 'Z')
+            {
+                c = static_cast<char>(c - 'A' + 'a');
+            }
+        }
+    }
+    else
+    {
+        if (edge::detail::is_unspecified_host(target->host))
+        {
+            out.push_back({path, "use a destination address instead of a wildcard"});
+            return std::nullopt;
+        }
+        target->host = edge::detail::unmap_ipv4(std::move(target->host));
+    }
+    return std::move(*target);
+}
+
+void check_health(std::vector<problem>& out, const std::string& path, const upstream_config& group, bool can_probe)
+{
+    const auto option = [&](std::string_view key)
+    {
+        const auto field = std::format("{}.{}", path, key);
+        if (!group.health_interval)
+        {
+            out.push_back({field, "requires health_interval to enable TCP probes"});
+        }
+        return field;
+    };
+    const auto duration = [&](const std::string& field, const std::string& text)
+    {
+        if (auto value = parse_duration(text); !value || value->count() <= 0)
+        {
+            out.push_back({field, "expected a positive duration such as 500ms or 10s"});
+        }
+    };
+    if (group.health_interval)
+    {
+        duration(path + ".health_interval", *group.health_interval);
+        if (!can_probe)
+        {
+            out.push_back(
+                {path + ".health_interval", "direct TCP probes cannot run with proxy outbounds or a tun inbound"}
+            );
+        }
+    }
+    if (group.health_timeout)
+    {
+        duration(option("health_timeout"), *group.health_timeout);
+    }
+    const auto threshold = [&](std::string_view key, std::optional<unsigned> value)
+    {
+        if (value)
+        {
+            const auto field = option(key);
+            if (*value == 0)
+            {
+                out.push_back({field, "must be positive"});
+            }
+        }
+    };
+    threshold("failure_threshold", group.failure_threshold);
+    threshold("recovery_threshold", group.recovery_threshold);
+}
+
+struct checked_group
+{
+    bool probes = false;
+    std::vector<server_address> targets;
+};
+
+using group_index = std::map<std::string_view, checked_group>;
+
+group_index check_groups(std::vector<problem>& out, const edge_config& config, bool can_probe)
+{
+    group_index groups;
+    if (!config.upstream)
+    {
+        return groups;
+    }
+    for (std::size_t i = 0; i < config.upstream->size(); ++i)
+    {
+        const auto& group = (*config.upstream)[i];
+        const auto path = std::format("upstream[{}]", i);
+        require_service(out, config.node, path + ".tag", "gateway");
+        if (group.strategy != "round_robin" && group.strategy != "failover")
+        {
+            out.push_back({path + ".strategy", "expected round_robin or failover"});
+        }
+        check_health(out, path, group, can_probe);
+        checked_group checked;
+        checked.probes = group.health_interval.has_value();
+        if (group.targets.empty() || group.targets.size() > 256)
+        {
+            out.push_back({path + ".targets", "expected 1 to 256 destinations"});
+        }
+        else
+        {
+            std::set<std::pair<std::string, std::uint16_t>> seen;
+            for (std::size_t j = 0; j < group.targets.size(); ++j)
+            {
+                const auto field = std::format("{}.targets[{}]", path, j);
+                if (auto target = check_target(out, field, group.targets[j]))
+                {
+                    if (!seen.emplace(target->host, target->port).second)
+                    {
+                        out.push_back({field, "duplicate destination"});
+                    }
+                    checked.targets.push_back(std::move(*target));
+                }
+            }
+        }
+        if (group.tag.empty())
+        {
+            out.push_back({path + ".tag", "required"});
+        }
+        else if (!groups.emplace(group.tag, std::move(checked)).second)
+        {
+            out.push_back({path + ".tag", std::format("duplicate upstream tag \"{}\"", group.tag)});
+        }
+    }
+    return groups;
+}
+
+void check_publishing(
+    std::vector<problem>& out,
+    const std::string& path,
+    const inbound_config& inbound,
+    const auto& check_backend
+)
+{
+    const bool sni = inbound.type == "tls_passthrough";
+    const auto unused = [&](bool present, std::string_view key)
+    {
+        if (present)
+        {
+            out.push_back({std::format("{}.{}", path, key), std::format("not used by {} inbounds", inbound.type)});
+        }
+    };
+    unused(inbound.upstream.has_value(), "upstream");
+    unused(inbound.sniff.has_value(), "sniff");
+    unused(inbound.sniff_override_destination.has_value(), "sniff_override_destination");
+    unused(inbound.sniff_timeout.has_value(), "sniff_timeout");
+    if (!inbound.routes || inbound.routes->empty())
+    {
+        if (!inbound.target)
+        {
+            out.push_back({path + ".target", "provide a default target or at least one route"});
+        }
+        return;
+    }
+    std::set<std::pair<std::string, std::string_view>> seen;
+    for (std::size_t i = 0; i < inbound.routes->size(); ++i)
+    {
+        const auto& route = (*inbound.routes)[i];
+        const auto field = std::format("{}.routes[{}]", path, i);
+        check_backend(field + ".target", route.target);
+        const auto host = route.host.empty() && !sni ? std::optional<std::string>("")
+                                                     : edge::detail::canonical_route_host(route.host, sni);
+        if (!host)
+        {
+            out.push_back(
+                {field + ".host",
+                 sni ? "expected an exact DNS name for SNI" : "expected a DNS name or IP without a port"}
+            );
+        }
+        const auto prefix = edge::detail::canonical_route_path(route.path);
+        if (sni && route.path != "/")
+        {
+            out.push_back({field + ".path", "TLS passthrough can only match the server name"});
+        }
+        else if (!prefix)
+        {
+            out.push_back({field + ".path", "expected an absolute path with no query, fragment or ambiguous segments"});
+        }
+        else if (host && !seen.emplace(*host, *prefix).second)
+        {
+            out.push_back({field + (sni ? ".host" : ".path"), sni ? "duplicate SNI name" : "duplicate host and path"});
+        }
+    }
+}
+
+void check_forwarding(
+    std::vector<problem>& out,
+    const std::string& path,
+    const inbound_config& inbound,
+    const group_index& groups,
+    bool proxy_egress
+)
+{
+    // A remote proxy may intentionally dial its own loopback on the same port. Only diagnose obvious
+    // self-forwarding when all egress is local.
+    const auto listen = parse_listen(inbound.listen);
+    const auto loops = [&](const server_address& target)
+    {
+        return !proxy_egress && listen && listen->port == target.port && !target.is_domain
+               && (edge::detail::same_host(listen->host, target.host)
+                   || (listen->host == "0.0.0.0" && target.host.starts_with("127."))
+                   || (listen->host == "::" && target.host == "::1"));
+    };
+    const bool publishing = is_publishing_inbound(inbound);
+    const auto check_backend = [&](const std::string& field, std::string_view value)
+    {
+        if (const auto target = check_target(out, field, value))
+        {
+            if (publishing && target->is_domain && !edge::detail::canonical_route_host(target->host, true))
+            {
+                out.push_back({field, "expected a backend DNS name or IP address with a port"});
+            }
+            else if (loops(*target))
+            {
+                out.push_back({field, "forwarding directly to this listener creates a loop"});
+            }
+        }
+    };
+    if (inbound.target)
+    {
+        check_backend(path + ".target", *inbound.target);
+    }
+    if (publishing)
+    {
+        check_publishing(out, path, inbound, check_backend);
+        return;
+    }
+    if (!inbound.target && !inbound.upstream)
+    {
+        out.push_back({path + ".target", "tcp and udp inbounds require target or upstream"});
+    }
+    if (inbound.upstream)
+    {
+        const auto field = path + ".upstream";
+        if (inbound.target)
+        {
+            out.push_back({field, "set only one of target and upstream"});
+        }
+        const auto it = groups.find(*inbound.upstream);
+        if (it == groups.end())
+        {
+            out.push_back({field, std::format("unknown upstream \"{}\"", *inbound.upstream)});
+            return;
+        }
+        const auto& group = it->second;
+        if (group.probes && is_udp_listener(inbound))
+        {
+            out.push_back({field, "UDP forwarding cannot use an upstream with TCP probes"});
+        }
+        if (std::ranges::any_of(group.targets, loops))
+        {
+            out.push_back({field, "an upstream target points back to this listener and creates a loop"});
+        }
+    }
+}
+} // namespace
+
+void check_gateway(std::vector<problem>& out, const edge_config& config)
+{
+    const bool proxy = has_proxy_egress(config);
+    const bool tun = std::ranges::find(config.inbound, "tun", &inbound_config::type) != config.inbound.end();
+    const auto groups = check_groups(out, config, !proxy && !tun);
+    const bool override_destination = config.route && config.route->sniff_override_destination.value_or(false);
+    for (std::size_t i = 0; i < config.inbound.size(); ++i)
+    {
+        const auto& inbound = config.inbound[i];
+        const auto path = std::format("inbound[{}]", i);
+        const bool publishing = is_publishing_inbound(inbound);
+        if (inbound.routes && !publishing)
+        {
+            out.push_back({path + ".routes", "only available for reverse_proxy and tls_passthrough inbounds"});
+        }
+        if (is_gateway_inbound(inbound))
+        {
+            check_forwarding(out, path, inbound, groups, proxy);
+            if (!publishing && inbound.sniff_override_destination.value_or(override_destination))
+            {
+                out.push_back({path + ".sniff_override_destination", "set to false to preserve the forwarding target"});
+            }
+            continue;
+        }
+        if (inbound.target)
+        {
+            out.push_back({path + ".target", "only available for gateway inbounds"});
+        }
+        if (inbound.upstream)
+        {
+            out.push_back({path + ".upstream", "only available for tcp and udp inbounds"});
+        }
+    }
+}
+} // namespace tau::edge::config::detail

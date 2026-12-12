@@ -31,11 +31,18 @@ struct config_fragment
     std::optional<node_config> node;
     std::optional<log_config> log;
     std::optional<backend_config> backend;
+    std::optional<accounting_config> accounting;
+    std::optional<std::vector<account_config>> account;
+    std::optional<std::vector<tunnel_config>> tunnel;
     std::optional<std::vector<inbound_config>> inbound;
+    std::optional<std::vector<upstream_config>> upstream;
     std::optional<std::vector<outbound_config>> outbound;
     std::optional<route_config> route;
     std::optional<dns_config> dns;
     std::optional<vnet_config> vnet;
+    std::optional<management_config> management;
+    std::optional<wireguard_config> wireguard;
+    std::optional<ikev2_config> ikev2;
 };
 
 } // namespace detail
@@ -111,18 +118,18 @@ public:
         own("node", result_.node, std::move(part.node));
         own("log", result_.log, std::move(part.log));
         own("backend", result_.backend, std::move(part.backend));
+        own("accounting", result_.accounting, std::move(part.accounting));
+        append("account", result_.account, std::move(part.account));
+        append("tunnel", result_.tunnel, std::move(part.tunnel));
         append("inbound", result_.inbound, std::move(part.inbound));
-        if (part.outbound)
-        {
-            if (!result_.outbound)
-            {
-                result_.outbound.emplace();
-            }
-            append("outbound", *result_.outbound, std::move(part.outbound));
-        }
+        append("upstream", result_.upstream, std::move(part.upstream));
+        append("outbound", result_.outbound, std::move(part.outbound));
         fields("route", result_.route, std::move(part.route));
         fields("dns", result_.dns, std::move(part.dns));
         own("vnet", result_.vnet, std::move(part.vnet));
+        own("management", result_.management, std::move(part.management));
+        own("wireguard", result_.wireguard, std::move(part.wireguard));
+        own("ikev2", result_.ikev2, std::move(part.ikev2));
     }
 
     [[nodiscard]] edge_config& result() noexcept
@@ -206,6 +213,19 @@ private:
     }
 
     template <class T>
+    void append(const std::string& key, std::optional<std::vector<T>>& target, std::optional<std::vector<T>>&& value)
+    {
+        if (value)
+        {
+            if (!target)
+            {
+                target.emplace();
+            }
+            append(key, *target, std::move(value));
+        }
+    }
+
+    template <class T>
     void append(const std::string& key, std::vector<T>& target, std::optional<std::vector<T>>&& value)
     {
         if (!value)
@@ -243,14 +263,7 @@ private:
                 const auto key = std::format("{}.{}", prefix, glz::reflect<T>::keys[I]);
                 if constexpr (is_table_array<field>::value)
                 {
-                    if (from)
-                    {
-                        if (!into)
-                        {
-                            into.emplace();
-                        }
-                        append(key, *into, std::move(from));
-                    }
+                    append(key, into, std::move(from));
                 }
                 else
                 {
@@ -283,6 +296,56 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
     if (base.empty())
     {
         return;
+    }
+    const auto relative_path = [&](std::string& path)
+    {
+        if (!path.empty() && std::filesystem::path(path).is_relative())
+        {
+            path = (base / path).lexically_normal().string();
+        }
+    };
+    if (part.backend)
+    {
+        relative_path(part.backend->token_file);
+        resolve(part.backend->ca_file, base);
+    }
+    if (part.accounting)
+    {
+        relative_path(part.accounting->state_file);
+    }
+    if (part.management)
+    {
+        relative_path(part.management->token_file);
+        resolve(part.management->read_only_token_file, base);
+    }
+    if (part.vnet)
+    {
+        resolve(part.vnet->lease_file, base);
+    }
+    if (part.wireguard)
+    {
+        relative_path(part.wireguard->private_key_file);
+        for (auto& peer : part.wireguard->peers)
+        {
+            resolve(peer.preshared_key_file, base);
+        }
+    }
+    if (part.ikev2)
+    {
+        for (auto& peer : part.ikev2->peers)
+        {
+            relative_path(peer.psk_file);
+        }
+    }
+    if (part.tunnel)
+    {
+        for (auto& tunnel : *part.tunnel)
+        {
+            relative_path(tunnel.token_file);
+            relative_path(tunnel.certificate_path);
+            relative_path(tunnel.key_path);
+            relative_path(tunnel.ca_file);
+        }
     }
     if (part.inbound)
     {
@@ -372,13 +435,26 @@ std::filesystem::path drop_in_directory(const std::filesystem::path& file)
     return file.parent_path() / "conf.d";
 }
 
-std::vector<std::filesystem::path> config_files(const std::filesystem::path& file)
+namespace
+{
+/// Missing conf.d is normal. Any other listing error must not silently publish a partial configuration.
+std::vector<std::filesystem::path> list_files(const std::filesystem::path& file, std::error_code& error)
 {
     std::vector<std::filesystem::path> files{file};
     const auto directory = drop_in_directory(file);
-    std::error_code error;
-    if (!std::filesystem::is_directory(directory, error))
+    const auto status = std::filesystem::symlink_status(directory, error);
+    if (status.type() == std::filesystem::file_type::not_found)
     {
+        error.clear();
+        return files;
+    }
+    if (error)
+    {
+        return files;
+    }
+    if (!std::filesystem::is_directory(status) && !std::filesystem::is_symlink(status))
+    {
+        error = std::make_error_code(std::errc::not_a_directory);
         return files;
     }
     std::vector<std::filesystem::path> drop_ins;
@@ -389,10 +465,13 @@ std::vector<std::filesystem::path> config_files(const std::filesystem::path& fil
         {
             continue;
         }
-        std::error_code status;
-        if (it->is_regular_file(status))
+        if (it->is_regular_file(error))
         {
             drop_ins.push_back(it->path());
+        }
+        if (error)
+        {
+            break;
         }
     }
     std::ranges::sort(
@@ -402,11 +481,32 @@ std::vector<std::filesystem::path> config_files(const std::filesystem::path& fil
     files.insert(files.end(), drop_ins.begin(), drop_ins.end());
     return files;
 }
+} // namespace
 
-std::expected<edge_config, std::vector<problem>> load(const std::filesystem::path& file, const checker& extra)
+std::vector<std::filesystem::path> config_files(const std::filesystem::path& file)
 {
+    std::error_code ignored;
+    return list_files(file, ignored);
+}
+
+std::expected<edge_config, std::vector<problem>> load(
+    const std::filesystem::path& file,
+    const checker& extra,
+    std::vector<std::filesystem::path>* loaded_files
+)
+{
+    std::error_code error;
+    auto files = list_files(file, error);
+    if (error)
+    {
+        return std::unexpected(
+            std::vector<problem>{
+                {"", "cannot list configuration directory: " + error.message(), drop_in_directory(file).string()}
+            }
+        );
+    }
     std::vector<source> sources;
-    for (const auto& path : config_files(file))
+    for (const auto& path : files)
     {
         auto text = read_file(path);
         if (!text)
@@ -415,6 +515,11 @@ std::expected<edge_config, std::vector<problem>> load(const std::filesystem::pat
         }
         sources.push_back({path.string(), std::move(*text)});
     }
-    return parse_sources(sources, extra);
+    auto result = parse_sources(sources, extra);
+    if (result && loaded_files)
+    {
+        *loaded_files = std::move(files);
+    }
+    return result;
 }
 } // namespace tau::edge::config

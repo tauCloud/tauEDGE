@@ -1,7 +1,11 @@
+#include <pace/runtime/operation.hpp>
+
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <memory>
+#include <span>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -50,15 +54,35 @@ pace::task<void> run_stream(session_handler& handler, session_meta meta, std::un
 pace::task<void> run_datagram(
     session_handler& handler,
     session_meta meta,
-    std::unique_ptr<tau::proxy::datagram_session> raw
+    std::unique_ptr<tau::proxy::datagram_session> raw,
+    pace::deadline first_deadline
 )
 {
     auto session = std::make_unique<from_proxy_datagram>(std::move(raw));
-    std::vector<std::byte> buffer(65535);
-    datagram_session::received first;
+    std::deque<prefixed_datagram_session::datagram> prefix;
     try
     {
-        first = co_await session->receive(buffer);
+        // receive() truncates to the supplied span. Reserve its full range without initializing the
+        // scratch space, then retain only the bytes actually received for replay.
+        constexpr std::size_t capacity = 65535;
+        auto scratch = std::make_unique_for_overwrite<std::byte[]>(capacity);
+        auto first = co_await pace::with_deadline(
+            first_deadline,
+            [&]() -> pace::task<datagram_session::received>
+            {
+                auto cancelled = session->context().on_cancel(
+                    co_await pace::this_task::cancellation(),
+                    [&](std::error_code) { session->close(); }
+                );
+                co_return co_await session->receive(std::span(scratch.get(), capacity));
+            }
+        );
+        if (first.size > capacity)
+        {
+            throw std::system_error(std::make_error_code(std::errc::message_size));
+        }
+        meta.destination = first.peer;
+        prefix.push_back({.peer = std::move(first.peer), .payload = {scratch.get(), scratch.get() + first.size}});
     }
     catch (const std::exception& error)
     {
@@ -66,10 +90,6 @@ pace::task<void> run_datagram(
         log_end(meta.id, meta.inbound_tag, error);
         co_return;
     }
-    buffer.resize(first.size);
-    meta.destination = first.peer;
-    std::deque<prefixed_datagram_session::datagram> prefix;
-    prefix.push_back({.peer = std::move(first.peer), .payload = std::move(buffer)});
     auto replaying = std::make_unique<prefixed_datagram_session>(std::move(prefix), std::move(session));
     const auto id = meta.id;
     const auto tag = meta.inbound_tag;
@@ -84,11 +104,18 @@ pace::task<void> run_datagram(
 }
 } // namespace
 
-proxy_bridge::proxy_bridge(std::string tag, std::string_view type, session_handler& handler, spawner spawn)
+proxy_bridge::proxy_bridge(
+    std::string tag,
+    std::string_view type,
+    session_handler& handler,
+    spawner spawn,
+    std::chrono::milliseconds first_datagram_timeout
+)
     : tag_(std::move(tag))
     , type_(type)
     , handler_(&handler)
     , spawn_(std::move(spawn))
+    , first_datagram_timeout_(first_datagram_timeout)
 {
 }
 
@@ -187,6 +214,8 @@ pace::task<void> proxy_bridge::handle_datagram_from(
         observer_(from);
     }
     auto meta = make_meta(network::udp, std::move(user), from);
-    return launch(run_datagram(*handler_, std::move(meta), std::move(session)));
+    return launch(
+        run_datagram(*handler_, std::move(meta), std::move(session), pace::deadline::after(first_datagram_timeout_))
+    );
 }
 } // namespace tau::edge::detail

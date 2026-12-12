@@ -6,13 +6,12 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include <edge/core/detail/context_pool.hpp>
 #include <edge/core/outbound.hpp>
 #include <edge/core/outbound/tls.hpp>
 #include <edge/core/resolver.hpp>
@@ -53,8 +52,8 @@ struct hysteria2_options
 /// system resolver, when the first connection opens); port hopping and path MTU discovery need it. With a detour,
 /// the QUIC packets travel through the detour's open_datagram() to the server (no port hopping, 1200-byte packets),
 /// which also applies the detour's egress binding. A tau_proxy client belongs to one io_context, so the outbound keeps
-/// one per context it is used on, created on first use; they are destroyed with the outbound, which must happen when
-/// none of those contexts runs anymore.
+/// one per context it is used on, created on first use. Retire these clients before destroying the outbound, or
+/// stop all their contexts first.
 class hysteria2_outbound final : public outbound
 {
 public:
@@ -94,6 +93,8 @@ public:
     /// Replaces the resolver of a domain server for clients created from now on (the node's DNS client, created
     /// after the outbounds). Thread-safe.
     void set_name_resolver(resolver* names) noexcept;
+    /// After the last user, releases clients on their contexts. Keep the detour and resolver alive until true.
+    [[nodiscard]] bool try_retire() noexcept;
 
 private:
     pace::task<std::string> server_address();
@@ -103,7 +104,13 @@ private:
     outbound* detour_;
     std::atomic<resolver*> names_;
     std::string trusted_pem_;
-    std::mutex mutex_;
-    std::map<pace::io_context*, std::unique_ptr<tau::proxy::hysteria2::client>> clients_;
+
+    // One reference per custom transport factory and per open or opening QUIC path.
+    struct detour_lifetime
+    {
+    };
+
+    std::shared_ptr<detour_lifetime> lifetime_;
+    detail::context_pool<tau::proxy::hysteria2::client> clients_;
 };
 } // namespace tau::edge

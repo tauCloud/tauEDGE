@@ -12,6 +12,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <edge/core/detail/address.hpp>
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/outbound/direct.hpp>
@@ -24,31 +25,9 @@ namespace
 {
 using clock = std::chrono::steady_clock;
 
-bool is_numeric(std::string_view host)
-{
-    return tau::tun::ip_address::parse(host).has_value();
-}
-
-bool is_cancellation(const std::error_code& code)
-{
-    return code == std::errc::operation_canceled || code == std::errc::timed_out;
-}
-
 [[noreturn]] void throw_canceled()
 {
     throw std::system_error(std::make_error_code(std::errc::operation_canceled));
-}
-
-/// A dual-stack socket reports IPv4 peers as ::ffff:a.b.c.d; sessions speak plain IPv4.
-std::string unmap_ipv4(std::string address)
-{
-    constexpr std::string_view prefix = "::ffff:";
-    if (address.size() > prefix.size() && address.starts_with(prefix)
-        && address.find('.', prefix.size()) != std::string::npos)
-    {
-        address.erase(0, prefix.size());
-    }
-    return address;
 }
 
 pace::tcp::connect_options connect_options_for(const egress_binding& egress)
@@ -158,7 +137,7 @@ pace::task<pace::tcp::stream> connect_tcp(
     std::optional<query_strategy> strategy
 )
 {
-    if (is_numeric(host))
+    if (detail::is_numeric_host(host))
     {
         co_return co_await pace::tcp::connect(pace::tcp::endpoint{std::move(host), port}, std::move(options));
     }
@@ -173,11 +152,38 @@ pace::task<pace::tcp::stream> connect_tcp(
     co_return co_await pace::tcp::connect(std::move(host), port, std::move(options));
 }
 
-pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& options)
+pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& options, const session_meta& session)
 {
+    // A fixed IPv4 backend never needs a mapped IPv6 socket.
+    if (session.fixed_destination && !session.destination.host.contains(':')
+        && detail::is_numeric_host(session.destination.host))
+    {
+        return pace::udp::socket(io, {"0.0.0.0", 0}, {.socket = options});
+    }
     try
     {
+#if defined(__APPLE__)
+        // Darwin can assign [::]:0 a port already bound by an IPv4 loopback client.
+        // Its more specific binding then receives the upstream reply instead of us.
+        // Ask IPv4 for a free candidate and let an explicit dual-stack bind check it.
+        for (unsigned attempt = 0;; ++attempt)
+        {
+            const auto port = pace::udp::socket(io, {"0.0.0.0", 0}).local_endpoint().port;
+            try
+            {
+                return pace::udp::socket(io, {"::", port}, {.ipv6_only = false, .socket = options});
+            }
+            catch (const std::system_error& error)
+            {
+                if (error.code() != std::errc::address_in_use || attempt == 3)
+                {
+                    throw;
+                }
+            }
+        }
+#else
         return pace::udp::socket(io, {"::", 0}, {.ipv6_only = false, .socket = options});
+#endif
     }
     catch (const std::system_error&)
     {
@@ -189,7 +195,13 @@ pace::udp::socket open_udp(pace::io_context& io, const pace::socket_options& opt
 class direct_datagram final : public datagram_session
 {
 public:
-    direct_datagram(pace::udp::socket socket, bool dual_stack, const direct_options& options, resolver* names)
+    direct_datagram(
+        pace::udp::socket socket,
+        bool dual_stack,
+        const direct_options& options,
+        resolver* names,
+        std::optional<target> fixed
+    )
         : socket_(std::move(socket))
         , dual_stack_(dual_stack)
         , resolve_timeout_(options.resolve_timeout)
@@ -197,6 +209,7 @@ public:
         , prefer_ipv6_(options.prefer_ipv6)
         , names_(names)
         , strategy_(options.domain_strategy)
+        , fixed_(std::move(fixed))
     {
     }
 
@@ -232,9 +245,15 @@ public:
             {
                 throw std::system_error(failure, "direct UDP receive");
             }
+            if (fixed_
+                && (!resolved_ || datagram.sender.port != fixed_->port
+                    || !detail::same_host(datagram.sender.address, *resolved_)))
+            {
+                continue; // Only the endpoint selected for this association may reply.
+            }
             co_return received{
                 .size = datagram.size,
-                .peer = {.host = unmap_ipv4(std::move(datagram.sender.address)), .port = datagram.sender.port},
+                .peer = {.host = detail::unmap_ipv4(std::move(datagram.sender.address)), .port = datagram.sender.port},
             };
         }
     }
@@ -245,8 +264,21 @@ public:
         {
             throw_canceled();
         }
+        if (fixed_ && peer != *fixed_)
+        {
+            co_return;
+        }
         const std::uint16_t port = peer.port;
-        auto address = co_await resolve(peer.host);
+        auto address = resolved_;
+        if (!address)
+        {
+            address = co_await resolve(peer.host);
+            if (fixed_)
+            {
+                // A fixed UDP association stays on one backend even if DNS answers rotate mid-session.
+                resolved_ = address;
+            }
+        }
         if (!address || port == 0)
         {
             co_return;
@@ -268,7 +300,7 @@ public:
         {
             throw_canceled();
         }
-        if (is_cancellation(failure))
+        if (detail::is_cancellation(failure))
         {
             throw std::system_error(failure, "direct UDP send");
         }
@@ -294,16 +326,10 @@ public:
     }
 
 private:
-    struct cached_name
-    {
-        std::optional<std::string> address; ///< Empty: the lookup failed.
-        clock::time_point expires = clock::time_point::max();
-    };
-
     /// The numeric address to send to, or nothing to drop the datagram.
     pace::task<std::optional<std::string>> resolve(std::string host)
     {
-        if (is_numeric(host))
+        if (detail::is_numeric_host(host))
         {
             co_return host;
         }
@@ -311,13 +337,13 @@ private:
         {
             co_return std::nullopt;
         }
-        if (const auto found = names_cache_.find(host); found != names_cache_.end())
+        if (const auto found = failed_names_.find(host); found != failed_names_.end())
         {
-            if (clock::now() < found->second.expires)
+            if (clock::now() < found->second)
             {
-                co_return found->second.address;
+                co_return std::nullopt;
             }
-            names_cache_.erase(found);
+            failed_names_.erase(found);
         }
         if (!resolver_ && !names_)
         {
@@ -365,12 +391,18 @@ private:
                 throw std::system_error(token.error(), "direct UDP resolve");
             }
             log::debug("direct: UDP peer {} did not resolve: {}", host, failure.message());
-            names_cache_[host] = {.address = std::nullopt, .expires = clock::now() + negative_ttl_};
+            // Limit memory even for a long-lived session sending to many different names.
+            constexpr std::size_t max_failures = 64;
+            if (failed_names_.size() >= max_failures)
+            {
+                failed_names_.erase(failed_names_.begin());
+            }
+            failed_names_[host] = clock::now() + negative_ttl_;
             co_return std::nullopt;
         }
-        auto chosen = names_ ? first_usable(resolution) : pick(resolution);
-        names_cache_[host] = {.address = chosen};
-        co_return chosen;
+        // Both resolvers manage their own positive cache. A second cache here would ignore TTLs,
+        // disable_cache rules and a clear_cache() while the UDP session stays open.
+        co_return names_ ? first_usable(resolution) : pick(resolution);
     }
 
     std::optional<std::string> first_usable(const pace::dns::resolution& resolution) const
@@ -414,9 +446,11 @@ private:
     bool prefer_ipv6_;
     resolver* names_;
     std::optional<query_strategy> strategy_;
+    std::optional<target> fixed_;
+    std::optional<std::string> resolved_;
     bool closed_ = false;
     std::optional<pace::dns::resolver> resolver_;
-    std::unordered_map<std::string, cached_name> names_cache_;
+    std::unordered_map<std::string, clock::time_point> failed_names_;
 };
 } // namespace
 
@@ -487,11 +521,11 @@ pace::task<std::unique_ptr<stream>> direct_outbound::connect(const session_meta&
     co_return make_stream(std::move(connection));
 }
 
-pace::task<std::unique_ptr<datagram_session>> direct_outbound::open_datagram(const session_meta&)
+pace::task<std::unique_ptr<datagram_session>> direct_outbound::open_datagram(const session_meta& session)
 {
     const auto egress = this->egress();
     auto& io = pace::this_context();
-    auto socket = open_udp(io, {.mark = egress->mark});
+    auto socket = open_udp(io, {.mark = egress->mark}, session);
     const bool dual_stack = socket.local_endpoint().family == pace::address_family::ipv6;
     if (egress->interface_index && *egress->interface_index != 0)
     {
@@ -511,6 +545,12 @@ pace::task<std::unique_ptr<datagram_session>> direct_outbound::open_datagram(con
     {
         egress->protect(socket.native_handle());
     }
-    co_return std::make_unique<direct_datagram>(std::move(socket), dual_stack, options_, name_resolver());
+    co_return std::make_unique<direct_datagram>(
+        std::move(socket),
+        dual_stack,
+        options_,
+        name_resolver(),
+        session.fixed_destination ? std::optional(session.destination) : std::nullopt
+    );
 }
 } // namespace tau::edge

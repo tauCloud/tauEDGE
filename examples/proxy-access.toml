@@ -1,0 +1,61 @@
+# Full build. Run a test service on 127.0.0.1:8080 and replace the example password.
+# The gateway-only build has no SOCKS endpoint.
+[node]
+id = "office"
+services = ["proxy"]
+
+# Both limits apply across all credentials mapped to this account on the node.
+[[account]]
+id = "team"
+max_sessions = 16
+quota_bytes = 1073741824
+
+# To retain usage across restarts, use a private, writable directory.
+# [accounting]
+# state_file = "/var/lib/tauedge/usage.json"
+# checkpoint_interval = "10s"
+
+# Optional signed synchronization requires [accounting] and a private token.
+# Omit managed to keep all policy local. See docs/CONTROL.md.
+# [backend]
+# enabled = true
+# url = "https://panel.example.com/api/v1"
+# token_file = "/etc/tauedge/node.token"
+# managed = ["users", "limits", "routes"]
+
+[[inbound]]
+tag = "office-proxy"
+type = "socks"
+listen = "127.0.0.1:1080"
+
+[[inbound.users]]
+username = "alice"
+password = "replace-before-use"
+account_id = "team"
+device_id = "laptop"
+max_sessions = 8
+uplink_bytes_per_second = 125000
+downlink_bytes_per_second = 1000000
+# Optional UTC Unix time in seconds. Omitting it leaves the credential open-ended.
+# expires_at = 1893456000
+# Set blocked = true to cancel this user's sessions and refuse new ones.
+
+[[outbound]]
+tag = "local-service"
+type = "direct"
+
+[[outbound]]
+tag = "deny"
+type = "block"
+
+[route]
+final = "deny"
+
+[[route.rules]]
+inbound = ["office-proxy"]
+network = ["tcp"]
+account_id = ["team"]
+device_id = ["laptop"]
+ip_cidr = ["127.0.0.1/32"]
+port = [8080]
+outbound = "local-service"

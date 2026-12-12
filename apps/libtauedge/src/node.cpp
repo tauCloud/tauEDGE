@@ -1,5 +1,6 @@
 #include "node.hpp"
 
+#include <algorithm>
 #include <exception>
 #include <format>
 #include <optional>
@@ -9,6 +10,7 @@
 
 #include <edge/core/log.hpp>
 #include <edge/core/version.hpp>
+#include <edge/node/pipeline.hpp>
 
 namespace tau::edge::mobile
 {
@@ -140,6 +142,37 @@ result<std::unique_ptr<node>> node::create(std::string_view toml)
     else
     {
         problems = config::validate(*parsed);
+        const auto& services = parsed->node.services;
+        if (services && std::ranges::find(*services, "tun") == services->end())
+        {
+            problems.push_back({"node.services", "libtauedge needs the tun service"});
+        }
+        if ((services && std::ranges::find(*services, "gateway") != services->end())
+            || std::ranges::any_of(parsed->inbound, config::is_gateway_inbound))
+        {
+            problems.push_back({"node.services", "gateway listeners require the tauedge executable"});
+        }
+        if (parsed->tunnel || (services && std::ranges::find(*services, "tunnel") != services->end()))
+        {
+            problems.push_back({"tunnel", "reverse tunnels require the tauedge executable"});
+        }
+        if (parsed->management || parsed->wireguard || parsed->ikev2
+            || (services
+                && (std::ranges::find(*services, "vpn") != services->end()
+                    || std::ranges::find(*services, "vnet") != services->end())))
+        {
+            problems.push_back({"node.services", "management, VPN and VNet services require the tauedge executable"});
+        }
+        if (parsed->account || parsed->accounting || (parsed->backend && parsed->backend->enabled))
+        {
+            problems.push_back(
+                {"accounting", "account limits and backend synchronization require the tauedge executable"}
+            );
+        }
+        if (problems.empty())
+        {
+            problems = tau::edge::node::check_pipeline(*parsed);
+        }
     }
     if (!problems.empty())
     {
@@ -260,6 +293,35 @@ result<> node::set_protect(protect_function protect)
         return std::unexpected(
             make_failure(error_code::invalid_state, "the protect callback can only change while stopped")
         );
+    }
+    if (protect && config_.dns && config_.dns->servers)
+    {
+        for (const auto& server : *config_.dns->servers)
+        {
+            const auto address = config::parse_dns_address(server.address);
+            if (address
+                && (address->scheme == config::dns_scheme::local
+                    || (address->is_domain && (!server.bootstrap || server.bootstrap->empty()))))
+            {
+                return std::unexpected(make_failure(
+                    error_code::invalid_config,
+                    std::format("{}: protected DNS needs a numeric upstream or bootstrap addresses", server.tag)
+                ));
+            }
+        }
+    }
+    if (protect && config_.outbound)
+    {
+        for (const auto& outbound : *config_.outbound)
+        {
+            if (outbound.type == "hysteria2" && outbound.server_ports)
+            {
+                return std::unexpected(make_failure(
+                    error_code::invalid_config,
+                    std::format("{}: remove server_ports, the port hopping socket cannot be protected", outbound.tag)
+                ));
+            }
+        }
     }
     protect_ = std::move(protect);
     return {};

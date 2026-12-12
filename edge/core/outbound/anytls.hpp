@@ -5,12 +5,11 @@
 
 #include <chrono>
 #include <cstddef>
-#include <map>
 #include <memory>
-#include <mutex>
 #include <string>
 #include <string_view>
 
+#include <edge/core/detail/context_pool.hpp>
 #include <edge/core/outbound.hpp>
 #include <edge/core/outbound/tls.hpp>
 
@@ -47,7 +46,7 @@ struct anytls_options
 ///
 /// The server is reached through a detour outbound, as for socks_outbound (null: an internal direct outbound). A
 /// tau_proxy client belongs to one io_context, so the outbound keeps one per context it is used on, created on first
-/// use; they are destroyed with the outbound, which must happen when none of those contexts runs anymore.
+/// use. Retire these clients before destroying the outbound, or stop all their contexts first.
 class anytls_outbound final : public outbound
 {
 public:
@@ -77,6 +76,8 @@ public:
 
     /// The client of the calling context (created on first use).
     [[nodiscard]] tau::proxy::anytls::client& client();
+    /// After the last user, releases the pooled clients on their contexts. Keep the detour alive until true.
+    [[nodiscard]] bool try_retire() noexcept;
 
 private:
     std::string tag_;
@@ -84,7 +85,6 @@ private:
     std::string trusted_pem_;
     std::unique_ptr<outbound> own_detour_;
     outbound* detour_;
-    std::mutex mutex_;
-    std::map<pace::io_context*, std::unique_ptr<tau::proxy::anytls::client>> clients_;
+    detail::context_pool<tau::proxy::anytls::client> clients_;
 };
 } // namespace tau::edge

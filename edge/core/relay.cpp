@@ -161,11 +161,28 @@ relay_handler::relay_handler(outbound& target, relay_handler_options options)
 
 pace::task<void> relay_handler::handle_stream(session_meta session, std::unique_ptr<stream> client)
 {
+    if (!co_await try_stream(session, *client))
+    {
+        client->close();
+    }
+}
+
+pace::task<bool> relay_handler::try_stream(const session_meta& session, stream& client)
+{
     std::unique_ptr<stream> remote;
+    bool retry = false;
     std::exception_ptr failure;
     try
     {
         remote = co_await outbound_.connect(session);
+    }
+    catch (const std::system_error& error)
+    {
+        const auto code = error.code();
+        retry = code == std::errc::connection_refused || code == std::errc::connection_reset
+                || code == std::errc::host_unreachable || code == std::errc::network_unreachable
+                || code == std::errc::timed_out;
+        failure = std::current_exception();
     }
     catch (...)
     {
@@ -173,13 +190,20 @@ pace::task<void> relay_handler::handle_stream(session_meta session, std::unique_
     }
     if (!remote)
     {
-        log_failure(session, "connect failed", failure);
-        client->close();
-        co_return;
+        if (failure)
+        {
+            log_failure(session, "connect failed", failure);
+        }
+        if (retry)
+        {
+            co_return false;
+        }
+        client.close();
+        co_return true;
     }
     try
     {
-        const auto moved = co_await pace::relay(*client, *remote, options_.tcp);
+        const auto moved = co_await pace::relay(client, *remote, options_.tcp);
         log::debug(
             "[{}] tcp {} closed: {} bytes up, {} down",
             session.id,
@@ -196,8 +220,9 @@ pace::task<void> relay_handler::handle_stream(session_meta session, std::unique_
     {
         log_failure(session, "relay ended", failure);
     }
-    client->close();
+    client.close();
     remote->close();
+    co_return true;
 }
 
 pace::task<void> relay_handler::handle_datagram(session_meta session, std::unique_ptr<datagram_session> client)

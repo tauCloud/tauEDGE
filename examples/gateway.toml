@@ -1,0 +1,17 @@
+# Bind loopback only. Start your own TCP and UDP services at the two target addresses.
+[node]
+id = "edge-01"
+services = ["gateway"]
+
+[[inbound]]
+tag = "web"
+type = "tcp"
+listen = "127.0.0.1:18080"
+target = "127.0.0.1:8080"
+
+# An existing VPN endpoint can receive the datagrams. Only the endpoint needs VPN keys.
+[[inbound]]
+tag = "vpn-forward"
+type = "udp"
+listen = "127.0.0.1:51821"
+target = "127.0.0.1:51820"

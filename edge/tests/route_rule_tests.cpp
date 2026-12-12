@@ -246,3 +246,40 @@ TEST_CASE("route rules: invert and logical and/or")
         std::invalid_argument
     );
 }
+
+TEST_CASE("route rules: authenticated accounts and devices are exact independent conditions")
+{
+    const rule_matcher policy(
+        rule_condition{
+            .user = {"alice", "bob"},
+            .account_id = {"staff", "family"},
+            .device_id = {"laptop", "phone"},
+        }
+    );
+    CHECK(policy.matches({.user = "alice", .account_id = "staff", .device_id = "laptop"}));
+    CHECK(policy.matches({.user = "bob", .account_id = "family", .device_id = "phone"}));
+    CHECK_FALSE(policy.matches({.user = "carol", .account_id = "staff", .device_id = "laptop"}));
+    CHECK_FALSE(policy.matches({.user = "alice", .account_id = "Staff", .device_id = "laptop"}));
+    CHECK_FALSE(policy.matches({.user = "alice", .account_id = "staff", .device_id = "Phone"}));
+    CHECK_FALSE(policy.matches({.user = "alice", .account_id = "staff"}));
+    CHECK_FALSE(policy.matches({.user = "alice", .device_id = "phone"}));
+
+    const rule_matcher either(
+        rule_condition{
+            .logical = logical_mode::any,
+            .rules = {{.account_id = {"staff"}}, {.device_id = {"phone"}}},
+        }
+    );
+    CHECK(either.matches({.user = "bob", .account_id = "staff"}));
+    CHECK(either.matches({.user = "alice", .account_id = "family", .device_id = "phone"}));
+    CHECK_FALSE(either.matches({.user = "staff"}));
+    CHECK_FALSE(either.matches({}));
+    CHECK_FALSE(either.matches({.account_id = "staff", .device_id = "phone"}));
+
+    CHECK_THROWS_AS(rule_matcher(rule_condition{.account_id = {""}}), std::invalid_argument);
+    CHECK_THROWS_AS(rule_matcher(rule_condition{.device_id = {"phone", ""}}), std::invalid_argument);
+    CHECK_THROWS_AS(
+        rule_matcher(rule_condition{.logical = logical_mode::all, .rules = {{.port = {443}}}, .device_id = {"phone"}}),
+        std::invalid_argument
+    );
+}

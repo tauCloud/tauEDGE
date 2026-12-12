@@ -88,6 +88,7 @@ public:
     );
     ~router() override;
 
+    pace::task<std::unique_ptr<stream>> connect_stream(session_meta session, std::string host) override;
     pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) override;
     pace::task<void> handle_datagram(session_meta session, std::unique_ptr<datagram_session> client) override;
 
@@ -99,6 +100,7 @@ public:
     [[nodiscard]] const sniff_options& sniffing_for(std::string_view inbound_tag) const;
 
 private:
+    class routed_datagrams;
     pace::task<route_decision> decide(session_meta& session, const sniff_result& sniffed, bool override_destination);
     route_decision match_range(const match_context& context, std::size_t begin, std::size_t end) const;
     pace::task<void> dispatch_stream(route_decision decision, session_meta session, std::unique_ptr<stream> client);

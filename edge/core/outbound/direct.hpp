@@ -56,7 +56,8 @@ struct direct_options
 
 /// Connects straight to the destination from this host. TCP names resolve through PACE's resolver (or
 /// direct_options::name_resolver) and connect with happy eyeballs; UDP sessions are full-cone (one dual-stack socket,
-/// any number of peers) and resolve peer names once per session.
+/// any number of peers) and follow the resolver's cache policy. A fixed_destination session pins its first
+/// resolved endpoint and accepts replies only from it.
 class direct_outbound final : public outbound
 {
 public:

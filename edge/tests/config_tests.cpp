@@ -1,4 +1,3 @@
-#define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include <algorithm>
 #include <filesystem>
 
@@ -120,6 +119,8 @@ TEST_CASE("durations")
     CHECK_FALSE(parse_duration("10"));
     CHECK_FALSE(parse_duration("1d"));
     CHECK_FALSE(parse_duration("s"));
+    CHECK(parse_duration("9223372036854775s807ms") == std::chrono::milliseconds::max());
+    CHECK_FALSE(parse_duration("9223372036854775s808ms"));
 }
 
 TEST_CASE("listen addresses")

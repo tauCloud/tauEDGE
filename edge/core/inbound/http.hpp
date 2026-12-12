@@ -4,9 +4,9 @@
 
 namespace tau::edge
 {
-/// An HTTP proxy inbound (sing-box's `http`), on PACE's HTTP/1 server (TabNahida/PACE#51 asks PACE for an HTTP
-/// proxy server API that hands sessions out).
+/// An HTTP proxy inbound (sing-box's `http`) on PACE's HTTP/1 server.
 ///
+/// The node accepts both absolute-form and origin-form targets with a valid authority.
 /// - Authentication: with users, every request needs `Proxy-Authorization: Basic …` naming one of them; otherwise
 ///   the answer is 407 with `Proxy-Authenticate: Basic realm="tauEDGE"`, and the connection closes.
 /// - CONNECT host:port: answered with `200 Connection Established` at once (as sing-box does), then the connection
@@ -19,8 +19,7 @@ namespace tau::edge
 ///   request: the server closes after its response, and a keep-alive client opens a new connection for the next
 ///   one. A request that upgrades (`Connection: Upgrade`, such as WebSocket) keeps its Upgrade field and
 ///   `Connection: Upgrade`, and the connection becomes the upgraded tunnel. `https://` targets are refused (400):
-///   clients use CONNECT for them. PACE turns an absolute-form target into origin form plus Host before the inbound
-///   sees it, so an origin-form request with a Host field is forwarded the same way (PACE#51).
+///   clients use CONNECT for them.
 /// - Malformed requests get PACE's 400/431/505 answers.
 ///
 /// The stream handed to the handler is borrowed from PACE's connection task: it is valid until handle_stream()

@@ -34,7 +34,8 @@ struct watched_path
 };
 
 /// Marks the configuration dirty at every event of `watch`, until it is closed, cancelled or fails.
-pace::task<void> follow(std::shared_ptr<pace::file_watch> watch, std::shared_ptr<bool> done, pace::channel<int> dirty)
+template <typename Watch>
+pace::task<void> follow(std::shared_ptr<Watch> watch, std::shared_ptr<bool> done, pace::channel<int> dirty)
 {
     bool failed = false;
     try
@@ -82,8 +83,8 @@ std::expected<std::unique_ptr<config_source>, std::vector<problem>> config_sourc
     source_options options
 )
 {
-    auto files = config_files(file);
-    auto loaded = load(file, options.extra);
+    std::vector<std::filesystem::path> files;
+    auto loaded = load(file, options.extra, &files);
     if (!loaded)
     {
         return std::unexpected(std::move(loaded.error()));
@@ -128,6 +129,12 @@ std::shared_ptr<const edge_config> config_source::current() const
     return snapshot_.load();
 }
 
+reload_event config_source::current_event() const
+{
+    std::scoped_lock serial(reload_mutex_);
+    return {.revision = revision(), .config = current()};
+}
+
 std::uint64_t config_source::revision() const noexcept
 {
     return revision_.load();
@@ -142,8 +149,8 @@ std::vector<std::filesystem::path> config_source::files() const
 reload_event config_source::reload()
 {
     std::scoped_lock serial(reload_mutex_);
-    auto files = config_files(file_);
-    auto loaded = load(file_, options_.extra);
+    std::vector<std::filesystem::path> files;
+    auto loaded = load(file_, options_.extra, &files);
     auto previous = snapshot_.load();
     reload_event event;
     if (!loaded)
@@ -160,6 +167,10 @@ reload_event config_source::reload()
     }
     else if (previous && *previous == *loaded)
     {
+        {
+            std::scoped_lock lock(mutex_);
+            files_ = std::move(files);
+        }
         event.status = reload_status::unchanged;
         event.revision = revision_.load();
         event.config = std::move(previous);
@@ -176,26 +187,27 @@ reload_event config_source::reload()
         event.status = reload_status::applied;
         event.revision = revision_.fetch_add(1) + 1;
         event.config = std::move(next);
-        log::info("configuration revision {} applied ({} file(s))", event.revision, files.size());
+        log::info("configuration revision {} published ({} file(s))", event.revision, files.size());
     }
-    if (event.status != reload_status::unchanged)
-    {
-        notify(event);
-    }
+    notify(event);
     return event;
 }
 
 void config_source::notify(const reload_event& event)
 {
     std::scoped_lock lock(mutex_);
-    std::erase_if(subscribers_, [](const pace::channel<reload_event>& channel) { return channel.closed(); });
-    for (auto& channel : subscribers_)
+    std::erase_if(subscribers_, [](const subscription& entry) { return entry.channel.closed(); });
+    for (auto& entry : subscribers_)
     {
-        static_cast<void>(channel.try_send(event));
+        const auto skip = entry.valid_only ? reload_status::rejected : reload_status::unchanged;
+        if (event.status != skip)
+        {
+            static_cast<void>(entry.channel.try_send(event));
+        }
     }
 }
 
-pace::channel<reload_event> config_source::subscribe(pace::io_context& owner, std::size_t capacity)
+pace::channel<reload_event> config_source::subscribe(pace::io_context& owner, std::size_t capacity, bool valid_only)
 {
     pace::channel<reload_event> channel(owner, capacity, pace::overflow_policy::drop_oldest);
     std::scoped_lock lock(mutex_);
@@ -204,8 +216,8 @@ pace::channel<reload_event> config_source::subscribe(pace::io_context& owner, st
         channel.close();
         return channel;
     }
-    std::erase_if(subscribers_, [](const pace::channel<reload_event>& entry) { return entry.closed(); });
-    subscribers_.push_back(channel);
+    std::erase_if(subscribers_, [](const subscription& entry) { return entry.channel.closed(); });
+    subscribers_.push_back({channel, valid_only});
     return channel;
 }
 
@@ -247,7 +259,7 @@ pace::task<std::uint64_t> config_source::wait_for_revision(std::uint64_t after)
 
 void config_source::stop()
 {
-    std::vector<pace::channel<reload_event>> subscribers;
+    std::vector<subscription> subscribers;
     std::optional<pace::channel<int>> signal;
     {
         std::scoped_lock lock(mutex_);
@@ -259,9 +271,9 @@ void config_source::stop()
     {
         signal->close();
     }
-    for (auto& channel : subscribers)
+    for (auto& entry : subscribers)
     {
-        channel.close();
+        entry.channel.close();
     }
 }
 
@@ -306,9 +318,15 @@ pace::task<void> config_source::watch()
     // Every file event lands here; the loop below reloads once they stop for a debounce interval.
     pace::channel<int> dirty(io, 1, pace::overflow_policy::drop_oldest);
     std::map<std::filesystem::path, watched_path> watches;
+    std::shared_ptr<pace::directory_watch> directory;
+    std::shared_ptr<bool> directory_done;
     std::vector<std::filesystem::path> listed;
     const auto close_all = [&]
     {
+        if (directory)
+        {
+            directory->close();
+        }
         for (auto& [path, entry] : watches)
         {
             entry.watch->close();
@@ -322,6 +340,21 @@ pace::task<void> config_source::watch()
             // kqueue platforms), and each drop-in. A watch whose directory is missing is retried at the next sync.
             const auto sync = [&]
             {
+                // Arm before listing. Keep individual watches too, including for writers beyond kqueue's
+                // per-directory file limit. The parent name watch detects creation of a missing conf.d.
+                if (!directory || *directory_done)
+                {
+                    try
+                    {
+                        directory = std::make_shared<pace::directory_watch>(io, drop_in_directory(file_));
+                        directory_done = std::make_shared<bool>(false);
+                        (void)group.spawn(follow(directory, directory_done, dirty));
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        log::debug("cannot watch drop-in directory: {}", error.what());
+                    }
+                }
                 listed = config_files(file_);
                 std::vector<std::filesystem::path> wanted = listed;
                 wanted.push_back(drop_in_directory(file_));
@@ -386,6 +419,24 @@ pace::task<void> config_source::watch()
             ));
 
             sync();
+            // An edit between open() and arming the watches produces no notification. Re-read the
+            // watched files once, including edits that leave every filename unchanged. Send changes
+            // through the regular debounce and validation path. An identical configuration should
+            // neither retry a listener bind nor refresh the same certificate a second time at startup.
+            {
+                std::scoped_lock serial(reload_mutex_);
+                std::vector<std::filesystem::path> paths;
+                const auto latest = load(file_, {}, &paths);
+                if (!latest || *latest != *snapshot_.load())
+                {
+                    static_cast<void>(dirty.try_send(0));
+                }
+                else
+                {
+                    std::scoped_lock lock(mutex_);
+                    files_ = std::move(paths);
+                }
+            }
             for (;;)
             {
                 if (!co_await dirty.receive())

@@ -48,8 +48,8 @@ struct urltest_result
 
 /// A group that sends every session to its fastest member, as sing-box's `urltest` outbound.
 ///
-/// Measuring: every member fetches the probe URL through its own connect() (a hand-written HTTP/1.1 GET, over TLS
-/// for https: PACE's HTTP client cannot run over a member's stream, TabNahida/PACE#49). The first session that uses
+/// Measuring: every member sends an HTTP/1.1 GET through its own connect(), with TLS for https.
+/// The probe stops at the response head without waiting for a body. The first session that uses
 /// the group starts a measuring loop on that session's io_context: it measures the members (concurrently) that were
 /// not measured within `interval`, sleeps `interval`, and repeats until the group was idle for `idle_timeout`.
 ///
@@ -57,8 +57,8 @@ struct urltest_result
 /// was measured successfully, the first member. A member whose connect() fails for a session loses its measurement
 /// at once, so later sessions move to the next best member before the next measurement.
 ///
-/// The members are borrowed (see outbound_registry) and must outlive the group, and the group must outlive the
-/// io_contexts that use it (the measuring loop runs on one of them).
+/// The members are borrowed (see outbound_registry). Retire the measuring loop or stop its context before
+/// destroying the group or its members.
 class urltest_outbound final : public outbound
 {
 public:
@@ -78,6 +78,8 @@ public:
     /// Measures every member now, concurrently on the caller's io_context, and updates the choice. Never throws for
     /// a failing member (its delay becomes empty).
     pace::task<void> check();
+    /// Cancels the measuring loop and prevents it from restarting. True once its probes have all joined.
+    [[nodiscard]] bool try_retire() noexcept;
     /// The current choice. Thread-safe.
     [[nodiscard]] outbound& selected() const noexcept;
     /// The current choice's tag. Thread-safe; the view stays valid while the member lives.

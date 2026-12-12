@@ -1,11 +1,17 @@
 #include <pace/dns/resolver.hpp>
+#include <pace/http/router.hpp>
+#include <pace/http2.hpp>
 #include <pace/net.hpp>
+#include <pace/quic.hpp>
 #include <pace/runtime.hpp>
+#include <pace/tls.hpp>
 #include "fakes.hpp"
 #include "route_fakes.hpp"
 
+#include <array>
 #include <chrono>
 #include <memory>
+#include <span>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -13,7 +19,9 @@
 #include <doctest/doctest.h>
 #include <edge/core/dns_hijack.hpp>
 #include <edge/core/dns_message.hpp>
+#include <edge/core/outbound/block.hpp>
 #include <edge/core/outbound/direct.hpp>
+#include <edge/node/pipeline.hpp>
 #include <edge/route/dns_client.hpp>
 
 using namespace std::chrono_literals;
@@ -62,17 +70,20 @@ public:
     pace::task<std::unique_ptr<tau::edge::stream>> connect(const session_meta& session) override
     {
         ++streams;
+        destination = session.destination;
         co_return co_await inner_.connect(session);
     }
 
     pace::task<std::unique_ptr<tau::edge::datagram_session>> open_datagram(const session_meta& session) override
     {
         ++datagrams;
+        destination = session.destination;
         co_return co_await inner_.open_datagram(session);
     }
 
     int streams = 0;
     int datagrams = 0;
+    tau::edge::target destination;
 
 private:
     tau::edge::outbound& inner_;
@@ -361,8 +372,14 @@ TEST_CASE("dns client: rules choose the server; detours carry plain queries; TCP
                 std::invalid_argument
             );
             CHECK_THROWS_AS(
+                dns_client(dns_client_options{.servers = {{.tag = "a", .address = "local", .detour = &detour}}}),
+                std::invalid_argument
+            );
+            CHECK_THROWS_AS(
                 dns_client(
-                    dns_client_options{.servers = {{.tag = "a", .address = "tls://1.1.1.1", .detour = &detour}}}
+                    dns_client_options{
+                        .servers = {{.tag = "a", .address = "https://dns.example/dns-query", .detour = &detour}}
+                    }
                 ),
                 std::invalid_argument
             );
@@ -383,6 +400,396 @@ TEST_CASE("dns client: rules choose the server; detours carry plain queries; TCP
                 }
             );
             CHECK(encrypted.server_for("x.test", 1) == "dot");
+        }
+    );
+}
+
+namespace
+{
+pace::tls::config dns_identity()
+{
+    pace::tls::config tls;
+    tls.identity = pace::crypto::credentials::from_pem_files(
+        TAUEDGE_TEST_DATA "/tls/localhost.pem",
+        TAUEDGE_TEST_DATA "/tls/localhost.key"
+    );
+    return tls;
+}
+
+constexpr std::uint16_t caa = 257;
+
+// An opaque record and the AD flag prove that the client returned the wire response.
+std::vector<std::byte> dns_reply(std::span<const std::byte> query)
+{
+    auto question = wire::parse_query(query);
+    REQUIRE(question);
+    wire::answer_record answer{.type = question->type, .ttl = 60};
+    if (question->type == wire::type::a)
+    {
+        answer.data = *wire::address_rdata("192.0.2.9");
+    }
+    else
+    {
+        REQUIRE(question->type == caa);
+        answer.data = tau::edge::testing::to_bytes(std::string_view("\0\x05issueca.test", 14));
+        if (question->name == "big.test")
+        {
+            answer.data.resize(800, std::byte{'x'});
+        }
+    }
+    auto reply = wire::make_response(query, wire::rcode::no_error, std::span(&answer, 1));
+    REQUIRE(reply);
+    (*reply)[3] |= std::byte{0x20};
+    return std::move(*reply);
+}
+
+template <class Stream>
+pace::task<void> answer_frame(Stream& stream)
+{
+    const auto length = co_await pace::read_exact(stream, 2);
+    const auto size = std::to_integer<unsigned>(length[0]) * 256 + std::to_integer<unsigned>(length[1]);
+    auto reply = dns_reply(co_await pace::read_exact(stream, size));
+    const std::array frame{static_cast<std::byte>(reply.size() >> 8), static_cast<std::byte>(reply.size() & 255)};
+    co_await stream.write_all(frame);
+    co_await stream.write_all(reply);
+}
+
+pace::task<void> exercise_encrypted(std::string scheme, std::uint16_t port)
+{
+    tau::edge::direct_outbound direct;
+    counting_outbound detour(direct);
+    const auto address = scheme + "://localhost:" + std::to_string(port) + (scheme == "https" ? "/dns-query" : "");
+    auto trust = pace::crypto::trust_store(pace::crypto::trust_roots::none)
+                     .with_roots_from_pem_file(TAUEDGE_TEST_DATA "/tls/ca.pem");
+    dns_client_options options;
+    options.servers = {
+        {.tag = "dns", .address = address, .detour = &detour, .bootstrap = {"127.0.0.1"}, .trust = std::move(trust)}
+    };
+    dns_client client(std::move(options));
+    direct.set_name_resolver(&client);
+    const auto found = co_await client.resolve("address.test", query_strategy::ipv4_only);
+    CHECK(found.addresses == std::vector<std::string>{"192.0.2.9"});
+
+    const auto query = wire::make_query(0x3010, "Mixed.Case.test", caa);
+    const auto raw = co_await client.answer(hijacked(), query);
+    REQUIRE(raw);
+    CHECK(*raw == dns_reply(query));
+
+    // EDNS allows this answer. A client without EDNS gets TC and can retry the same query over TCP.
+    auto large = wire::make_query(0x3011, "big.test", caa);
+    const auto extended = co_await client.answer(hijacked(), large);
+    REQUIRE(extended);
+    CHECK(*extended == dns_reply(large));
+    large.resize(large.size() - 11);
+    large[11] = std::byte{};
+    auto truncated = co_await client.answer(hijacked(), large);
+    REQUIRE(truncated);
+    auto partial = wire::parse_address_response(*truncated);
+    REQUIRE(partial);
+    CHECK(partial->truncated);
+    CHECK(partial->id == 0x3011);
+    CHECK(truncated->size() <= 512);
+    auto complete = co_await client.answer(hijacked(tau::edge::network::tcp), large);
+    REQUIRE(complete);
+    CHECK(*complete == dns_reply(large));
+
+    CHECK(client.upstream_queries() == 5);
+    CHECK(detour.destination == tau::edge::target{"127.0.0.1", port});
+    CHECK(detour.streams == (scheme == "quic" ? 0 : 1));
+    CHECK(detour.datagrams == (scheme == "quic" ? 1 : 0));
+    while (!client.try_retire())
+    {
+        co_await pace::sleep_for(1ms);
+    }
+}
+} // namespace
+
+TEST_CASE("dns detour: DoT keeps TLS and forwards opaque records over the selected outbound")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(8s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            pace::tls::stream server(
+                                co_await listener.accept(),
+                                dns_identity(),
+                                pace::tls::role::server
+                            );
+                            co_await server.handshake();
+                            for (int i = 0; i < 5; ++i)
+                            {
+                                co_await answer_frame(server);
+                            }
+                        }
+                    );
+                    co_await exercise_encrypted("tls", listener.local_endpoint().port);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("dns detour: DoH routes HTTP/2 through the selected stream")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            unsigned requests = 0;
+            const auto handler = pace::http::make_handler(
+                [&](const pace::http::request& request)
+                {
+                    ++requests;
+                    CHECK(request.target == "/dns-query");
+                    auto reply = dns_reply(pace::as_bytes(request.body));
+                    return pace::http::response{
+                        .body = std::string(pace::as_string_view(reply)),
+                        .content_type = "application/dns-message"
+                    };
+                }
+            );
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(8s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto tls = dns_identity();
+                            tls.alpn = {"h2"};
+                            pace::tls::stream server(
+                                co_await listener.accept(),
+                                std::move(tls),
+                                pace::tls::role::server
+                            );
+                            co_await server.handshake();
+                            try
+                            {
+                                co_await pace::http2::serve_connection(std::move(server), handler);
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                // Releasing the resolver closes the pooled stream without a TLS close_notify.
+                                if (requests != 5 || error.code() != std::errc::protocol_error)
+                                {
+                                    throw;
+                                }
+                            }
+                        }
+                    );
+                    co_await exercise_encrypted("https", listener.local_endpoint().port);
+                    CHECK(requests == 5);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("dns detour: DoQ uses one selected datagram path and drains it before retirement")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto tls = dns_identity();
+            tls.alpn = {"doq"};
+            auto listener = pace::quic::listen(io, {"127.0.0.1", 0}, tls);
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(8s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto connection = co_await listener.accept();
+                            for (int i = 0; i < 5; ++i)
+                            {
+                                auto stream = co_await connection.accept_stream();
+                                co_await answer_frame(stream);
+                                stream.finish_write();
+                            }
+                            // Keep the connection alive until the client has received the last stream's FIN.
+                            try
+                            {
+                                (void)co_await connection.accept_stream();
+                                FAIL("unexpected extra query");
+                            }
+                            catch (const std::system_error&)
+                            {
+                                // The resolver retired the QUIC path.
+                            }
+                        }
+                    );
+                    co_await exercise_encrypted("quic", listener.local_endpoint().port);
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("dns detour: a denied encrypted query never falls back to an unprotected socket")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            tau::edge::block_outbound block("deny");
+            for (const auto* address : {"tls://127.0.0.1:1", "https://127.0.0.1:1/dns-query", "quic://127.0.0.1:1"})
+            {
+                counting_outbound deny(block);
+                dns_client client(
+                    dns_client_options{.servers = {{.tag = "deny", .address = address, .detour = &deny}}}
+                );
+                std::error_code failure;
+                try
+                {
+                    (void)co_await client.answer(hijacked(), wire::make_query(0x2100, "blocked.test", caa));
+                }
+                catch (const std::system_error& error)
+                {
+                    failure = error.code();
+                }
+                CHECK_MESSAGE(failure == std::errc::operation_not_permitted, address);
+                CHECK(deny.streams + deny.datagrams > 0);
+                CHECK(client.try_retire());
+            }
+        }
+    );
+}
+
+TEST_CASE("dns detour: late plaintext lookups cannot reopen an outbound during retirement")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            tau::edge::block_outbound block("retired");
+            for (const auto* address : {"udp://127.0.0.1:53", "tcp://127.0.0.1:53"})
+            {
+                counting_outbound detour(block);
+                dns_client client(
+                    dns_client_options{.servers = {{.tag = "dns", .address = address, .detour = &detour}}}
+                );
+                const auto session = hijacked();
+                // A draining transport can resume on its owner after the collector has closed the DNS pool.
+                auto lookup = client.resolve("late.test", query_strategy::ipv4_only);
+                auto raw = client.answer(session, wire::make_query(1, "late.test", caa));
+                REQUIRE(client.drain_detours());
+                const auto cancelled = [](auto task) -> pace::task<bool>
+                {
+                    try
+                    {
+                        (void)co_await std::move(task);
+                    }
+                    catch (const std::system_error& error)
+                    {
+                        co_return error.code() == std::errc::operation_canceled;
+                    }
+                    co_return false;
+                };
+                CHECK(co_await cancelled(std::move(lookup)));
+                CHECK(co_await cancelled(std::move(raw)));
+                CHECK(detour.streams == 0);
+                CHECK(detour.datagrams == 0);
+                CHECK(client.upstream_queries() == 0);
+                CHECK(client.try_retire());
+            }
+        }
+    );
+}
+
+TEST_CASE("dns detour: protected pipelines route all encrypted sockets through the protection callback")
+{
+    pace::run(
+        []() -> pace::task<void>
+        {
+            auto settings = std::make_shared<tau::edge::config::edge_config>();
+            auto& server = settings->dns.emplace().servers.emplace().emplace_back();
+            server.tag = "dns";
+            unsigned calls = 0;
+            tau::edge::node::pipeline_options options;
+            options.system_vpn = true;
+            options.protect = [&](pace::native_socket_type)
+            {
+                ++calls;
+                throw std::system_error(std::make_error_code(std::errc::operation_not_permitted));
+            };
+            for (const auto* address : {"tls://127.0.0.1:1", "https://127.0.0.1:1/dns-query", "quic://127.0.0.1:1"})
+            {
+                calls = 0;
+                server.address = address;
+                tau::edge::node::pipeline built(settings, options);
+                REQUIRE(built.dns());
+                std::error_code failure;
+                try
+                {
+                    (void)co_await built.dns()->answer(hijacked(), wire::make_query(0x3100, "protected.test", caa));
+                }
+                catch (const std::system_error& error)
+                {
+                    failure = error.code();
+                }
+                CHECK_MESSAGE(failure == std::errc::operation_not_permitted, address);
+                CHECK(calls > 0);
+                CHECK(built.try_retire());
+            }
+            server.address = "local";
+            CHECK_THROWS_AS(tau::edge::node::pipeline(settings, options), std::invalid_argument);
+        }
+    );
+}
+
+TEST_CASE("dns detour: cancellation closes the transport while waiting for a TLS handshake")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            tau::edge::direct_outbound direct;
+            counting_outbound detour(direct);
+            const auto address = "tls://127.0.0.1:" + std::to_string(listener.local_endpoint().port);
+            dns_client client(dns_client_options{.servers = {{.tag = "tls", .address = address, .detour = &detour}}});
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(3s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    pace::cancellation_source cancel;
+                    auto task = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            try
+                            {
+                                const auto session = hijacked();
+                                (void)co_await pace::with_cancellation(
+                                    cancel.token(),
+                                    client.answer(session, wire::make_query(1, "cancel.test", caa))
+                                );
+                                FAIL("query succeeded without a handshake");
+                            }
+                            catch (const std::system_error& error)
+                            {
+                                CHECK(error.code() == std::errc::operation_canceled);
+                            }
+                        }
+                    );
+                    auto pending = co_await listener.accept();
+                    (void)co_await pace::read_exact(pending, 5);
+                    CHECK_FALSE(client.try_retire());
+                    cancel.request_cancellation();
+                    co_await std::move(task);
+                    while (!client.try_retire())
+                    {
+                        co_await pace::sleep_for(1ms);
+                    }
+                    CHECK(detour.streams == 1);
+                }
+            );
         }
     );
 }
@@ -461,6 +868,11 @@ TEST_CASE("resolver seams: direct outbound and resolver_query_handler use any re
             CHECK(echoed.size == 3);
             CHECK(echoed.peer.port == udp_port);
             CHECK(server.log().udp == 1); // the UDP session's lookup came from the client's cache
+
+            // The session must not retain a stale answer after the resolver invalidates it.
+            client.clear_cache();
+            co_await datagrams->send({"service.test", udp_port}, tau::edge::testing::to_bytes("new"));
+            CHECK(server.log().udp == 2);
 
             // A name the resolver does not know fails the connection with its error.
             std::error_code failure;

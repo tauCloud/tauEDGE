@@ -32,7 +32,7 @@ enum class logical_mode
 /// A default rule (`logical` empty) matches when every group below that has entries matches, as in sing-box:
 ///   (domain || domain_suffix || domain_keyword || domain_regex || ip_cidr || ip_is_private)
 ///   && (port || port_range) && (source_ip_cidr || source_ip_is_private) && (source_port || source_port_range)
-///   && inbound && network && user && protocol.
+///   && inbound && network && user && account_id && device_id && protocol.
 /// A rule with no field set matches everything. A logical rule combines `rules` with `logical` and must leave the
 /// other fields empty. `invert` negates either kind.
 struct rule_condition
@@ -72,6 +72,9 @@ struct rule_condition
     std::vector<std::string> source_port_range{};
     /// Authenticated users (session_meta::user).
     std::vector<std::string> user{};
+    /// Exact identifiers associated with an authenticated user. An unmapped identifier cannot match.
+    std::vector<std::string> account_id{};
+    std::vector<std::string> device_id{};
     /// Sniffed protocols: "tls", "http", "quic", "dns".
     std::vector<std::string> protocol{};
     /// Negates the rule's result.
@@ -115,6 +118,8 @@ struct match_context
     std::optional<tau::tun::ip_address> source_address{};
     std::uint16_t source_port = 0;
     std::string_view user{};
+    std::string_view account_id{};
+    std::string_view device_id{};
     /// The sniffed protocol; empty when none.
     std::string_view protocol{};
 };

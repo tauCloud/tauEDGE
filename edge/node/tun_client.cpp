@@ -22,6 +22,36 @@ using tau::tun::ip_version;
 
 constexpr std::uint16_t default_tun_mtu = 9000; // PLAN §6.1
 
+tau::tun::stack_config apply_stack_limits(const config::inbound_config& inbound, tau::tun::stack_config base)
+{
+    if (!inbound.stack)
+    {
+        return base;
+    }
+    const auto& limits = *inbound.stack;
+    if (limits.max_tcp_connections)
+    {
+        base.tcp.max_connections = *limits.max_tcp_connections;
+    }
+    if (limits.max_udp_sessions)
+    {
+        base.udp.max_sessions = *limits.max_udp_sessions;
+    }
+    if (limits.tcp_send_buffer)
+    {
+        base.tcp.send_buffer = *limits.tcp_send_buffer;
+    }
+    if (limits.tcp_receive_buffer)
+    {
+        base.tcp.receive_buffer = *limits.tcp_receive_buffer;
+    }
+    if (limits.max_reassembly_bytes)
+    {
+        base.max_reassembly_bytes = *limits.max_reassembly_bytes;
+    }
+    return base;
+}
+
 std::vector<ip_prefix> parse_prefixes(const std::optional<std::vector<std::string>>& values)
 {
     std::vector<ip_prefix> result;
@@ -335,6 +365,10 @@ std::expected<tun_plan, std::vector<config::problem>> plan_tun(const config::edg
             if (outbound.type == "direct")
             {
                 plan.follow_default |= make_direct_settings(config, outbound).egress == egress_mode::follow_default;
+            }
+            else if (outbound.bind_interface == "auto")
+            {
+                plan.follow_default = true;
             }
         }
     }

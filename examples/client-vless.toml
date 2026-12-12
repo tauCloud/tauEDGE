@@ -1,5 +1,5 @@
 # A local proxy that sends everything through a VLESS server over TLS (the vless-tls inbound of
-# server-vless-reality.toml, Xray, sing-box). The REALITY client and Vision come with M5: until then the vless
+# server-vless-reality.toml, Xray, sing-box). The REALITY client and Vision are planned. Currently the vless
 # outbound speaks VLESS over plain TCP or TLS, flow "".
 #
 #   tauedge run -c client-vless.toml

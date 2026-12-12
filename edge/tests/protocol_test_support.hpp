@@ -1,8 +1,8 @@
 #pragma once
 
 // Shared by the protocol tests (anytls, vless, hysteria2): the test certificate, a loopback TLS 1.3 "site" for
-// REALITY to borrow, and a REALITY test client built on PACE's TLS client (what M5's client will do with a browser
-// fingerprint; the same as tau_proxy's tests use).
+// REALITY to borrow, and a REALITY test client built on PACE's TLS client (what the planned client will do with a
+// browser fingerprint; the same as tau_proxy's tests use).
 
 #include <pace/crypto/certificates.hpp>
 #include <pace/crypto/ed25519.hpp>
@@ -198,7 +198,7 @@ inline std::vector<std::byte> secret_from_log(const std::vector<std::string>& li
 }
 
 /// A REALITY connection XTLS Vision can leave per direction: the handshake with PACE's TLS client, then the
-/// connection resumed on tau_proxy's record layer (what M5's client will do). Null when the server did not prove
+/// connection resumed on tau_proxy's record layer (what the planned client will do). Null when the server did not prove
 /// REALITY.
 inline pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> reality_vision_connect(
     pace::tcp::endpoint server,

@@ -34,8 +34,7 @@ struct socks_options
 /// TUN client's egress binding applies, or another proxy outbound for a chain (SOCKS over SOCKS). Without one the
 /// outbound connects through an internal direct outbound with default settings (no egress binding).
 ///
-/// The handshake runs over the detour's stream with PACE's SOCKS5 frame codecs: PACE's SOCKS client dials its own
-/// TCP socket and cannot run over another stream (TabNahida/PACE#48).
+/// The handshake runs over the detour's stream with PACE's SOCKS5 frame codecs.
 class socks_outbound final : public outbound
 {
 public:

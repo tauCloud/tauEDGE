@@ -7,14 +7,9 @@
 
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
-#include <edge/core/outbound/anytls.hpp>
 #include <edge/core/outbound/block.hpp>
-#include <edge/core/outbound/http.hpp>
-#include <edge/core/outbound/hysteria2.hpp>
 #include <edge/core/outbound/selector.hpp>
-#include <edge/core/outbound/socks.hpp>
 #include <edge/core/outbound/urltest.hpp>
-#include <edge/core/outbound/vless.hpp>
 #include <edge/node/build.hpp>
 #include <edge/node/pipeline.hpp>
 
@@ -134,6 +129,7 @@ bool has_dns_servers(const config::edge_config& config)
     return config.dns && config.dns->servers && !config.dns->servers->empty();
 }
 
+#ifndef TAUEDGE_GATEWAY_ONLY
 /// A handler for servers that are only constructed to check their options.
 class refusing_handler final : public tau::proxy::server_handler
 {
@@ -179,6 +175,7 @@ void probe_protocol_inbound(const config::inbound_config& inbound)
         const tau::proxy::hysteria2::server probe(std::move(options.server), handler);
     }
 }
+#endif
 } // namespace
 
 std::optional<std::size_t> find_tun_inbound(const config::edge_config& config) noexcept
@@ -191,36 +188,6 @@ std::optional<std::size_t> find_tun_inbound(const config::edge_config& config) n
         }
     }
     return std::nullopt;
-}
-
-tau::tun::stack_config apply_stack_limits(const config::inbound_config& inbound, tau::tun::stack_config base)
-{
-    if (!inbound.stack)
-    {
-        return base;
-    }
-    const auto& limits = *inbound.stack;
-    if (limits.max_tcp_connections)
-    {
-        base.tcp.max_connections = *limits.max_tcp_connections;
-    }
-    if (limits.max_udp_sessions)
-    {
-        base.udp.max_sessions = *limits.max_udp_sessions;
-    }
-    if (limits.tcp_send_buffer)
-    {
-        base.tcp.send_buffer = *limits.tcp_send_buffer;
-    }
-    if (limits.tcp_receive_buffer)
-    {
-        base.tcp.receive_buffer = *limits.tcp_receive_buffer;
-    }
-    if (limits.max_reassembly_bytes)
-    {
-        base.max_reassembly_bytes = *limits.max_reassembly_bytes;
-    }
-    return base;
 }
 
 config::outbound_config primary_direct(const config::edge_config& config)
@@ -367,7 +334,8 @@ void pipeline::build(problems* found)
     const auto path_of = [&](std::size_t index)
     { return config.outbound && !config.outbound->empty() ? std::format("outbound[{}]", index) : std::string(); };
 
-    const auto make_direct = [&](const config::outbound_config& entry) -> std::unique_ptr<direct_outbound>
+    const auto make_direct = [&](const config::outbound_config& entry,
+                                 bool primary_candidate = true) -> std::unique_ptr<direct_outbound>
     {
         auto settings = make_direct_settings(config, entry, options_.system_vpn);
         settings.options.egress.protect = options_.protect;
@@ -389,7 +357,7 @@ void pipeline::build(problems* found)
         }
         auto made = std::make_unique<direct_outbound>(settings.tag, std::move(options));
         direct_entry entry_info{.outbound = made.get(), .settings = std::move(settings)};
-        if (entry.tag == primary.tag)
+        if (primary_candidate && entry.tag == primary.tag)
         {
             directs_.insert(directs_.begin(), std::move(entry_info));
         }
@@ -443,9 +411,33 @@ void pipeline::build(problems* found)
         }
         return members;
     };
+#ifndef TAUEDGE_GATEWAY_ONLY
     const auto detour_of = [&](const config::outbound_config& entry) -> outbound*
-    { return entry.detour ? &outbounds_.at(*entry.detour) : &direct(); };
+    {
+        if (entry.detour)
+        {
+            return &outbounds_.at(*entry.detour);
+        }
+        if (!entry.bind_interface && !entry.routing_mark)
+        {
+            return &direct();
+        }
+        // A per-proxy binding must not change the primary outbound shared by DNS and other proxies.
+        auto dialer = primary;
+        dialer.tag = entry.tag;
+        if (entry.bind_interface)
+        {
+            dialer.bind_interface = entry.bind_interface;
+        }
+        if (entry.routing_mark)
+        {
+            dialer.routing_mark = entry.routing_mark;
+        }
+        proxy_directs_.push_back(make_direct(dialer, false));
+        return proxy_directs_.back().get();
+    };
 
+#endif
     for (const auto index : order)
     {
         const auto& entry = outbounds[index];
@@ -462,6 +454,7 @@ void pipeline::build(problems* found)
                 {
                     outbounds_.emplace<block_outbound>(entry.tag);
                 }
+#ifndef TAUEDGE_GATEWAY_ONLY
                 else if (entry.type == "socks")
                 {
                     outbounds_.emplace<socks_outbound>(entry.tag, make_socks_options(entry), detour_of(entry));
@@ -472,7 +465,9 @@ void pipeline::build(problems* found)
                 }
                 else if (entry.type == "anytls")
                 {
-                    outbounds_.emplace<anytls_outbound>(entry.tag, make_anytls_options(entry), detour_of(entry));
+                    auto& client =
+                        outbounds_.emplace<anytls_outbound>(entry.tag, make_anytls_options(entry), detour_of(entry));
+                    retire_clients_.emplace_back([&client] { return client.try_retire(); });
                 }
                 else if (entry.type == "vless")
                 {
@@ -482,14 +477,21 @@ void pipeline::build(problems* found)
                 {
                     // Without a detour Hysteria 2 keeps its own UDP socket (port hopping, path MTU). Where sockets
                     // must be protected from the system's VPN (Android), that socket would not be: its QUIC then
-                    // goes through the direct outbound, unless port hopping needs the own socket.
+                    // goes through the direct outbound. Port hopping cannot use that path.
                     outbound* detour = entry.detour ? &outbounds_.at(*entry.detour) : nullptr;
-                    if (!detour && options_.protect && !entry.server_ports)
+                    if (!detour && options_.protect)
                     {
+                        if (entry.server_ports)
+                        {
+                            throw std::invalid_argument("server_ports needs a socket that cannot be protected");
+                        }
                         detour = &direct();
                     }
-                    outbounds_.emplace<hysteria2_outbound>(entry.tag, make_hysteria2_options(entry), detour);
+                    auto& client =
+                        outbounds_.emplace<hysteria2_outbound>(entry.tag, make_hysteria2_options(entry), detour);
+                    retire_clients_.emplace_back([&client] { return client.try_retire(); });
                 }
+#endif
                 else if (entry.type == "selector")
                 {
                     auto& made = outbounds_.emplace<selector_outbound>(
@@ -515,7 +517,12 @@ void pipeline::build(problems* found)
                 }
                 else if (entry.type == "urltest")
                 {
-                    outbounds_.emplace<urltest_outbound>(entry.tag, member_list(entry), make_urltest_options(entry));
+                    auto& group = outbounds_.emplace<urltest_outbound>(
+                        entry.tag,
+                        member_list(entry),
+                        make_urltest_options(entry)
+                    );
+                    probes_.push_back(&group);
                 }
                 else
                 {
@@ -578,6 +585,18 @@ void pipeline::build(problems* found)
                 [&]
                 {
                     auto options = make_dns_options(config, lookup, &direct());
+                    if (options_.protect)
+                    {
+                        // On a VPN platform every socket must pass through the protection callback.
+                        // Plain queries already use the default direct outbound.
+                        for (auto& server : options->servers)
+                        {
+                            if (!server.detour)
+                            {
+                                server.detour = &direct();
+                            }
+                        }
+                    }
                     dns_ = std::make_unique<route::dns_client>(std::move(*options));
                 }
             );
@@ -586,6 +605,7 @@ void pipeline::build(problems* found)
         {
             entry.outbound->set_name_resolver(dns_.get());
         }
+#ifndef TAUEDGE_GATEWAY_ONLY
         for (auto* entry : outbounds_.all())
         {
             if (auto* hysteria2 = dynamic_cast<hysteria2_outbound*>(entry))
@@ -593,6 +613,7 @@ void pipeline::build(problems* found)
                 hysteria2->set_name_resolver(dns_.get());
             }
         }
+#endif
     }
 
     // ---- the TUN inbound's dns_hijack upstreams ----------------------------------------------------------------
@@ -658,6 +679,41 @@ void pipeline::build(problems* found)
     }
     logger_ = std::make_unique<session_logger>(*router_);
     tun_logger_ = std::make_unique<session_logger>(*tun_inner);
+}
+
+bool pipeline::requires_shutdown() const noexcept
+{
+    return dns_ || !probes_.empty() || !retire_clients_.empty();
+}
+
+bool pipeline::try_retire() noexcept
+{
+    // A probe can start both a DNS query and a connection. Stop every loop before inspecting their dependencies.
+    bool joined = true;
+    for (auto* probe : probes_)
+    {
+        joined = probe->try_retire() && joined;
+    }
+    if (!joined || (dns_ && !dns_->idle()))
+    {
+        return false;
+    }
+    // Encrypted DNS can keep streams or QUIC paths on the proxy clients. Close just those resolvers first,
+    // leaving the others alive until the clients that borrow them have drained.
+    if (dns_ && !dns_->drain_detours())
+    {
+        return false;
+    }
+    // Build order puts a detour before its users. Drain in reverse, keeping each dependency until all of its
+    // users' context-local destructors have returned, even when they run on other workers.
+    for (auto it = retire_clients_.rbegin(); it != retire_clients_.rend(); ++it)
+    {
+        if (!(*it)())
+        {
+            return false;
+        }
+    }
+    return !dns_ || dns_->try_retire();
 }
 
 session_handler& pipeline::handler() noexcept
@@ -789,6 +845,12 @@ std::vector<config::problem> check_pipeline(const config::edge_config& config)
     for (std::size_t i = 0; i < config.inbound.size(); ++i)
     {
         const auto& inbound = config.inbound[i];
+        if (inbound.type != "tun" && !is_listener_inbound(inbound))
+        {
+            list.push_back(
+                {std::format("inbound[{}].type", i), std::format("{} inbounds are not implemented", inbound.type)}
+            );
+        }
         if (!is_proxy_inbound(inbound) || !inbound.users)
         {
             continue;
@@ -804,6 +866,7 @@ std::vector<config::problem> check_pipeline(const config::edge_config& config)
         }
     }
 
+#ifndef TAUEDGE_GATEWAY_ONLY
     // The protocol servers: what their option mappers (files, PEM, keys) and tau_proxy's constructors reject.
     for (std::size_t i = 0; i < config.inbound.size(); ++i)
     {
@@ -814,6 +877,7 @@ std::vector<config::problem> check_pipeline(const config::edge_config& config)
         }
     }
 
+#endif
     // What the constructors reject.
     const pipeline built(
         std::make_shared<const config::edge_config>(config),

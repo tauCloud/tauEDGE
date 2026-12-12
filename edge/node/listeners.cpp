@@ -1,0 +1,328 @@
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <map>
+#include <stdexcept>
+#include <utility>
+
+#include <edge/core/detail/publishing.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
+#include <edge/core/inbound/http.hpp>
+#include <edge/core/inbound/mixed.hpp>
+#include <edge/core/inbound/socks.hpp>
+#endif
+#include <edge/node/build.hpp>
+#include <edge/node/credentials.hpp>
+#include <edge/node/listeners.hpp>
+#include <edge/services/gateway/forwarder.hpp>
+#include <edge/services/gateway/publisher.hpp>
+#include <edge/services/gateway/tcp.hpp>
+#include <edge/services/gateway/tls_passthrough.hpp>
+#include <edge/services/gateway/udp.hpp>
+
+namespace tau::edge::node
+{
+namespace
+{
+using services::gateway::pool_ptr;
+using services::gateway::upstream_pool;
+
+target gateway_target(std::string_view address)
+{
+    auto parsed = config::parse_server(address, std::nullopt);
+    if (!parsed)
+    {
+        throw std::invalid_argument(parsed.error());
+    }
+    return {std::move(parsed->host), parsed->port};
+}
+
+pool_ptr pool_for(const config::inbound_config& settings, const upstream_table& upstreams)
+{
+    if (settings.upstream)
+    {
+        return upstreams.at(*settings.upstream);
+    }
+    return std::make_shared<upstream_pool>(settings.tag, std::vector{gateway_target(settings.target.value())});
+}
+
+const config::upstream_config& find_group(const config::edge_config& config, const std::string& tag)
+{
+    const auto& groups = config.upstream.value();
+    const auto it = std::ranges::find(groups, tag, &config::upstream_config::tag);
+    if (it == groups.end())
+    {
+        throw std::invalid_argument("unknown upstream: " + tag);
+    }
+    return *it;
+}
+
+services::gateway::reverse_proxy_options make_http_options(const config::inbound_config& settings)
+{
+    services::gateway::reverse_proxy_options options;
+    if (settings.target)
+    {
+        options.fallback = gateway_target(*settings.target);
+    }
+    if (settings.tls && settings.tls->enabled.value_or(true))
+    {
+        options.credentials = make_server_credentials(settings);
+    }
+    if (settings.routes)
+    {
+        for (const auto& route : *settings.routes)
+        {
+            const auto host = route.host.empty() ? std::string{} : detail::canonical_route_host(route.host).value();
+            options.routes.push_back({host, route.path, gateway_target(route.target)});
+        }
+    }
+    return options;
+}
+
+services::gateway::tls_routes make_tls_routes(const config::inbound_config& settings)
+{
+    services::gateway::tls_routes routes;
+    if (settings.target)
+    {
+        routes.fallback = gateway_target(*settings.target);
+    }
+    if (settings.routes)
+    {
+        for (const auto& route : *settings.routes)
+        {
+            routes.names.emplace(detail::canonical_route_host(route.host, true).value(), gateway_target(route.target));
+        }
+    }
+    return routes;
+}
+} // namespace
+
+upstream_table prepare_upstreams(
+    const config::edge_config& next,
+    const upstream_table& active,
+    const config::edge_config* before
+)
+{
+    upstream_table prepared;
+    for (const auto& listener : next.inbound)
+    {
+        if (!listener.upstream || prepared.contains(*listener.upstream))
+        {
+            continue;
+        }
+        const auto& tag = *listener.upstream;
+        const auto& settings = find_group(next, tag);
+        if (before && active.contains(tag) && find_group(*before, tag) == settings)
+        {
+            prepared.emplace(tag, active.at(tag));
+            continue;
+        }
+        std::vector<target> members;
+        for (const auto& text : settings.targets)
+        {
+            members.push_back(gateway_target(text));
+        }
+        std::optional<services::gateway::probe_options> probe;
+        if (settings.health_interval)
+        {
+            probe = services::gateway::probe_options{
+                .interval = config::parse_duration(*settings.health_interval).value(),
+                .timeout = duration_or(settings.health_timeout, std::chrono::seconds(2)),
+                .failure_threshold = settings.failure_threshold.value_or(2),
+                .recovery_threshold = settings.recovery_threshold.value_or(1),
+            };
+        }
+        const auto policy =
+            settings.strategy == "failover" ? upstream_pool::strategy::failover : upstream_pool::strategy::round_robin;
+        prepared.emplace(tag, std::make_shared<upstream_pool>(tag, std::move(members), policy, probe));
+    }
+    return prepared;
+}
+
+void activate_upstreams(upstream_table& active, upstream_table next, pace::task_group& group)
+{
+    for (const auto& [tag, previous] : active)
+    {
+        const auto it = next.find(tag);
+        if (it == next.end() || it->second != previous)
+        {
+            previous->stop();
+        }
+    }
+    active = std::move(next);
+    for (const auto& entry : active)
+    {
+        entry.second->start(group);
+    }
+}
+
+listener_change compare_listener(config::inbound_config current, const config::inbound_config& next)
+{
+    // The node enforces limits before routing, including for sessions on existing authenticated transports.
+    if (current.users && next.users && current.users->size() == next.users->size())
+    {
+        for (std::size_t i = 0; i < current.users->size(); ++i)
+        {
+            auto& old = (*current.users)[i];
+            const auto& updated = (*next.users)[i];
+            old.blocked = updated.blocked;
+            old.max_sessions = updated.max_sessions;
+            old.expires_at = updated.expires_at;
+            old.uplink_bytes_per_second = updated.uplink_bytes_per_second;
+            old.downlink_bytes_per_second = updated.downlink_bytes_per_second;
+        }
+    }
+    // The router reads sniff settings from the generation, independently of the listening socket.
+    current.sniff = next.sniff;
+    current.sniff_override_destination = next.sniff_override_destination;
+    current.sniff_timeout = next.sniff_timeout;
+    if (current == next)
+    {
+        return listener_change::keep;
+    }
+    if (next.type == "tcp" || next.type == "udp")
+    {
+        current.target = next.target;
+        current.upstream = next.upstream;
+    }
+    else if (config::is_publishing_inbound(next))
+    {
+        current.target = next.target;
+        current.routes = next.routes;
+        // Changing between cleartext and TLS must also retire existing cleartext connections.
+        const auto tls = [](const auto& listener) { return listener.tls && listener.tls->enabled.value_or(true); };
+        if (tls(current) == tls(next))
+        {
+            current.tls = next.tls;
+        }
+    }
+    else if (next.type == "anytls" || next.type == "vless")
+    {
+        // A multiplexed transport authenticated under an old binding must never inherit a new identity.
+        const auto bindings = [](const auto& users)
+        {
+            std::map<std::string, std::pair<std::string, std::string>> result;
+            if (users)
+            {
+                for (const auto& user : *users)
+                {
+                    if (user.account_id)
+                    {
+                        result.emplace(user.name.value(), std::pair{*user.account_id, user.device_id.value_or("")});
+                    }
+                }
+            }
+            return result;
+        };
+        if (bindings(current.users) != bindings(next.users))
+        {
+            return listener_change::restart;
+        }
+        current.users = next.users;
+    }
+    return current == next ? listener_change::update : listener_change::restart;
+}
+
+std::unique_ptr<inbound> make_listener(
+    pace::io_context& io,
+    const config::inbound_config& settings,
+    session_handler& handler,
+    const upstream_table& upstreams
+)
+{
+    if (config::is_gateway_inbound(settings))
+    {
+        auto listen = config::parse_listen(settings.listen);
+        if (!listen)
+        {
+            throw std::invalid_argument(listen.error());
+        }
+        const pace::tcp::endpoint address{listen->host, listen->port};
+        if (settings.type == "reverse_proxy")
+        {
+            return services::gateway::make_reverse_proxy(
+                io,
+                settings.tag,
+                address,
+                make_http_options(settings),
+                handler
+            );
+        }
+        if (settings.type == "tls_passthrough")
+        {
+            return services::gateway::make_tls_passthrough(
+                io,
+                settings.tag,
+                address,
+                make_tls_routes(settings),
+                handler
+            );
+        }
+        if (config::is_udp_listener(settings))
+        {
+            return services::gateway::make_udp(io, settings.tag, address, pool_for(settings, upstreams), handler);
+        }
+        return services::gateway::make_tcp(io, settings.tag, address, pool_for(settings, upstreams), handler);
+    }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    if (settings.type == "anytls")
+    {
+        return std::make_unique<anytls_inbound>(io, make_anytls_inbound_options(settings), handler);
+    }
+    if (settings.type == "vless")
+    {
+        return std::make_unique<vless_inbound>(io, make_vless_inbound_options(settings), handler);
+    }
+    if (settings.type == "hysteria2")
+    {
+        return std::make_unique<hysteria2_inbound>(io, make_hysteria2_inbound_options(settings), handler);
+    }
+    if (settings.type == "mixed")
+    {
+        return std::make_unique<mixed_inbound>(io, make_proxy_inbound_options(settings), handler);
+    }
+    if (settings.type == "socks")
+    {
+        return std::make_unique<socks_inbound>(io, make_proxy_inbound_options(settings), handler);
+    }
+    if (settings.type == "http")
+    {
+        return std::make_unique<http_inbound>(io, make_proxy_inbound_options(settings), handler);
+    }
+#endif
+    throw std::invalid_argument(std::format("unsupported listener type \"{}\"", settings.type));
+}
+
+std::function<void()> prepare_listener_update(
+    inbound& running,
+    const config::inbound_config& next,
+    const upstream_table& upstreams
+)
+{
+    if (auto* gateway = dynamic_cast<services::gateway::forwarder*>(&running))
+    {
+        return [gateway, pool = pool_for(next, upstreams)]() mutable { gateway->set_upstream(std::move(pool)); };
+    }
+    if (auto* web = dynamic_cast<services::gateway::http_publisher*>(&running))
+    {
+        auto options = make_http_options(next);
+        services::gateway::prepare(options);
+        return [web, options = std::move(options)]() mutable { web->publish(std::move(options)); };
+    }
+    if (auto* tls = dynamic_cast<services::gateway::tls_publisher*>(&running))
+    {
+        return [tls, routes = make_tls_routes(next)]() mutable { tls->publish(std::move(routes)); };
+    }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    if (auto* anytls = dynamic_cast<anytls_inbound*>(&running))
+    {
+        return [anytls, users = make_anytls_users(next)] { anytls->update_users(users); };
+    }
+    if (auto* vless = dynamic_cast<vless_inbound*>(&running))
+    {
+        return [vless, users = make_vless_users(next)]() mutable { vless->set_users(std::move(users)); };
+    }
+#endif
+    throw std::logic_error("listener does not support in-place updates");
+}
+} // namespace tau::edge::node

@@ -6,9 +6,12 @@ Rules:
                     no other tau_* library, no edge/ code, no glaze.
   edge/core/        may not include other edge modules (dependency direction is module -> core).
   edge/config/      may include edge/core only.
+  edge/backend/     may include edge/config and edge/core. The node owns application and listeners.
   edge/route/       may include edge/core only: rules, the router, sniffing and the DNS client sit on the core
                     contracts (core sees the DNS client only through edge/core/resolver.hpp).
-  edge/node/        may include edge/config, edge/route and edge/core: it assembles a running node from a
+  edge/services/X/  may include core and its own headers. The node connects different services.
+                    Gateway forwards through core contracts, without directly using tau_* libraries.
+  edge/node/        may include edge/backend, edge/config, edge/route, edge/services and edge/core: it assembles a node from a
                     configuration, so configuration flows config -> node -> route/core and nothing below includes
                     the node.
 Exit status 1 lists every violation.
@@ -47,7 +50,13 @@ EDGE_ALLOWED = {
     "core": (),
     "config": ("core",),
     "route": ("core",),
-    "node": ("config", "route", "core"),
+    "backend": ("config", "core"),
+    "node": ("backend", "config", "route", "services", "core"),
+    **{
+        f"services/{service.name}": ("core",)
+        for service in sorted((ROOT / "edge" / "services").glob("*"))
+        if service.is_dir()
+    },
 }
 
 
@@ -57,7 +66,14 @@ def check_edge_modules(violations: list[str]) -> None:
         permitted = tuple(f"edge/{name}/" for name in (module, *allowed))
         for file in sources(directory):
             for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
-                if header.startswith("edge/") and not header.startswith(permitted):
+                if ".." in pathlib.PurePosixPath(header).parts:
+                    base = ROOT if header.startswith(("edge/", "apps/")) else file.parent
+                    resolved = (base / header).resolve()
+                    if resolved.is_relative_to(ROOT):
+                        header = resolved.relative_to(ROOT).as_posix()
+                if module == "services/gateway" and header.startswith("tau/"):
+                    violations.append(f"{file.relative_to(ROOT)}: use edge/core instead of <{header}> in gateway")
+                elif header.startswith("apps/") or (header.startswith("edge/") and not header.startswith(permitted)):
                     violations.append(
                         f"{file.relative_to(ROOT)}: edge/{module} may not include <{header}> "
                         f"(allowed: {', '.join(['edge/' + module, *('edge/' + name for name in allowed)])})"

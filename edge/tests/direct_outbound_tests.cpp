@@ -12,6 +12,9 @@
 #include <edge/core/outbound/direct.hpp>
 
 #if defined(__APPLE__)
+#include <set>
+#include <vector>
+
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -223,6 +226,49 @@ TEST_CASE("direct outbound: the protect hook sees every socket and set_egress ap
 }
 
 #if defined(__APPLE__)
+TEST_CASE("direct outbound: UDP relay sockets avoid ports held by IPv4 clients on Darwin")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            std::vector<pace::udp::socket> clients;
+            std::set<std::uint16_t> ports;
+            for (unsigned i = 0; i < 64; ++i)
+            {
+                auto& client = clients.emplace_back(io, pace::udp::endpoint{"127.0.0.1", 0});
+                ports.insert(client.local_endpoint().port);
+            }
+            auto meta = udp_session();
+            unsigned checked = 0;
+            direct_outbound direct(
+                "direct",
+                {.egress = {
+                     .protect = [&](pace::native_socket_type fd)
+                     {
+                         sockaddr_storage addr{};
+                         socklen_t size = sizeof(addr);
+                         REQUIRE(::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &size) == 0);
+                         REQUIRE(addr.ss_family == (meta.fixed_destination ? AF_INET : AF_INET6));
+                         const auto port = addr.ss_family == AF_INET
+                                               ? reinterpret_cast<const sockaddr_in*>(&addr)->sin_port
+                                               : reinterpret_cast<const sockaddr_in6*>(&addr)->sin6_port;
+                         CHECK_FALSE(ports.contains(ntohs(port)));
+                         ++checked;
+                     }
+                 }}
+            );
+            meta.fixed_destination = true;
+            co_await direct.open_datagram(meta);
+            meta.fixed_destination = false;
+            for (unsigned i = 0; i < 1024; ++i)
+            {
+                co_await direct.open_datagram(meta);
+            }
+            CHECK(checked == 1025);
+        }
+    );
+}
+
 TEST_CASE("direct outbound: interface_index reaches TCP and dual-stack UDP sockets (IP_BOUND_IF)")
 {
     const unsigned loopback = ::if_nametoindex("lo0");

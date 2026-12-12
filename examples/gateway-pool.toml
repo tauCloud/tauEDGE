@@ -1,0 +1,19 @@
+# Supply two local TCP servers. Only healthy members receive new connections.
+[node]
+id = "pool"
+services = ["gateway"]
+
+[[upstream]]
+tag = "web"
+targets = ["127.0.0.1:8080", "127.0.0.1:8081"]
+strategy = "round_robin"
+health_interval = "10s"
+health_timeout = "2s"
+failure_threshold = 2
+recovery_threshold = 1
+
+[[inbound]]
+tag = "front"
+type = "tcp"
+listen = "127.0.0.1:18080"
+upstream = "web"

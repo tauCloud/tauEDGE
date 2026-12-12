@@ -7,15 +7,16 @@
 #include <utility>
 
 #include <edge/config/diff.hpp>
+#include <edge/core/detail/owned_stream.hpp>
 #include <edge/core/detail/session_text.hpp>
-#include <edge/core/inbound/anytls.hpp>
-#include <edge/core/inbound/http.hpp>
-#include <edge/core/inbound/hysteria2.hpp>
-#include <edge/core/inbound/mixed.hpp>
-#include <edge/core/inbound/socks.hpp>
-#include <edge/core/inbound/vless.hpp>
 #include <edge/core/log.hpp>
 #include <edge/node/build.hpp>
+#include <edge/node/credentials.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
+#include <edge/node/ikev2.hpp>
+#endif
+#include <edge/node/listeners.hpp>
+#include <edge/node/management.hpp>
 #include <edge/node/node.hpp>
 
 namespace tau::edge::node
@@ -28,33 +29,6 @@ const config::inbound_config* find_inbound(const config::edge_config& config, st
     return found == config.inbound.end() ? nullptr : &*found;
 }
 
-/// `inbound` without its sniff settings, which the router reads (they need no new listener).
-config::inbound_config without_sniff(config::inbound_config inbound)
-{
-    inbound.sniff.reset();
-    inbound.sniff_override_destination.reset();
-    inbound.sniff_timeout.reset();
-    return inbound;
-}
-
-/// Whether two inbounds need different listeners: anything but the sniff settings changed.
-bool listener_changed(const config::inbound_config& before, const config::inbound_config& after)
-{
-    return without_sniff(before) != without_sniff(after);
-}
-
-/// Whether only the users changed (and the sniff settings), on an inbound that can take a new user table running.
-bool only_users_changed(const config::inbound_config& before, const config::inbound_config& after)
-{
-    if (after.type != "anytls" && after.type != "vless")
-    {
-        return false;
-    }
-    auto same = without_sniff(before);
-    same.users = after.users;
-    return same == without_sniff(after);
-}
-
 std::string join(const std::vector<std::string>& tags)
 {
     std::string text;
@@ -63,6 +37,54 @@ std::string join(const std::vector<std::string>& tags)
         text += text.empty() ? tag : ", " + tag;
     }
     return text;
+}
+
+std::vector<session_limit> session_limits(const config::edge_config& config)
+{
+    std::vector<session_limit> limits;
+    for (const auto& inbound : config.inbound)
+    {
+        if (!inbound.users)
+        {
+            continue;
+        }
+        for (const auto& user : *inbound.users)
+        {
+            if (user.max_sessions || user.blocked.value_or(false) || user.account_id || user.uplink_bytes_per_second
+                || user.downlink_bytes_per_second || user.expires_at)
+            {
+                const auto& name = is_proxy_inbound(inbound) ? user.username : user.name;
+                limits.push_back({
+                    .inbound_tag = inbound.tag,
+                    .user = name.value(),
+                    .blocked = user.blocked.value_or(false),
+                    .max_sessions = user.max_sessions.value_or(0),
+                    .account_id = user.account_id.value_or(""),
+                    .device_id = user.device_id.value_or(""),
+                    .uplink_bytes_per_second = user.uplink_bytes_per_second.value_or(0),
+                    .downlink_bytes_per_second = user.downlink_bytes_per_second.value_or(0),
+                    .expires_at = user.expires_at ? std::chrono::sys_seconds(std::chrono::seconds(*user.expires_at))
+                                                  : std::chrono::sys_seconds::max(),
+                });
+            }
+        }
+    }
+    return limits;
+}
+
+std::vector<account_limit> account_limits(const config::edge_config& config)
+{
+    std::vector<account_limit> limits;
+    if (config.account)
+    {
+        for (const auto& account : *config.account)
+        {
+            limits.push_back(
+                {account.id, account.quota_bytes.value_or(0), account.max_sessions.value_or(0), account.blocked}
+            );
+        }
+    }
+    return limits;
 }
 
 void apply_log_level(const config::edge_config& config)
@@ -78,6 +100,24 @@ void apply_log_level(const config::edge_config& config)
 std::vector<config::problem> check(const config::edge_config& config)
 {
     std::vector<config::problem> problems;
+    if (config.management)
+    {
+        if (const auto issue = check_management(*config.management))
+        {
+            problems.push_back(*issue);
+        }
+    }
+    if (config.backend && config.backend->enabled)
+    {
+        try
+        {
+            backend::check_settings(*config.backend);
+        }
+        catch (const std::exception& error)
+        {
+            problems.push_back({"backend", error.what()});
+        }
+    }
 #if !defined(__linux__)
     if (config.outbound)
     {
@@ -90,11 +130,31 @@ std::vector<config::problem> check(const config::edge_config& config)
         }
     }
 #endif
+#ifndef TAUEDGE_GATEWAY_ONLY
+    check_tunnels(config, problems);
+    check_wireguard(config, problems);
+    check_ikev2(config, problems);
     if (const auto index = find_tun_inbound(config))
     {
         if (auto plan = plan_tun(config, *index); !plan)
         {
             problems.insert(problems.end(), plan.error().begin(), plan.error().end());
+        }
+    }
+#endif
+    for (std::size_t i = 0; i < config.inbound.size(); ++i)
+    {
+        const auto& inbound = config.inbound[i];
+        if (inbound.type == "reverse_proxy" && inbound.tls && inbound.tls->enabled.value_or(true))
+        {
+            try
+            {
+                (void)make_server_credentials(inbound);
+            }
+            catch (const std::exception& error)
+            {
+                problems.push_back({std::format("inbound[{}].tls", i), error.what()});
+            }
         }
     }
     auto built = check_pipeline(config);
@@ -112,18 +172,26 @@ public:
     {
     }
 
+    pace::task<std::unique_ptr<stream>> connect_stream(session_meta session, std::string host) override
+    {
+        auto generation = owner_.current();
+        auto backend =
+            co_await owner_.sessions_.connect_stream(generation->router(), std::move(session), std::move(host));
+        co_return make_stream(detail::owned_stream(std::move(backend), std::move(generation)));
+    }
+
     pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) override
     {
         const auto generation = owner_.current();
         auto& next = tun_ ? generation->tun_handler() : generation->handler();
-        co_await next.handle_stream(std::move(session), std::move(client));
+        co_await owner_.sessions_.handle_stream(next, std::move(session), std::move(client));
     }
 
     pace::task<void> handle_datagram(session_meta session, std::unique_ptr<datagram_session> client) override
     {
         const auto generation = owner_.current();
         auto& next = tun_ ? generation->tun_handler() : generation->handler();
-        co_await next.handle_datagram(std::move(session), std::move(client));
+        co_await owner_.sessions_.handle_datagram(next, std::move(session), std::move(client));
     }
 
 private:
@@ -141,16 +209,27 @@ struct edge_node::listener
 
 edge_node::edge_node(std::shared_ptr<pipeline> first, node_options options)
     : options_(options)
-    , proxy_handler_(std::make_unique<dispatcher>(*this, false))
+    , listener_handler_(std::make_unique<dispatcher>(*this, false))
     , tun_handler_(std::make_unique<dispatcher>(*this, true))
     , current_(std::move(first))
+    , initial_node_(current_->configuration().node)
+    , initial_backend_(current_->configuration().backend)
+    , initial_accounting_(current_->configuration().accounting)
+    , initial_vnet_(current_->configuration().vnet)
 {
+    sessions_.set_limits(session_limits(current_->configuration()), account_limits(current_->configuration()));
+    if (const auto index = find_tun_inbound(current_->configuration()))
+    {
+        initial_tun_ = current_->configuration().inbound[*index];
+    }
 }
 
 edge_node::~edge_node()
 {
     listeners_.clear();
+#ifndef TAUEDGE_GATEWAY_ONLY
     tun_.reset(); // closes the device while the generations' outbounds still exist
+#endif
 }
 
 std::expected<std::unique_ptr<edge_node>, std::string> edge_node::create(
@@ -162,6 +241,12 @@ std::expected<std::unique_ptr<edge_node>, std::string> edge_node::create(
     {
         return std::unexpected("no configuration");
     }
+    if (const auto problems = config::validate(*config); !problems.empty())
+    {
+        return std::unexpected(std::format("{}: {}", problems.front().path, problems.front().message));
+    }
+    pipeline_options settings;
+#ifndef TAUEDGE_GATEWAY_ONLY
     std::unique_ptr<tun_client> tun;
     if (options.tun && find_tun_inbound(*config))
     {
@@ -172,26 +257,33 @@ std::expected<std::unique_ptr<edge_node>, std::string> edge_node::create(
         }
         tun = std::move(*created);
     }
-    pipeline_options settings;
     settings.default_interface = tun ? tun->egress_interface() : std::nullopt;
-    std::shared_ptr<pipeline> first;
+#endif
+    std::unique_ptr<edge_node> node;
     try
     {
-        first = std::make_shared<pipeline>(config, settings);
+        auto first = std::make_shared<pipeline>(config, settings);
+        node.reset(new edge_node(std::move(first), options));
+        node->initialize_control(config);
     }
     catch (const std::exception& error)
     {
         return std::unexpected(std::string(error.what()));
     }
-    std::unique_ptr<edge_node> node(new edge_node(std::move(first), options));
+#ifndef TAUEDGE_GATEWAY_ONLY
     node->tun_ = std::move(tun);
+#endif
     node->default_interface_ = settings.default_interface;
     return node;
 }
 
 std::size_t edge_node::workers() const noexcept
 {
+#ifndef TAUEDGE_GATEWAY_ONLY
     return tun_ ? tun_->workers() : 1;
+#else
+    return 1;
+#endif
 }
 
 std::shared_ptr<pipeline> edge_node::current() const
@@ -203,7 +295,30 @@ std::shared_ptr<pipeline> edge_node::current() const
 std::uint64_t edge_node::generation() const noexcept
 {
     const std::lock_guard lock(mutex_);
-    return generation_;
+    return status_.generation;
+}
+
+runtime_status edge_node::status() const
+{
+    const std::lock_guard lock(mutex_);
+    auto result = status_;
+    result.retired_generations = retired_.size();
+    const auto& config = current_->configuration();
+    const auto pending = [&](bool changed, std::string_view path)
+    {
+        if (changed)
+        {
+            result.pending_restart.emplace_back(path);
+        }
+    };
+    pending(initial_node_.id != config.node.id, "node.id");
+    pending(initial_node_.roles != config.node.roles, "node.roles");
+    pending(initial_backend_ != config.backend, "backend");
+    pending(initial_accounting_ != config.accounting, "accounting");
+    pending(initial_vnet_ != config.vnet, "vnet");
+    const auto index = find_tun_inbound(config);
+    pending(index ? initial_tun_ != config.inbound[*index] : initial_tun_.has_value(), "tun");
+    return result;
 }
 
 std::optional<pace::tcp::endpoint> edge_node::listening(std::string_view tag) const
@@ -219,11 +334,74 @@ std::optional<pace::tcp::endpoint> edge_node::listening(std::string_view tag) co
     return std::nullopt;
 }
 
+std::optional<services::gateway::udp_status> edge_node::udp_status(std::string_view tag) const
+{
+    for (const auto& entry : listeners_)
+    {
+        if (entry->config.tag == tag)
+        {
+            if (const auto* metrics = dynamic_cast<const services::gateway::udp_metrics*>(entry->running.get()))
+            {
+                return metrics->status();
+            }
+            break;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<services::gateway::upstream_status> edge_node::upstream_status(std::string_view tag) const
+{
+    const auto it = upstreams_.find(tag);
+    if (it == upstreams_.end())
+    {
+        return {};
+    }
+    return it->second->status();
+}
+
+bool edge_node::tunnel_available(std::string_view tag) const
+{
+#ifndef TAUEDGE_GATEWAY_ONLY
+    const auto found = tunnels_.find(tag);
+    return found != tunnels_.end() && found->second.instance->available();
+#else
+    (void)tag;
+    return false;
+#endif
+}
+
 void edge_node::install(std::shared_ptr<pipeline> next)
 {
     const std::lock_guard lock(mutex_);
-    retired_.push_back(std::exchange(current_, std::move(next)));
-    ++generation_;
+    // Simple pipelines own no background work. Their last session can release them on any context.
+    // Keep TUN generations reachable for interface changes and retain context-bound clients until shutdown.
+    if (tun() || current_->requires_shutdown())
+    {
+        retired_.push_back(current_);
+    }
+    current_ = std::move(next);
+    ++status_.generation;
+    status_.applied_revision = 0;
+}
+
+void edge_node::collect_retired()
+{
+    std::vector<std::shared_ptr<pipeline>> released;
+    const std::lock_guard lock(mutex_);
+    std::erase_if(
+        retired_,
+        [&](auto& generation)
+        {
+            if (generation.use_count() != 1 || !generation->try_retire())
+            {
+                return false;
+            }
+            released.push_back(std::move(generation));
+            return true;
+        }
+    );
+    // Destructors run after unlocking, on context 0.
 }
 
 void edge_node::on_egress(std::optional<unsigned> index)
@@ -241,43 +419,27 @@ void edge_node::on_egress(std::optional<unsigned> index)
     }
 }
 
-void edge_node::start_listener(const config::inbound_config& inbound)
+std::shared_ptr<edge_node::listener> edge_node::bind_listener(
+    const config::inbound_config& inbound,
+    const upstream_table& upstreams
+)
 {
     auto entry = std::make_shared<listener>();
     entry->config = inbound;
-    auto& io = pace::this_context();
-    if (inbound.type == "anytls")
-    {
-        entry->running = std::make_unique<anytls_inbound>(io, make_anytls_inbound_options(inbound), *proxy_handler_);
-    }
-    else if (inbound.type == "vless")
-    {
-        entry->running = std::make_unique<vless_inbound>(io, make_vless_inbound_options(inbound), *proxy_handler_);
-    }
-    else if (inbound.type == "hysteria2")
-    {
-        entry->running =
-            std::make_unique<hysteria2_inbound>(io, make_hysteria2_inbound_options(inbound), *proxy_handler_);
-    }
-    else if (inbound.type == "mixed")
-    {
-        entry->running = std::make_unique<mixed_inbound>(io, make_proxy_inbound_options(inbound), *proxy_handler_);
-    }
-    else if (inbound.type == "socks")
-    {
-        entry->running = std::make_unique<socks_inbound>(io, make_proxy_inbound_options(inbound), *proxy_handler_);
-    }
-    else
-    {
-        entry->running = std::make_unique<http_inbound>(io, make_proxy_inbound_options(inbound), *proxy_handler_);
-    }
+    entry->running = make_listener(pace::this_context(), inbound, *listener_handler_, upstreams);
+    return entry;
+}
+
+void edge_node::start_listener(std::shared_ptr<listener> entry)
+{
+    const auto& inbound = entry->config;
     const auto bound = entry->running->bound_address();
     log::info(
         "{}: {} inbound listening on {}{}",
         inbound.tag,
         inbound.type,
         detail::format_target(bound),
-        inbound.type == "hysteria2" ? "/udp" : ""
+        config::is_udp_listener(inbound) ? "/udp" : ""
     );
     if (group_)
     {
@@ -305,20 +467,6 @@ pace::task<void> edge_node::serve_listener(std::shared_ptr<listener> entry)
     }
 }
 
-void edge_node::update_users(listener& entry, const config::inbound_config& next)
-{
-    if (auto* anytls = dynamic_cast<anytls_inbound*>(entry.running.get()))
-    {
-        anytls->update_users(make_anytls_users(next));
-    }
-    else if (auto* vless = dynamic_cast<vless_inbound*>(entry.running.get()))
-    {
-        vless->set_users(make_vless_users(next));
-    }
-    entry.config = next;
-    log::info("{}: {} inbound users updated ({} users)", next.tag, next.type, next.users ? next.users->size() : 0);
-}
-
 pace::task<void> edge_node::stop_listener(std::string_view tag)
 {
     const auto found = std::ranges::find_if(listeners_, [&](const auto& entry) { return entry->config.tag == tag; });
@@ -338,20 +486,21 @@ pace::task<void> edge_node::stop_listener(std::string_view tag)
     log::info("{}: {} inbound stopped", entry->config.tag, entry->config.type);
 }
 
-pace::task<void> edge_node::run(pace::runtime& workers)
+pace::task<void> edge_node::run(pace::runtime& workers, config::config_source* source)
 {
     if (stop_requested_.load(std::memory_order_relaxed))
     {
         co_return;
     }
+    std::exception_ptr failure;
     try
     {
         co_await pace::with_cancellation(
             stop_source_.token(),
-            [this, &workers]()
+            [this, &workers, source]()
             {
                 return pace::with_task_group(
-                    [this, &workers](pace::task_group& group) -> pace::task<void>
+                    [this, &workers, source](pace::task_group& group) -> pace::task<void>
                     {
                         struct detach
                         {
@@ -363,13 +512,27 @@ pace::task<void> edge_node::run(pace::runtime& workers)
                             }
                         } guard{*this};
 
+                        if (local_)
+                        {
+                            co_await bootstrap_control();
+                        }
                         group_ = &group;
-                        const auto generation = current();
+                        auto generation = current();
+                        auto prepared = prepare_upstreams(generation->configuration(), {});
+                        if (const auto& management = generation->configuration().management)
+                        {
+                            management_keys_ = start_management(*management, *this, source, *listener_handler_, group);
+                        }
+#ifndef TAUEDGE_GATEWAY_ONLY
+                        auto tunnels = prepare_tunnels(generation->configuration(), {});
+                        wireguard_ = start_wireguard(generation->configuration(), group);
+                        ikev2_ = start_ikev2(generation->configuration(), group);
+#endif
                         for (const auto& inbound : generation->configuration().inbound)
                         {
                             if (is_listener_inbound(inbound))
                             {
-                                start_listener(inbound);
+                                start_listener(bind_listener(inbound, prepared));
                             }
                             else if (inbound.type != "tun")
                             {
@@ -380,6 +543,9 @@ pace::task<void> edge_node::run(pace::runtime& workers)
                                 );
                             }
                         }
+                        activate_upstreams(upstreams_, std::move(prepared), group);
+#ifndef TAUEDGE_GATEWAY_ONLY
+                        activate_tunnels(tunnels_, std::move(tunnels), group);
                         if (tun_)
                         {
                             (void)group.spawn(tun_->run(
@@ -392,9 +558,21 @@ pace::task<void> edge_node::run(pace::runtime& workers)
                         {
                             log::warn("the TUN inbound starts with the node: restart it to create the device");
                         }
+#else
+                        (void)workers;
+#endif
+                        generation.reset();
+                        if (control_)
+                        {
+                            co_await start_control(group);
+                        }
                         for (;;)
                         {
-                            co_await pace::sleep_for(std::chrono::hours(1));
+                            co_await pace::sleep_for(std::chrono::seconds(1));
+                            sessions_.expire(
+                                std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now())
+                            );
+                            collect_retired();
                         }
                     }
                 );
@@ -405,35 +583,191 @@ pace::task<void> edge_node::run(pace::runtime& workers)
     {
         if (error.code() != std::errc::operation_canceled || !stop_requested_.load(std::memory_order_relaxed))
         {
-            listeners_.clear();
-            throw;
+            failure = std::current_exception();
         }
     }
+    catch (...)
+    {
+        failure = std::current_exception();
+    }
     listeners_.clear();
+    management_keys_.reset();
+#ifndef TAUEDGE_GATEWAY_ONLY
+    tunnels_.clear();
+    wireguard_.reset();
+    ikev2_.reset();
+#endif
+    if (control_)
+    {
+        // All handlers and storage operations have joined. Do not let cancellation skip this write.
+        try
+        {
+            control_->flush(sessions_);
+        }
+        catch (const std::exception& error)
+        {
+            if (!failure)
+            {
+                throw;
+            }
+            log::error("final accounting checkpoint failed: {}", error.what());
+        }
+    }
+    if (failure)
+    {
+        std::rethrow_exception(failure);
+    }
 }
 
 void edge_node::stop() noexcept
 {
     stop_requested_.store(true, std::memory_order_relaxed);
     stop_source_.request_cancellation();
+#ifndef TAUEDGE_GATEWAY_ONLY
     if (tun_)
     {
         tun_->stop();
     }
+#endif
 }
 
 pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_config> next)
 {
+    return apply_revision(std::move(next), 0);
+}
+
+pace::task<apply_result> edge_node::apply_revision(
+    std::shared_ptr<const config::edge_config> next,
+    std::uint64_t revision
+)
+{
+    pace::async_mutex::guard update;
+    if (local_)
+    {
+        update = co_await update_mutex().scoped_lock();
+    }
+    if (revision)
+    {
+        const std::lock_guard lock(mutex_);
+        status_.published_revision = revision;
+    }
+    auto effective = next;
     apply_result result;
-    const auto before = current();
+    if (next && (control_ || next->accounting || (next->backend && next->backend->enabled))
+        && (next->node.id != initial_node_.id || next->backend != initial_backend_
+            || next->accounting != initial_accounting_))
+    {
+        result.error = "restart required to change an active accounting file, backend or node ID";
+    }
+    else if (next && policy_)
+    {
+        try
+        {
+            effective = std::make_shared<const config::edge_config>(backend::overlay(*next, *policy_));
+        }
+        catch (const std::invalid_argument& error)
+        {
+            result.error = error.what();
+        }
+    }
+    if (result.error.empty())
+    {
+        result = co_await apply_configuration(std::move(effective), true);
+        if (result.applied && local_)
+        {
+            local_ = std::move(next);
+        }
+    }
+    else
+    {
+        log::error("configuration not applied: {}", result.error);
+    }
+    {
+        const std::lock_guard lock(mutex_);
+        status_.last_apply_error = result.error;
+        if (result.applied)
+        {
+            status_.applied_revision = revision;
+        }
+    }
+    co_return result;
+}
+
+pace::task<apply_result> edge_node::apply_configuration(
+    std::shared_ptr<const config::edge_config> next,
+    bool local_reload
+)
+{
+    apply_result result;
+    if (!next)
+    {
+        result.error = "no configuration";
+        co_return result;
+    }
+    // Direct callers may bypass config_source. Validate even an empty diff, which collapses duplicate tags.
+    if (const auto problems = config::validate(*next); !problems.empty())
+    {
+        result.error = std::format("{}: {}", problems.front().path, problems.front().message);
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
+    auto before = current();
     const auto& old_config = before->configuration();
+    if (next->management != old_config.management)
+    {
+        result.error = "restart required to change the management listener";
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    if (old_config.ikev2 != next->ikev2)
+    {
+        result.error = "restart required to change IKEv2";
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
+    if (!same_wireguard_topology(old_config, *next))
+    {
+        result.error = "restart required to change WireGuard topology or its virtual network";
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
+#endif
     const auto changes = config::diff(old_config, *next);
-    if (changes.empty())
+    // A SIGHUP can replace a PEM file without changing the TOML or its published revision.
+    const auto refresh_identity = [](const config::inbound_config& item)
+    {
+        return item.type == "reverse_proxy" && item.tls && item.tls->enabled.value_or(true)
+               && (item.tls->certificate_path || item.tls->key_path);
+    };
+    const bool refresh = group_ && std::ranges::any_of(next->inbound, refresh_identity);
+    const bool refresh_tunnels = group_ && next->tunnel && !next->tunnel->empty();
+    const bool refresh_wireguard = group_ && next->wireguard.has_value();
+    const bool refresh_ikev2 = local_reload && group_ && next->ikev2.has_value();
+    const bool refresh_management = local_reload && management_keys_ && next->management;
+    if (changes.empty() && !refresh && !refresh_tunnels && !refresh_wireguard && !refresh_management && !refresh_ikev2)
     {
         result.applied = true;
         co_return result;
     }
 
+    if (tun() && next->node.services && std::ranges::find(*next->node.services, "tun") == next->node.services->end())
+    {
+        result.error = "node.services: disabling a running TUN device requires a restart";
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
+    // Removing a TUN entry only takes effect at restart. A direct probe would still traverse the live device.
+    if (tun() && next->upstream
+        && std::ranges::any_of(
+            *next->upstream,
+            [](const auto& upstream) { return upstream.health_interval.has_value(); }
+        ))
+    {
+        result.error = "upstream.health_interval: restart without the running TUN before enabling direct TCP probes";
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
     pipeline_options settings;
     {
         const std::lock_guard lock(mutex_);
@@ -441,9 +775,40 @@ pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_con
     }
     settings.previous = before.get();
     std::shared_ptr<pipeline> built;
+    upstream_table next_upstreams;
+    std::function<void()> rotate_management;
+#ifndef TAUEDGE_GATEWAY_ONLY
+    tunnel_update next_tunnels;
+    std::function<void()> rotate_ikev2;
+    std::shared_ptr<services::vpn::wireguard> next_wireguard;
+#endif
     try
     {
-        built = std::make_shared<pipeline>(next, settings);
+        built = changes.empty() ? before : std::make_shared<pipeline>(next, settings);
+        if (refresh_management)
+        {
+            rotate_management = prepare_management_rotation(*next->management, management_keys_);
+        }
+#ifndef TAUEDGE_GATEWAY_ONLY
+        if (refresh_ikev2 && ikev2_)
+        {
+            rotate_ikev2 = prepare_ikev2_rotation(*next->ikev2, *ikev2_);
+        }
+        if (next->wireguard && (refresh_wireguard || old_config.wireguard != next->wireguard))
+        {
+            next_wireguard = prepare_wireguard(*next, wireguard_.get());
+        }
+#endif
+        if (group_)
+        {
+            next_upstreams = prepare_upstreams(*next, upstreams_, &old_config);
+#ifndef TAUEDGE_GATEWAY_ONLY
+            if (changes.tunnels_changed || refresh_tunnels)
+            {
+                next_tunnels = prepare_tunnels(*next, tunnels_, &old_config);
+            }
+#endif
+        }
     }
     catch (const std::exception& error)
     {
@@ -451,51 +816,71 @@ pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_con
         log::error("configuration not applied, the previous one stays in effect: {}", result.error);
         co_return result;
     }
-    if (changes.log_changed)
+    if (old_config.node.id != next->node.id || old_config.node.roles != next->node.roles
+        || old_config.backend != next->backend || old_config.accounting != next->accounting
+        || old_config.vnet != next->vnet)
     {
-        apply_log_level(*next);
+        log::warn("node identity, roles, [accounting], [backend] and [vnet] changes apply at the next start");
     }
-    install(built);
-    result.applied = true;
 
-    // What only the next start applies.
-    if (changes.node_changed)
-    {
-        log::warn("[node], [backend] and [vnet] changes apply at the next start");
-    }
-    const auto is_tun = [&](const std::string& tag)
-    {
-        const auto* old_inbound = find_inbound(old_config, tag);
-        const auto* new_inbound = find_inbound(*next, tag);
-        return (old_inbound && old_inbound->type == "tun") || (new_inbound && new_inbound->type == "tun");
-    };
-
-    // Listeners: stop what went or changed, then start what came or changed (a port may move between them).
+    // Plan the changes without touching the live user tables, listeners or pipeline.
     std::vector<std::string> tags = changes.inbounds_removed;
     tags.insert(tags.end(), changes.inbounds_changed.begin(), changes.inbounds_changed.end());
     tags.insert(tags.end(), changes.inbounds_added.begin(), changes.inbounds_added.end());
+    if ((changes.upstream_changed || refresh) && group_)
+    {
+        for (const auto& listener : next->inbound)
+        {
+            if (std::ranges::find(tags, listener.tag) == tags.end()
+                && (refresh_identity(listener)
+                    || (listener.upstream
+                        && upstreams_.at(*listener.upstream) != next_upstreams.at(*listener.upstream))))
+            {
+                tags.push_back(listener.tag);
+            }
+        }
+    }
     std::vector<const config::inbound_config*> to_start;
+    std::vector<std::pair<std::shared_ptr<listener>, const config::inbound_config*>> to_update;
+
+    struct departure
+    {
+        config::inbound_config original;
+        std::uint16_t port;
+        bool reused = false;
+        bool stopped = false;
+    };
+
+    std::vector<departure> to_stop;
     for (const auto& tag : tags)
     {
-        if (is_tun(tag))
-        {
-            log::warn("{}: TUN inbound changes apply at the next start (its sessions use the new rules now)", tag);
-            continue;
-        }
+        const auto* old_inbound = find_inbound(old_config, tag);
         const auto* new_inbound = find_inbound(*next, tag);
+        if ((old_inbound && old_inbound->type == "tun") || (new_inbound && new_inbound->type == "tun"))
+        {
+            log::warn("{}: TUN device changes apply at the next start (its sessions use the new rules now)", tag);
+            // Still start or stop a socket listener when a tag changes between TUN and a listener.
+        }
         const bool wanted = new_inbound && is_listener_inbound(*new_inbound);
         const auto running =
             std::ranges::find_if(listeners_, [&](const auto& entry) { return entry->config.tag == tag; });
         const bool active = running != listeners_.end();
-        if (active && wanted && listener_changed((*running)->config, *new_inbound)
-            && only_users_changed((*running)->config, *new_inbound))
+        auto action = active && wanted ? compare_listener((*running)->config, *new_inbound) : listener_change::restart;
+        if (action == listener_change::keep
+            && (refresh_identity(*new_inbound)
+                || (new_inbound->upstream
+                    && upstreams_.at(*new_inbound->upstream) != next_upstreams.at(*new_inbound->upstream))))
         {
-            update_users(**running, *new_inbound);
+            action = listener_change::update;
+        }
+        if (action == listener_change::update)
+        {
+            to_update.emplace_back(*running, new_inbound);
             result.updated.push_back(tag);
         }
-        else if (active && (!wanted || listener_changed((*running)->config, *new_inbound)))
+        else if (active && action == listener_change::restart)
         {
-            co_await stop_listener(tag);
+            to_stop.push_back({(*running)->config, (*running)->running->bound_address().port});
             (wanted ? result.restarted : result.stopped).push_back(tag);
             if (wanted)
             {
@@ -512,25 +897,171 @@ pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_con
             log::warn("{}: {} inbounds are not supported by this build yet", tag, new_inbound->type);
         }
     }
+    std::vector<std::shared_ptr<listener>> prepared;
+    std::vector<std::function<void()>> updates;
     if (group_)
     {
-        for (const auto* inbound : to_start)
+        // Bind new ports first. Delay ports currently held by a departing listener (including port swaps).
+        std::vector<const config::inbound_config*> deferred;
+        std::string_view binding;
+        try
         {
-            try
+            for (const auto& [entry, inbound] : to_update)
             {
-                start_listener(*inbound);
+                binding = inbound->tag;
+                updates.push_back(prepare_listener_update(*entry->running, *inbound, next_upstreams));
             }
-            catch (const std::exception& error)
+            for (const auto* inbound : to_start)
             {
-                log::error("{}: cannot listen: {}", inbound->tag, error.what());
-                result.error += std::format("{}{}: {}", result.error.empty() ? "" : "; ", inbound->tag, error.what());
-                std::erase(result.started, inbound->tag);
-                std::erase(result.restarted, inbound->tag);
+                binding = inbound->tag;
+                const auto address = config::parse_listen(inbound->listen);
+                bool reused = false;
+                for (auto& old : to_stop)
+                {
+                    if (address && address->port == old.port
+                        && config::is_udp_listener(old.original) == config::is_udp_listener(*inbound))
+                    {
+                        old.reused = true;
+                        reused = true;
+                    }
+                }
+                if (reused)
+                {
+                    deferred.push_back(inbound);
+                }
+                else
+                {
+                    prepared.push_back(bind_listener(*inbound, next_upstreams));
+                }
+            }
+            for (auto& old : to_stop)
+            {
+                if (old.reused)
+                {
+                    binding = old.original.tag;
+                    co_await stop_listener(binding);
+                    old.stopped = true;
+                }
+            }
+            for (const auto* inbound : deferred)
+            {
+                binding = inbound->tag;
+                prepared.push_back(bind_listener(*inbound, next_upstreams));
             }
         }
+        catch (const std::exception& error)
+        {
+            result = {};
+            result.error = std::format("{}: {}", binding, error.what());
+            prepared.clear();
+            for (const auto& old : to_stop)
+            {
+                if (!old.stopped || !group_ || stop_requested_.load(std::memory_order_relaxed))
+                {
+                    continue;
+                }
+                try
+                {
+                    // Reclaim the actual port even when the old configuration asked for an ephemeral one.
+                    auto previous = old.original;
+                    const auto address = config::parse_listen(previous.listen);
+                    if (address && address->port == 0)
+                    {
+                        previous.listen = detail::format_target({address->host, old.port});
+                    }
+                    auto restored = bind_listener(previous, upstreams_);
+                    restored->config = old.original;
+                    start_listener(std::move(restored));
+                }
+                catch (const std::exception& failure)
+                {
+                    result.error += std::format("; cannot restore {}: {}", old.original.tag, failure.what());
+                }
+            }
+            log::error("configuration not applied: {}", result.error);
+            co_return result;
+        }
+        for (const auto& old : to_stop)
+        {
+            if (!old.stopped)
+            {
+                co_await stop_listener(old.original.tag);
+            }
+        }
+        if (!group_ || stop_requested_.load(std::memory_order_relaxed))
+        {
+            co_return apply_result{.error = "node stopping"};
+        }
+    }
+    for (std::size_t i = 0; i < to_update.size(); ++i)
+    {
+        const auto& [entry, inbound] = to_update[i];
+        updates[i]();
+        entry->config = *inbound;
+        log::info("{}: {} inbound updated in place", inbound->tag, inbound->type);
+    }
+    if (!changes.empty())
+    {
+        sessions_.set_limits(session_limits(*next), account_limits(*next));
+    }
+    if (changes.log_changed)
+    {
+        apply_log_level(*next);
+    }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    // The route monitor may have run while stop_listener() was suspended.
+    if (tun_)
+    {
+        built->set_default_interface(tun_->egress_interface());
+    }
+#endif
+    if (group_)
+    {
+        activate_upstreams(upstreams_, std::move(next_upstreams), *group_);
+#ifndef TAUEDGE_GATEWAY_ONLY
+        if (changes.tunnels_changed || refresh_tunnels)
+        {
+            activate_tunnels(tunnels_, std::move(next_tunnels), *group_);
+        }
+        if (rotate_ikev2)
+        {
+            rotate_ikev2();
+            log::info("IKEv2 pre-shared keys rotated");
+        }
+        if (wireguard_ && next_wireguard)
+        {
+            const auto rotated = wireguard_->rotate_keys(*next_wireguard);
+            next_wireguard.reset();
+            if (rotated)
+            {
+                log::info("WireGuard keys rotated, reset {} peer sessions", rotated);
+            }
+        }
+#endif
+    }
+    if (!changes.empty())
+    {
+        install(built);
+    }
+    if (old_config.node.services != next->node.services)
+    {
+        log::info("enabled services [{}]", join(config::effective_services(*next)));
+    }
+    if (rotate_management)
+    {
+        rotate_management();
+        log::info("management signing keys rotated");
+    }
+    result.applied = true;
+    before.reset();
+    collect_retired();
+
+    for (auto& entry : prepared)
+    {
+        start_listener(std::move(entry));
     }
     log::info(
-        "configuration applied (generation {}): inbounds started [{}], stopped [{}], restarted [{}], users updated "
+        "configuration applied (generation {}): inbounds started [{}], stopped [{}], restarted [{}], updated "
         "[{}]; outbounds +{} -{} ~{}{}{}",
         generation(),
         join(result.started),
@@ -548,7 +1079,11 @@ pace::task<apply_result> edge_node::apply(std::shared_ptr<const config::edge_con
 
 pace::task<void> edge_node::follow(config::config_source& source)
 {
-    auto events = source.subscribe(pace::this_context());
+    auto events = source.subscribe(pace::this_context(), 1, true);
+    // Subscribe before reading: a publication during startup must not fall into the gap.
+    auto initial = source.current_event();
+    const auto first_revision = initial.revision;
+    (void)co_await apply_revision(std::move(initial.config), first_revision);
     for (;;)
     {
         auto event = co_await events.receive();
@@ -556,9 +1091,9 @@ pace::task<void> edge_node::follow(config::config_source& source)
         {
             co_return;
         }
-        if (event->status == config::reload_status::applied && event->config)
+        if (event->config && event->revision >= first_revision)
         {
-            (void)co_await apply(event->config);
+            (void)co_await apply_revision(std::move(event->config), event->revision);
         }
     }
 }

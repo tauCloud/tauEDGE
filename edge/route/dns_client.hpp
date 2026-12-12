@@ -16,6 +16,11 @@
 #include <edge/core/resolver.hpp>
 #include <edge/route/rule.hpp>
 
+namespace pace::crypto
+{
+class trust_store;
+} // namespace pace::crypto
+
 namespace tau::edge::route
 {
 /// One upstream DNS server (sing-box `dns.servers[]`, legacy address form).
@@ -29,20 +34,21 @@ struct dns_server
     /// - "https://1.1.1.1/dns-query", "https://dns.example/dns-query": DNS over HTTPS (HTTP/2 or HTTP/3).
     /// - "quic://dns.example": DNS over QUIC (port 853 by default).
     /// - "local": the system's resolver configuration.
-    /// Encrypted and local servers use PACE's resolver, which cannot send through an outbound yet: they go
-    /// straight from this host and take no detour (TabNahida/PACE#52).
+    /// With a detour, DoH uses HTTP/2 over the outbound's TCP stream. Local servers cannot take a detour.
     std::string address{};
-    /// Plain servers: the outbound queries go through (sing-box `detour`). Null: dns_client_options::default_detour.
-    /// Borrowed; it must outlive the client.
+    /// Borrowed until retirement. When omitted, plain servers use default_detour and encrypted servers use
+    /// PACE's own sockets.
     outbound* detour = nullptr;
     /// This server's strategy; nothing uses the client's.
     std::optional<query_strategy> strategy{};
     /// tls:// and quic:// with a domain host: the server's numeric addresses (required, as the client must not
     /// need DNS to reach its DNS server). https:// with a domain host: optional; without them the system resolves
-    /// the host once.
+    /// the host once, so detoured servers always require bootstrap addresses.
     std::vector<std::string> bootstrap{};
-    /// TLS server name to verify; empty: the address's host.
+    /// DoT and DoQ server name to verify. DoH always authenticates the URL host.
     std::string server_name{};
+    /// Optional private trust roots for encrypted resolvers. Empty uses the platform's roots.
+    std::shared_ptr<const pace::crypto::trust_store> trust{};
 };
 
 /// Chooses the server for a query (sing-box `dns.rules[]` with the route action). The condition sees the queried
@@ -91,8 +97,7 @@ struct dns_client_options
 ///
 /// As a resolver it serves the direct outbound and the router; as a dns_query_handler it answers hijacked queries
 /// (A/AAAA from the cache, anything else forwarded to the rule's server). Thread-safe. Queries run on the calling
-/// context; per-context state (PACE resolvers with their pooled TLS/QUIC connections) stays until the client is
-/// destroyed, which must happen when no context that used it is running anymore.
+/// context. Before destruction either retire all per-context resolvers or stop every context that used the client.
 class dns_client final
     : public resolver
     , public dns_query_handler
@@ -108,9 +113,8 @@ public:
     /// See resolver::resolve(). The strategy's families are looked up concurrently.
     pace::task<resolved_addresses> resolve(std::string host, std::optional<query_strategy> strategy) override;
 
-    /// A and AAAA (class IN) come from the cache or the rule's server; other types are forwarded (plain servers:
-    /// unchanged; encrypted ones: through PACE's typed query, so only the types it knows, others get an empty
-    /// answer). Throws std::system_error when the server failed (dns_hijack answers SERVFAIL).
+    /// A and AAAA (class IN) come from the cache or the rule's server. Other types are forwarded as wire
+    /// messages. Throws std::system_error when the server failed (dns_hijack answers SERVFAIL).
     pace::task<std::optional<std::vector<std::byte>>> answer(
         const session_meta& session,
         std::vector<std::byte> query
@@ -129,6 +133,14 @@ public:
     [[nodiscard]] std::size_t cache_size() const;
     /// Upstream queries sent so far (cache misses after coalescing), for tests and statistics.
     [[nodiscard]] std::uint64_t upstream_queries() const noexcept;
+
+    /// After the last caller, whether all detached upstream queries have released their detours.
+    [[nodiscard]] bool idle() const noexcept;
+    /// Close encrypted connections before retiring their outbounds, including asynchronous QUIC drains.
+    /// Other resolvers remain alive while the node retires the outbound clients that borrow this resolver.
+    [[nodiscard]] bool drain_detours() noexcept;
+    /// After the last caller, release each resolver on its context. Keep detours alive until true.
+    [[nodiscard]] bool try_retire() noexcept;
 
     struct implementation;
 

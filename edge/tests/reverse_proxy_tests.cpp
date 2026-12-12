@@ -1,0 +1,355 @@
+// Published HTTP services through the node, including requests that share a downstream connection.
+#include <pace/http1/protocol.hpp>
+#include <pace/runtime.hpp>
+#include <pace/tls.hpp>
+#include "outbound_test_support.hpp"
+
+#include <chrono>
+#include <format>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+#include <vector>
+
+#include <doctest/doctest.h>
+#include <edge/config/config.hpp>
+#include <edge/node/node.hpp>
+
+using namespace std::chrono_literals;
+namespace config = tau::edge::config;
+namespace node = tau::edge::node;
+using tau::edge::testing::failure_of;
+using tau::edge::testing::read_request_head;
+
+namespace
+{
+std::shared_ptr<const config::edge_config> site_config(const std::string& settings)
+{
+    auto parsed = config::parse(R"(
+[node]
+id = "site"
+services = ["gateway"]
+
+[[inbound]]
+type = "reverse_proxy"
+tag = "web"
+listen = "127.0.0.1:0"
+)" + settings);
+    REQUIRE_MESSAGE(parsed, (parsed ? "" : parsed.error().front().message));
+    auto problems = config::validate(*parsed);
+    const auto more = node::check(*parsed);
+    problems.insert(problems.end(), more.begin(), more.end());
+    for (const auto& problem : problems)
+    {
+        MESSAGE(problem.path << ": " << problem.message);
+    }
+    REQUIRE(problems.empty());
+    return std::make_shared<const config::edge_config>(std::move(*parsed));
+}
+
+template <class Body>
+pace::task<void> with_site(std::string settings, Body body)
+{
+    pace::runtime workers(1);
+    auto created = node::edge_node::create(site_config(settings), {.tun = false});
+    REQUIRE_MESSAGE(created, (created ? "" : created.error()));
+    auto& site = **created;
+    co_await pace::with_task_group(
+        {.deadline = pace::deadline::after(15s)},
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            auto running = group.spawn(site.run(workers));
+            while (!site.listening("web"))
+            {
+                co_await pace::yield();
+            }
+            const auto endpoint = *site.listening("web");
+            co_await body(group, site, endpoint);
+            site.stop();
+            co_await std::move(running);
+            group.cancel();
+        }
+    );
+}
+
+pace::http::request get(std::string host, std::string path)
+{
+    return {.method = "GET", .target = std::move(path), .headers = {{"Host", std::move(host)}}};
+}
+
+pace::task<std::string> raw_head(const pace::tcp::endpoint& site, std::string request)
+{
+    auto client = co_await pace::tcp::connect(site);
+    co_await client.write_all(pace::as_bytes(request));
+    co_return co_await read_request_head(client);
+}
+} // namespace
+
+TEST_CASE("gateway: reverse proxy chooses a fixed HTTP backend per request and respects the node router")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto home = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto api = pace::tcp::listen(io, {"127.0.0.1", 0});
+            std::vector<pace::http::request> requests;
+            const auto settings = std::format(
+                R"(
+target = "127.0.0.1:{0}"
+
+[[inbound.routes]]
+host = "Example.test"
+path = "/api"
+target = "127.0.0.1:{1}"
+
+[[inbound.routes]]
+host = "example.test"
+path = "/api/private"
+target = "127.0.0.1:{0}"
+
+[[inbound.routes]]
+path = "/api/private/deep"
+target = "127.0.0.1:{1}"
+
+[[inbound.routes]]
+host = "::1"
+path = "/ip"
+target = "127.0.0.1:{1}"
+
+[[outbound]]
+tag = "direct"
+type = "direct"
+[[outbound]]
+tag = "deny"
+type = "block"
+
+[[route.rules]]
+inbound = ["web"]
+protocol = ["http"]
+domain = ["blocked.test"]
+outbound = "deny"
+)",
+                home.local_endpoint().port,
+                api.local_endpoint().port
+            );
+            co_await with_site(
+                settings,
+                [&](pace::task_group& group, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(home, [] { return pace::http::text("home"); }));
+                    (void)group.spawn(
+                        pace::http1::serve(
+                            api,
+                            [&](pace::http::request request)
+                            {
+                                requests.push_back(std::move(request));
+                                return pace::http::text("api");
+                            }
+                        )
+                    );
+                    pace::http1::connection client(co_await pace::tcp::connect(site));
+                    auto post = get("EXAMPLE.TEST.:8080", "/api/item?q=1");
+                    post.method = "POST";
+                    post.chunked = true;
+                    post.body = "hello";
+                    post.headers.push_back({"Authorization", "Bearer app"});
+                    const auto reply = co_await client.request(std::move(post));
+                    CHECK(reply.body == "api");
+                    REQUIRE(requests.size() == 1);
+                    CHECK(requests.front().method == "POST");
+                    CHECK(requests.front().target == "/api/item?q=1");
+                    CHECK(requests.front().body == "hello");
+                    CHECK(requests.front().header("Host") == std::format("127.0.0.1:{}", api.local_endpoint().port));
+                    CHECK(requests.front().header("Authorization") == "Bearer app");
+
+                    // A path prefix ends at a segment boundary. Exact hosts win over longer generic routes.
+                    CHECK((co_await client.request(get("example.test", "/apix"))).body == "home");
+                    CHECK((co_await client.request(get("example.test", "/api/private/deep"))).body == "home");
+                    CHECK((co_await client.request(get("other.test", "/api/private/deep/"))).body == "api");
+                    CHECK((co_await client.request(get("BLOCKED.TEST:1234", "/api/private/deep"))).status == 403);
+                    CHECK(requests.size() == 2);
+                    CHECK((co_await client.request(get("[::1]:8080", "/ip"))).body == "api");
+                    const auto future = co_await raw_head(site, "GET / HTTP/1.1\r\nHost: [v1.example]:443\r\n\r\n");
+                    CHECK(future.starts_with("HTTP/1.1 400 "));
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: reverse proxy strips connection and identity fields and rejects non-origin requests")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            co_await with_site(
+                std::format("target = \"127.0.0.1:{}\"\n", backend.local_endpoint().port),
+                [&](pace::task_group& group, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto peer = co_await backend.accept();
+                            const auto head = co_await read_request_head(peer);
+                            CHECK(head.find("private-value") == std::string::npos);
+                            CHECK(head.find("end-to-end") != std::string::npos);
+                            co_await peer.write_all(
+                                pace::as_bytes(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close, X-Local\r\n"
+                                    "X-Local: private-value\r\nProxy-Authenticate: private-value\r\nX-App: "
+                                    "end-to-end\r\n\r\n"
+                                )
+                            );
+                            auto oversized = co_await backend.accept();
+                            (void)co_await read_request_head(oversized);
+                            co_await oversized.write_all(
+                                pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 8388609\r\n\r\n")
+                            );
+                        }
+                    );
+                    const auto response = co_await raw_head(
+                        site,
+                        "GET / HTTP/1.1\r\nHost: site.test\r\nX-Hop: private-value\r\nConnection: X-Hop, close\r\n"
+                        "X-Forwarded-Host: private-value\r\nForwarded: private-value\r\nX-Real-IP: private-value\r\n"
+                        "X_Forwarded_For: private-value\r\nProxy-Authorization: private-value\r\nX-App: "
+                        "end-to-end\r\n\r\n"
+                    );
+                    CHECK(response.starts_with("HTTP/1.1 200 "));
+                    CHECK(response.find("private-value") == std::string::npos);
+                    CHECK(response.find("end-to-end") != std::string::npos);
+                    const auto large = co_await raw_head(site, "GET / HTTP/1.1\r\nHost: site.test\r\n\r\n");
+                    CHECK(large.starts_with("HTTP/1.1 502 "));
+
+                    for (const auto* request :
+                         {"GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n",
+                          "GET / HTTP/1.1\r\nHost: site.test\r\nHost: other.test\r\n\r\n",
+                          "GET /api/%2e%2e/private HTTP/1.1\r\nHost: site.test\r\n\r\n",
+                          "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"})
+                    {
+                        INFO(request);
+                        const auto bad = co_await raw_head(site, request);
+                        CHECK(bad.starts_with("HTTP/1.1 400 "));
+                    }
+                    const auto tunnel =
+                        co_await raw_head(site, "CONNECT site.test:443 HTTP/1.1\r\nHost: site.test:443\r\n\r\n");
+                    CHECK(tunnel.starts_with("HTTP/1.1 405 "));
+                    const auto too_big = co_await raw_head(
+                        site,
+                        "POST / HTTP/1.1\r\nHost: site.test\r\nContent-Length: 1048577\r\n\r\n"
+                    );
+                    CHECK(too_big.starts_with("HTTP/1.1 413 "));
+                    std::string fields = "GET / HTTP/1.1\r\nHost: site.test\r\n";
+                    for (int index = 0; index < 100; ++index)
+                    {
+                        fields += "X-App: 1\r\n";
+                    }
+                    CHECK((co_await raw_head(site, fields + "\r\n")).starts_with("HTTP/1.1 431 "));
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: HTTPS rotates credentials and routes in place, preserving in-flight requests")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto first = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto second = pace::tcp::listen(io, {"127.0.0.1", 0});
+            constexpr auto original = TAUEDGE_TEST_DATA "/tls";
+            // Reuse the other loopback identity and its independent CA to prove new handshakes change certificate.
+            constexpr auto rotated = TAUEDGE_TEST_DATA "/../../../libs/tau_proxy/tests/hysteria2/data";
+            const auto settings = [](std::string_view identity, const pace::tcp::listener& listener)
+            {
+                return std::format(
+                    R"(
+[inbound.tls]
+enabled = true
+certificate_path = "{0}/localhost.pem"
+key_path = "{0}/localhost.key"
+
+[[inbound.routes]]
+host = "localhost"
+path = "/health"
+target = "127.0.0.1:{1}"
+)",
+                    identity,
+                    listener.local_endpoint().port
+                );
+            };
+            co_await with_site(
+                settings(original, first),
+                [&](pace::task_group& group,
+                    node::edge_node& running,
+                    const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(pace::http1::serve(second, [] { return pace::http::text("second"); }));
+                    const auto connect = [&](std::string_view identity) -> pace::task<pace::http1::secure_connection>
+                    {
+                        pace::tls::config tls;
+                        tls.alpn = {"http/1.1"};
+                        tls.trust = pace::crypto::trust_store(pace::crypto::trust_roots::none)
+                                        .with_roots_from_pem_file(std::format("{}/ca.pem", identity));
+                        auto connection = co_await pace::tls::connect(io, tls, site, "localhost");
+                        CHECK(connection.peer_verified());
+                        CHECK(connection.selected_protocol() == "http/1.1");
+                        co_return pace::http1::secure_connection(std::move(connection));
+                    };
+                    auto client = co_await connect(original);
+                    CHECK((co_await client.request(get("localhost", "/unknown"))).status == 404);
+                    auto pending = group.spawn(
+                        [held = std::move(client)]() mutable -> pace::task<pace::http1::secure_connection>
+                        {
+                            CHECK((co_await held.request(get("localhost", "/health"))).body == "first");
+                            co_return std::move(held);
+                        }
+                    );
+                    auto upstream = co_await first.accept();
+                    (void)co_await read_request_head(upstream);
+                    const auto result = co_await running.apply(site_config(settings(rotated, second)));
+                    REQUIRE_MESSAGE(result.applied, result.error);
+                    CHECK(result.updated == std::vector<std::string>{"web"});
+                    CHECK(result.restarted.empty());
+                    REQUIRE(running.listening("web"));
+                    CHECK(running.listening("web")->port == site.port);
+
+                    co_await upstream.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nfirst"));
+                    auto resumed = co_await std::move(pending);
+                    CHECK((co_await resumed.request(get("localhost", "/health"))).body == "second");
+                    auto fresh = co_await connect(rotated);
+                    CHECK((co_await fresh.request(get("localhost", "/health"))).body == "second");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: stopping the reverse proxy cancels a pending upstream response")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            pace::tcp::stream peer(io);
+            pace::tcp::stream client(io);
+            co_await with_site(
+                std::format("target = \"127.0.0.1:{}\"\n", backend.local_endpoint().port),
+                [&](pace::task_group&, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    client = co_await pace::tcp::connect(site);
+                    co_await client.write_all(pace::as_bytes("GET / HTTP/1.1\r\nHost: site.test\r\n\r\n"));
+                    peer = co_await backend.accept();
+                    (void)co_await read_request_head(peer);
+                }
+            );
+            CHECK(
+                co_await pace::with_deadline(pace::deadline::after(5s), failure_of(peer.read_exact(1)))
+                == std::errc::connection_reset
+            );
+        }
+    );
+}

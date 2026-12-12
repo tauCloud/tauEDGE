@@ -2,6 +2,7 @@
 #include <pace/runtime.hpp>
 
 #include <array>
+#include <charconv>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -14,14 +15,35 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <vector>
 
+#include <edge/backend/ledger.hpp>
 #include <edge/config/config.hpp>
 #include <edge/config/reload.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/version.hpp>
 #include <edge/node/node.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
+#include <edge/backend/json.hpp>
+#include <edge/node/wireguard.hpp>
+#include <glaze/base64/base64.hpp>
 #include <tau/proxy/reality/reality.hpp>
 #include <tau/proxy/uuid.hpp>
+#include <tau/vpn/wireguard.hpp>
+#endif
+
+#ifndef TAUEDGE_GATEWAY_ONLY
+namespace tau::edge::cli
+{
+struct address_entry
+{
+    std::string account_id;
+    std::string device_id;
+    std::vector<std::string> address;
+    std::vector<std::string> subnets;
+};
+} // namespace tau::edge::cli
+#endif
 
 namespace
 {
@@ -29,14 +51,26 @@ namespace config = tau::edge::config;
 namespace log = tau::edge::log;
 namespace node = tau::edge::node;
 
-constexpr std::string_view usage = R"(usage:
+constexpr std::string_view usage =
+    R"(usage:
   tauedge run -c <file>            run a node
+  tauedge archive -c <file> --period N --output <new-file>
+                                   export and remove a settled, closed billing period while offline
+  tauedge restore -c <file> --input <archive-file>
+                                   restore an archived period to its original offline ledger
   tauedge check -c <file> [--dump] validate a configuration with its conf.d/*.toml drop-ins (--dump prints the
                                    merged configuration as TOML)
+)"
+#ifndef TAUEDGE_GATEWAY_ONLY
+    R"(  tauedge check -c <file> --addresses   show the WireGuard address plan as JSON
+  tauedge leases -c <file> [--init]  refresh offline WireGuard leases, or create a new file with --init
   tauedge generate reality-keypair a REALITY X25519 key pair and a short id (the server's reality.private_key and
                                    short_id; clients configure the public key)
   tauedge generate uuid            a random UUID (a vless user id)
-  tauedge --version
+  tauedge generate wireguard-keypair   a WireGuard private key and its public key in Base64
+)"
+#endif
+    R"(  tauedge --version
 )";
 
 struct options
@@ -44,6 +78,11 @@ struct options
     std::string_view command;
     std::optional<std::filesystem::path> config_file;
     bool dump = false;
+    bool addresses = false;
+    bool initialize_leases = false;
+    std::optional<std::uint64_t> period;
+    std::optional<std::filesystem::path> output;
+    std::optional<std::filesystem::path> input;
 };
 
 std::optional<options> parse_arguments(std::span<char*> arguments)
@@ -53,22 +92,66 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
         return std::nullopt;
     }
     options result{.command = arguments.front()};
+    if (
+        result.command != "run" && result.command != "check" && result.command != "archive"
+        && result.command != "restore"
+#ifndef TAUEDGE_GATEWAY_ONLY
+        && result.command != "leases"
+#endif
+    )
+    {
+        return std::nullopt;
+    }
     for (std::size_t i = 1; i < arguments.size(); ++i)
     {
         const std::string_view argument = arguments[i];
-        if ((argument == "-c" || argument == "--config") && i + 1 < arguments.size())
+        if ((argument == "-c" || argument == "--config") && !result.config_file && i + 1 < arguments.size())
         {
             result.config_file = arguments[++i];
         }
-        else if (argument == "--dump" && result.command == "check")
+        else if (argument == "--dump" && result.command == "check" && !result.addresses && !result.dump)
         {
             result.dump = true;
+        }
+#ifndef TAUEDGE_GATEWAY_ONLY
+        else if (argument == "--addresses" && result.command == "check" && !result.dump && !result.addresses)
+        {
+            result.addresses = true;
+        }
+        else if (result.command == "leases" && argument == "--init" && !result.initialize_leases)
+        {
+            result.initialize_leases = true;
+        }
+#endif
+        else if (result.command == "archive" && i + 1 < arguments.size() && argument == "--period" && !result.period)
+        {
+            const std::string_view text = arguments[++i];
+            std::uint64_t value{};
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+            if (error != std::errc{} || end != text.data() + text.size())
+            {
+                return std::nullopt;
+            }
+            result.period = value;
+        }
+        else if (result.command == "archive" && i + 1 < arguments.size() && argument == "--output" && !result.output)
+        {
+            result.output = arguments[++i];
+        }
+        else if (result.command == "restore" && i + 1 < arguments.size() && argument == "--input" && !result.input)
+        {
+            result.input = arguments[++i];
         }
         else
         {
             std::println(stderr, "unknown argument: {}", argument);
             return std::nullopt;
         }
+    }
+    if ((result.command == "archive" && (!result.period || !result.output || result.output->empty()))
+        || (result.command == "restore" && (!result.input || result.input->empty())))
+    {
+        return std::nullopt;
     }
     return result;
 }
@@ -93,9 +176,12 @@ void print_problems(const std::filesystem::path& file, const std::vector<config:
 
 /// Loads and validates the file and its conf.d drop-ins, then checks what this platform can run (node::check(): a
 /// TUN device needs an address, policy routing is Linux-only, ...).
-std::optional<config::edge_config> load_config(const std::filesystem::path& file)
+std::optional<config::edge_config> load_config(
+    const std::filesystem::path& file,
+    std::vector<std::filesystem::path>* files = nullptr
+)
 {
-    auto loaded = config::load(file, node::check);
+    auto loaded = config::load(file, node::check, files);
     if (!loaded)
     {
         print_problems(file, loaded.error());
@@ -104,13 +190,89 @@ std::optional<config::edge_config> load_config(const std::filesystem::path& file
     return std::move(*loaded);
 }
 
+std::string service_names(const config::edge_config& configuration)
+{
+    std::string names;
+    for (const auto& service : config::effective_services(configuration))
+    {
+        names += names.empty() ? service : ", " + service;
+    }
+    return names;
+}
+
+int maintain_ledger(const options& opts)
+{
+    // The ledger validates its own binding. No TLS certificates, keys or live listeners are needed offline.
+    const auto loaded = config::load(*opts.config_file);
+    if (!loaded)
+    {
+        print_problems(*opts.config_file, loaded.error());
+        return 1;
+    }
+    if (!loaded->accounting)
+    {
+        std::println(stderr, "{} requires [accounting]", opts.command);
+        return 1;
+    }
+    const auto& backend = loaded->backend;
+    const auto url = backend && backend->enabled ? std::string_view(backend->url) : std::string_view{};
+    if (opts.command == "restore")
+    {
+        const auto restored = tau::edge::backend::ledger::restore_period(
+            loaded->accounting->state_file,
+            loaded->node.id,
+            url,
+            *opts.input
+        );
+        std::println("Restored {} record(s) from {}", restored, opts.input->string());
+        return 0;
+    }
+    const auto rows = tau::edge::backend::ledger::archive_period(
+        loaded->accounting->state_file,
+        loaded->node.id,
+        url,
+        *opts.period,
+        *opts.output
+    );
+    std::println("Archived {} record(s) from period {} to {}", rows, *opts.period, opts.output->string());
+    return 0;
+}
+
 int check(const options& opts)
 {
-    const auto loaded = load_config(*opts.config_file);
+    std::vector<std::filesystem::path> files;
+    const auto loaded = load_config(*opts.config_file, &files);
     if (!loaded)
     {
         return 1;
     }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    if (opts.addresses)
+    {
+        using tau::edge::cli::address_entry;
+        std::vector<address_entry> entries;
+        for (const auto& device : node::wireguard_devices(*loaded))
+        {
+            auto& row = entries.emplace_back(address_entry{device.account, device.id, {}, {}});
+            for (const auto& address : device.addresses)
+            {
+                row.address.push_back(address.to_string());
+            }
+            for (const auto& subnet : device.subnets)
+            {
+                row.subnets.push_back(subnet.to_string());
+            }
+        }
+        auto text = glz::write<tau::edge::backend::json_options{}>(entries);
+        if (!text)
+        {
+            std::println(stderr, "cannot serialize WireGuard address plan");
+            return 1;
+        }
+        std::println("{}", *text);
+        return 0;
+    }
+#endif
     if (opts.dump)
     {
         auto text = config::to_toml(*loaded);
@@ -122,17 +284,17 @@ int check(const options& opts)
         std::print("{}", *text);
         return 0;
     }
-    const auto files = config::config_files(*opts.config_file);
     const auto outbounds = config::outbound_tags(*loaded).size();
     std::println(
-        "{}: ok ({} inbound{}, {} outbound{}, {} file{})",
+        "{}: ok ({} inbound{}, {} outbound{}, {} file{}, services [{}])",
         opts.config_file->string(),
         loaded->inbound.size(),
         loaded->inbound.size() == 1 ? "" : "s",
         outbounds,
         outbounds == 1 ? "" : "s",
         files.size(),
-        files.size() == 1 ? "" : "s"
+        files.size() == 1 ? "" : "s",
+        service_names(*loaded)
     );
     return 0;
 }
@@ -199,7 +361,7 @@ pace::task<void> serve(node::edge_node& running, config::config_source& source, 
             {
                 // The files may have changed since the node was built from them.
                 (void)co_await running.apply(source.current());
-                (void)group.spawn(running.run(workers)); // a failure cancels the signal wait below
+                (void)group.spawn(running.run(workers, &source)); // a failure cancels the signal wait below
                 (void)group.spawn(running.follow(source));
                 (void)group.spawn(watch_files(source));
                 co_await wait_for_stop(source);
@@ -227,10 +389,11 @@ int run(const options& opts)
     }
     apply_log_level(*loaded);
     log::info(
-        "tauedge {} node \"{}\" starting with {} inbound(s)",
+        "tauedge {} node \"{}\" starting with {} inbound(s), services [{}]",
         tau::edge::version,
         loaded->node.id,
-        loaded->inbound.size()
+        loaded->inbound.size(),
+        service_names(*loaded)
     );
     auto created = node::edge_node::create(std::make_shared<const config::edge_config>(std::move(*loaded)));
     if (!created)
@@ -256,9 +419,24 @@ int run(const options& opts)
 }
 } // namespace
 
+#ifndef TAUEDGE_GATEWAY_ONLY
 /// `tauedge generate <what>`: key material for configurations, printed to stdout.
 int generate(std::string_view what)
 {
+    if (what == "wireguard-keypair")
+    {
+        tau::vpn::wireguard::key secret{};
+        pace::crypto::random_bytes(secret);
+        secret[0] &= std::byte{248};
+        secret[31] &= std::byte{127};
+        secret[31] |= std::byte{64};
+        const auto encode = [](const auto& bytes)
+        { return glz::write_base64({reinterpret_cast<const char*>(bytes.data()), bytes.size()}); };
+        std::println("PrivateKey: {}", encode(secret));
+        std::println("PublicKey: {}", encode(tau::vpn::wireguard::public_key(secret)));
+        pace::crypto::erase(secret);
+        return 0;
+    }
     if (what == "reality-keypair")
     {
         tau::proxy::reality::x25519_key key{};
@@ -292,6 +470,7 @@ int generate(std::string_view what)
     return 2;
 }
 
+#endif
 int main(int argc, char** argv)
 {
     const std::span<char*> arguments(argv + 1, static_cast<std::size_t>(argc > 0 ? argc - 1 : 0));
@@ -301,18 +480,38 @@ int main(int argc, char** argv)
         std::println("tauedge {}", tau::edge::version);
         return 0;
     }
+#ifndef TAUEDGE_GATEWAY_ONLY
     if (arguments.size() == 2 && std::string_view(arguments.front()) == "generate")
     {
         return generate(arguments[1]);
     }
+#endif
     const auto opts = parse_arguments(arguments);
-    if (!opts || (opts->command != "run" && opts->command != "check") || !opts->config_file)
+    if (!opts || !opts->config_file)
     {
         std::print(stderr, "{}", usage);
         return 2;
     }
     try
     {
+#ifndef TAUEDGE_GATEWAY_ONLY
+        if (opts->command == "leases")
+        {
+            const auto loaded = config::load(*opts->config_file);
+            if (!loaded)
+            {
+                print_problems(*opts->config_file, loaded.error());
+                return 1;
+            }
+            const auto count = node::update_wireguard_leases(*loaded, opts->initialize_leases);
+            std::println("Saved {} automatic WireGuard lease(s)", count);
+            return 0;
+        }
+#endif
+        if (opts->command == "archive" || opts->command == "restore")
+        {
+            return maintain_ledger(*opts);
+        }
         return opts->command == "check" ? check(*opts) : run(*opts);
     }
     catch (const std::exception& error)
