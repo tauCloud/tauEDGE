@@ -1,0 +1,105 @@
+# 在 Gateway 上发布 frp 服务
+
+完整版 `tauedge` 的 `tunnel` 服务已与 [frp 0.71.0](https://github.com/fatedier/frp/releases/tag/v0.71.0) 和 [frp 0.72.1](https://github.com/fatedier/frp/releases/tag/v0.72.1) 的 v1 协议完成回环互通测试。可在内网用 tauEDGE 连接官方 frps，也可在边缘用 tauEDGE 接收官方 frpc。两端都使用 tauEDGE 时，默认的[原生协议](TUNNEL.md)还允许多个服务标签共享同一 TLS 端点。
+
+| 配置 | 边缘端 | 内网端 |
+|---|---|---|
+| 控制和工作连接 | 监听 `endpoint` | 主动拨号到 `endpoint`，校验服务端证书 |
+| TCP 或 UDP | 只在 `local` 回环端口接受访客流量 | 申请的 `remote_port` 必须等于边缘端的回环端口，`local` 指向实际应用 |
+| HTTP 或 HTTPS | 核对注册的 `domain`，由 Gateway 对每次请求的 Host 或每条连接的 SNI 做匹配 | 只申请一个 DNS 名，不设置 `remote_port` |
+
+## 用默认示例验证 TCP
+
+按[本机演示](TUNNEL.md#本机演示-tcp)启动回环 HTTP 服务 8080。另开两个终端分别运行 [服务端](../examples/frp-server.toml) 和 [客户端](../examples/frp-client.toml)。
+
+```sh
+xmake run tauedge run -c examples/frp-server.toml
+xmake run tauedge run -c examples/frp-client.toml
+```
+
+从第四个终端执行 `curl --noproxy '*' http://127.0.0.1:18080/`。Gateway 的 18080 是访客入口，18081 是隧道服务的回环端口，18443 只接受 TLS 上的控制和工作连接。内网客户端只访问预配置的本机目标。示例的密钥与证书是公开的，只供本机验证。
+
+## 与官方实现搭配
+
+以下配置从 `examples/` 目录运行。选择一个方向，保留另一端的 tauEDGE 示例。先按下表让两端的复用设置匹配，再将通用配置和对应的官方端配置写入同一个 TOML 文件，放在 `[[proxies]]` 之前。
+
+| 连接方式 | tauEDGE 的 `[[tunnel]]` | 官方 frpc 或 frps |
+| --- | --- | --- |
+| 共用 TLS 连接 | 加入 `tcp_mux = true` | 保留官方默认值，省略 `transport.tcpMux` |
+| 每条流单独建立 TLS 连接 | 沿用 tauEDGE 示例，省略 `tcp_mux` 或设为 `false` | 显式设置 `transport.tcpMux = false` |
+
+`tcp_mux` 仅适用于 `protocol = "frp"`。两个 tauEDGE 实例互连时也需同时启用或同时关闭。更换模式时重启服务端，客户端同步调整。协议不会自动协商或降级。
+
+启用后，客户端通过一条经过证书验证的 TLS 连接建立 yamux 会话。第一条逻辑流负责登录和控制，认证完成后最多同时承载 128 条工作流。TCP、UDP、HTTP 和 HTTPS 都能使用此模式。各流独立更新接收窗口，tauEDGE 每条流的接收窗口为 256 KiB。单条流取消或超时只复位该流。底层连接中断会结束全部流，客户端随后重连并重新注册。每 30 秒发送一次 yamux Ping，在下一轮仍未收到响应时结束会话。
+
+以下通用配置使用官方默认的复用模式，需在对应的 tauEDGE 示例中加入 `tcp_mux = true`。
+
+```toml
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "tls/example-tunnel.token"
+auth.additionalScopes = ["HeartBeats", "NewWorkConns"]
+```
+
+**官方 frpc 连接 tauEDGE 服务端**。停止示例客户端，把以下内容追加到通用配置。运行 `frpc -c frpc.toml`，仍通过 18080 访问。
+
+```toml
+serverAddr = "127.0.0.1"
+serverPort = 18443
+transport.protocol = "tcp"
+transport.wireProtocol = "v1"
+transport.poolCount = 0
+transport.tls.enable = true
+transport.tls.disableCustomTLSFirstByte = true
+transport.tls.trustedCaFile = "tls/example-ca.pem"
+transport.tls.serverName = "localhost"
+
+[[proxies]]
+name = "home"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8080
+remotePort = 18081
+```
+
+**tauEDGE 客户端连接官方 frps**。停止示例服务端，在另一份通用配置后追加以下内容。运行 `frps -c frps.toml`。此时直接访问 18081，原示例进程提供的 18080 入口已随它停止。
+
+```toml
+bindAddr = "127.0.0.1"
+bindPort = 18443
+proxyBindAddr = "127.0.0.1"
+allowPorts = [{ single = 18081 }]
+transport.tls.force = true
+transport.tls.certFile = "tls/example.pem"
+transport.tls.keyFile = "tls/example.key"
+```
+
+## 选择代理类型
+
+- UDP 需要将两端的 `network` 和官方 frpc 的 `type` 设为 `"udp"`。Gateway 入口也用 UDP。控制和工作连接仍走 TCP。一个工作连接承载多个来源的报文，每侧最多跟踪 128 个来源，请求空闲 30 秒回收。tauEDGE 单包上限 7500 字节，还受对端缓冲区限制。TCP 重传会延迟后续数据报。
+- HTTP 和 HTTPS 在 tauEDGE 两端分别设置相同的 `network = "http"` 或 `network = "https"` 和 `domain = "home.example"`。删除 `remote_port`。官方 frpc 使用相应的 `type` 与 `customDomains = ["home.example"]`，删除 `remotePort`。官方 frps 使用 `vhostHTTPPort` 或 `vhostHTTPSPort` 监听访客请求。
+- tauEDGE 服务端的 `domain` 仅限制可以注册的名称。公开入口需单独配置精确路由。将服务端示例原有的 TCP 入口替换成下面的入口。HTTPS 场景改成 `type = "tls_passthrough"`，由内网应用持有站点证书。HTTP 反代会把后端 Host 改为回环目标地址。没有兜底路由时，未匹配的请求返回 404 或关闭 TLS 连接。
+
+```toml
+[[inbound]]
+tag = "public"
+type = "reverse_proxy"
+listen = "127.0.0.1:18080"
+routes = [{ host = "home.example", target = "127.0.0.1:18081" }]
+```
+
+## 部署限制与验证
+
+1. 每项服务使用独立的 TLS 端点、标签和随机令牌。服务端只允许一个活动注册。客户端的 `tag` 必须匹配完整代理名。令牌为单行 32 至 4096 字节。部署时换成私有证书和随机令牌，客户端校验证书链及名称。双方时钟偏差应在 30 秒以内。frp v1 兼容认证只在 TLS 内使用，心跳和工作连接也要启用令牌校验。
+2. 本机回环端口可由同机其他进程访问。请限制主机访问并在应用层校验访客身份。客户端不提供任意目标，服务端不根据申请动态开放公网端口。修改同路径的令牌或证书后在 POSIX 上发送 SIGHUP，成功轮换会撤销旧连接。更改监听地址或协议时如需复用同一端口，应先释放旧绑定。
+3. 当前使用 TLS 1.3 上的 frp v1，按需创建工作连接。不开启 `pool_size`、代理层额外加密或压缩。暂不支持 OIDC、分组、通配域名、frp HTTP 认证、头改写、服务端带宽限制、KCP、QUIC、WebSocket 或 v2。
+4. [双向互通脚本](../scripts/e2e_frp.py)使用回环端口和临时令牌。准备官方 frpc 和 frps 后运行 `python3 -I scripts/e2e_frp.py /path/to/tauedge /path/to/frp-bin`。脚本覆盖复用和非复用模式，验证并发大流量传输、证书和令牌错误、拒绝越权端口与域名、Host 和 SNI 路由，以及不受支持的配置。追加 `--keepalive` 可单独验证空闲 95 秒后旧流仍能通信且能建立新流。`scripts/e2e_tunnel.py` 另验证两个 tauEDGE 进程的活动连接撤销和重新注册。
+
+### 已验证范围
+
+两个版本的官方 frpc、frps 均从相应 Go 模块源码用 `-tags noweb` 构建。每个版本均通过下表中 43 个本机回环场景，另通过双向 95 秒空闲保活测试。测试使用单标签、令牌认证和 TLS 证书校验。其他版本、跨公网链路表现及未列出的代理选项仍需单独验证。
+
+| 模式 | 双向覆盖 | 仅官方 frpc 连接 tauEDGE 服务端 |
+| --- | --- | --- |
+| 复用 | 三条并发 TCP 流各自回显超过 6 MiB，关闭一路后旧流和新流仍可通信。三路 UDP 保持来源和报文边界。HTTP、HTTPS 根据域名路由。TCP 登录令牌错误被拒绝 | 已包含在双向场景中 |
+| 非复用 | TCP、UDP、HTTP、HTTPS 正常收发。TCP 和 UDP 分别测试错误证书名、错误 CA、无效令牌和越权端口 | TCP 和 UDP 拒绝额外加密、压缩和服务端限速。HTTP 和 HTTPS 拒绝越权域名。HTTP 拒绝附加认证配置 |
