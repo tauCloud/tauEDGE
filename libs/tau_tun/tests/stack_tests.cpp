@@ -821,6 +821,48 @@ TEST_CASE("fragments are reassembled in any order, IPv4 and IPv6")
     }
 }
 
+TEST_CASE("fragment limits of zero disable reassembly without arming timers")
+{
+    const auto fragments = udp_fragments(client, server, pattern(3000, 5), 7, 1000);
+    for (bool no_bytes : {false, true})
+    {
+        auto config = seeded_config();
+        (no_bytes ? config.max_reassembly_bytes : config.max_reassembly_datagrams) = 0;
+        stack net(config);
+        for (const auto& fragment : fragments)
+        {
+            net.input(fragment, {});
+        }
+        CHECK_FALSE(net.next_deadline());
+        CHECK_FALSE(net.pop_event());
+        CHECK(net.statistics().dropped_fragments == fragments.size());
+    }
+}
+
+TEST_CASE("only identical fragment retransmissions are ignored")
+{
+    for (const auto& [from, to] : {std::pair{client, server}, std::pair{client6, server6}})
+    {
+        const auto fragments = udp_fragments(from, to, pattern(3000, 5), 7, 1000);
+        REQUIRE(fragments.size() >= 3);
+        stack net(seeded_config());
+        net.input(fragments.back(), {});
+        net.input(fragments.back(), {});
+        net.input(fragments.front(), {});
+        auto changed = fragments.front();
+        changed.back() ^= std::byte{1};
+        net.input(changed, {});
+        CHECK_FALSE(net.next_deadline());
+        CHECK(net.statistics().dropped_fragments == 3);
+        for (const auto& fragment : fragments)
+        {
+            net.input(fragment, {});
+        }
+        CHECK(net.pop_event());
+        CHECK(net.statistics().reassembled_datagrams == 1);
+    }
+}
+
 TEST_CASE("overlapping fragments discard the datagram, incomplete ones expire")
 {
     stack net(seeded_config());

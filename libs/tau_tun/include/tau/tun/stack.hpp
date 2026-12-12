@@ -134,6 +134,7 @@ struct stack_config
     bool reply_to_echo = true;
     /// Fragment reassembly limits: incomplete datagrams expire after the timeout; beyond the byte or datagram
     /// limits new fragments are dropped (the oldest datagram is evicted when the datagram limit is hit).
+    /// A zero byte or datagram limit disables reassembly.
     std::chrono::milliseconds fragment_timeout{30'000};
     std::size_t max_reassembly_bytes = 1024 * 1024;
     std::size_t max_reassembly_datagrams = 64;

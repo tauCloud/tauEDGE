@@ -19,9 +19,10 @@ std::optional<std::vector<std::byte>> reassembler::add(const ip_packet& fragment
     expire(now);
     const std::uint32_t begin = fragment.fragment_offset;
     const std::uint32_t end = begin + static_cast<std::uint32_t>(fragment.payload.size());
-    // Non-final fragments carry multiples of 8 bytes; nothing may exceed the 16-bit datagram size.
-    if ((fragment.more_fragments && fragment.payload.size() % 8 != 0) || end > 65535 ||
-        (fragment.more_fragments && fragment.payload.empty()))
+    // The rebuilt IPv4 total length includes its 20-byte header. IPv6 counts only the payload.
+    const auto max_payload = fragment.version == ip_version::v4 ? 65535u - 20u : 65535u;
+    if (max_datagrams_ == 0 || fragment.payload.empty() || fragment.payload.size() > max_bytes_ ||
+        (fragment.more_fragments && fragment.payload.size() % 8 != 0) || end > max_payload)
     {
         ++dropped;
         return std::nullopt;
@@ -52,9 +53,8 @@ std::optional<std::vector<std::byte>> reassembler::add(const ip_packet& fragment
             ++dropped;
             return std::nullopt;
         }
-        d.total = end;
     }
-    else if (d.total && end > *d.total)
+    else if (d.total && end >= *d.total)
     {
         discard(it);
         ++dropped;
@@ -62,9 +62,10 @@ std::optional<std::vector<std::byte>> reassembler::add(const ip_packet& fragment
     }
     // RFC 5722: any overlap invalidates the datagram (exact duplicates are ignored).
     auto position = std::ranges::find_if(d.pieces, [&](const piece& p) { return p.offset >= begin; });
-    if (position != d.pieces.end() && position->offset == begin && position->data.size() == fragment.payload.size())
+    if (position != d.pieces.end() && position->offset == begin &&
+        fragment.more_fragments == (d.total != end) && std::ranges::equal(position->data, fragment.payload))
     {
-        return std::nullopt; // duplicate
+        return std::nullopt; // same bytes and final-fragment flag
     }
     const bool overlaps_next = position != d.pieces.end() && position->offset < end;
     const bool overlaps_previous =
@@ -75,10 +76,18 @@ std::optional<std::vector<std::byte>> reassembler::add(const ip_packet& fragment
         ++dropped;
         return std::nullopt;
     }
-    if (bytes_ + fragment.payload.size() > max_bytes_)
+    if (fragment.payload.size() > max_bytes_ - bytes_)
     {
+        if (d.pieces.empty())
+        {
+            discard(it);
+        }
         ++dropped;
         return std::nullopt;
+    }
+    if (!fragment.more_fragments)
+    {
+        d.total = end;
     }
     d.pieces.insert(position, piece{begin, {fragment.payload.begin(), fragment.payload.end()}});
     d.bytes += fragment.payload.size();
