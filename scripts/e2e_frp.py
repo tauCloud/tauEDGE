@@ -58,7 +58,8 @@ class Transport(socketserver.BaseRequestHandler):
                         data = source.recv(65536)
                         if not data:
                             return
-                        peers[source].sendall(data)
+                        if self.request is not self.server.discard:
+                            peers[source].sendall(data)
             except ConnectionError:
                 return
 
@@ -242,8 +243,8 @@ def process(binary, root, role, edge):
         raise RuntimeError(f"{binary.name} exited with code {proc.returncode}")
 
 
-def wait_log(root, role, marker, *peers, count=1):
-    deadline = time.monotonic() + 10
+def wait_log(root, role, marker, *peers, count=1, timeout=10):
+    deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if any(peer.poll() is not None for peer in peers):
             raise RuntimeError(f"a process exited before {role} reported {marker!r}")
@@ -312,6 +313,85 @@ def interrupt_mux(port, echo, relay):
                     raise RuntimeError("old stream received unexpected data after disconnect")
             except ConnectionResetError:
                 pass
+
+
+def check_capacity(port):
+    # Only the tauEDGE server controls visitor admission. Keep 128 distinct
+    # requests live and prove the rejected 129th cannot displace a working one.
+    with contextlib.ExitStack() as stack:
+        streams = []
+        for index in range(128):
+            client = stack.enter_context(socket.create_connection((HOST, port), timeout=5))
+            exchange_tcp(client, index.to_bytes(2, "big"))
+            streams.append(client)
+        with socket.create_connection((HOST, port), timeout=3) as extra:
+            try:
+                extra.sendall(b"over capacity")
+                if extra.recv(1):
+                    raise RuntimeError("129th work stream was admitted")
+            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+                pass
+        for index, client in enumerate(streams):
+            exchange_tcp(client, b"live" + index.to_bytes(2, "big"))
+        streams.pop().close()
+        deadline = time.monotonic() + 5
+        while True:
+            try:
+                with socket.create_connection((HOST, port), timeout=3) as replacement:
+                    exchange_tcp(replacement, b"slot reused")
+                break
+            except ConnectionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+
+def descriptors(node):
+    if node.poll() is not None:
+        raise RuntimeError("node exited during stress test")
+    directory = Path(f"/proc/{node.pid}/fd")
+    if directory.is_dir():
+        return len(list(directory.iterdir()))
+    files = subprocess.check_output(["lsof", "-nP", "-a", "-p", str(node.pid), "-Ff"],
+                                    text=True, timeout=5)
+    return sum(line.startswith("f") and line[1:].isdigit() for line in files.splitlines())
+
+
+def stress_mux(root, port, echo, relay, registered, listener, dialer, edge_server, rounds):
+    node = listener if edge_server else dialer
+    baseline = descriptors(node)
+    if edge_server:
+        echo.resume.set()
+        check_capacity(port)
+    for cycle in range(1, rounds + 1):
+        echo.received.clear()
+        echo.resume.clear()
+        interrupt_mux(port, echo, relay)
+        # Official frpc increases its retry interval to 20 seconds under sustained churn.
+        wait_log(root, "client", registered, listener, dialer, count=cycle + 1, timeout=35)
+        with socket.create_connection((HOST, port), timeout=5) as fresh:
+            exchange_tcp(fresh, b"after reconnect " + str(cycle).encode())
+        deadline = time.monotonic() + 4
+        while descriptors(node) > baseline + 2:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("work descriptors did not drain after reconnect")
+            time.sleep(0.1)
+
+    # Drop all bytes on this transport without sending FIN or RST. New
+    # connections must still work after yamux detects the missed Ping.
+    with socket.create_connection((HOST, port), timeout=5) as old:
+        exchange_tcp(old, b"before outage")
+        relay.discard = relay.connections.get(timeout=1)
+        wait_log(root, "client", registered, listener, dialer, count=rounds + 2, timeout=100)
+        try:
+            if old.recv(1):
+                raise RuntimeError("data appeared on a retired stream")
+        except ConnectionResetError:
+            pass
+        with socket.create_connection((HOST, port), timeout=5) as fresh:
+            exchange_tcp(fresh, b"after outage")
+    print(f"PASS tauedge {'server' if edge_server else 'client'}: {rounds} reconnects, "
+          "descriptor recovery and silent transport loss", flush=True)
 
 
 def concurrent_echo(network, port, mux):
@@ -417,7 +497,9 @@ def run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay)
             registered = "start proxy success" if edge_server else f"frp {network} service registered"
             if not failure:
                 wait_log(root, "client", registered, listener, dialer)
-                if relay:
+                if relay and relay.rounds:
+                    stress_mux(root, published, echo, relay, registered, listener, dialer, edge_server, relay.rounds)
+                elif relay:
                     interrupt_mux(published, echo, relay)
                     wait_log(root, "client", registered, listener, dialer, count=2)
                     with socket.create_connection((HOST, published), timeout=5) as fresh:
@@ -471,7 +553,7 @@ def serve(server):
         worker.join()
 
 
-def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=False, interrupt=False):
+def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=False, interrupt=False, rounds=0):
     if network in WEB:
         service, handler = ThreadingHTTPServer, EchoWeb
     elif network == "udp":
@@ -482,7 +564,7 @@ def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=Fa
         root = Path(directory)
         echo.received = threading.Event()
         echo.resume = threading.Event() if interrupt else None
-        echo.keepalive = keepalive
+        echo.keepalive = keepalive or bool(rounds)
         echo.tls = None
         if network == "https":
             echo.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -494,6 +576,8 @@ def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=Fa
                 if interrupt:
                     relay = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Transport))
                     relay.connections = queue.Queue()
+                    relay.discard = None
+                    relay.rounds = rounds
                     stack.enter_context(serve(relay))
                     stack.callback(echo.resume.set)
                 run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay)
@@ -510,10 +594,21 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tauedge", type=Path)
     parser.add_argument("frp_dir", type=Path)
-    parser.add_argument("--keepalive", action="store_true", help="run only the 95-second idle multiplexing checks")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--stress", type=int, metavar="N", help="exercise capacity, N reconnects and silent loss")
+    mode.add_argument("--keepalive", action="store_true", help="run only the 95-second idle multiplexing checks")
     args = parser.parse_args()
     binary = args.tauedge.resolve(strict=True)
     frp = args.frp_dir.resolve(strict=True)
+    if args.stress is not None:
+        if args.stress < 1:
+            parser.error("--stress must be positive")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            cases = [pool.submit(exercise, binary, frp, server, "tcp", None, mux=True,
+                                 interrupt=True, rounds=args.stress) for server in (False, True)]
+            for case in cases:
+                case.result()
+        return
     if args.keepalive:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             cases = [pool.submit(exercise, binary, frp, server, "tcp", None, mux=True, keepalive=True)

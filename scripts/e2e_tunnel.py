@@ -184,7 +184,7 @@ def test_frp_rotation(binary, root, service_port, mux=False):
         transfer(port, 262145)
 
 
-def test_registration(binary, root, service_port):
+def test_registration(binary, root, service_port, registrations):
     with socketserver.ThreadingTCPServer((HOST, 0), TaggedEcho) as other:
         with socket.socket() as handoff:
             handoff.bind((HOST, 0))
@@ -218,11 +218,27 @@ def test_registration(binary, root, service_port):
                         except (ConnectionError, TimeoutError):
                             continue
                         raise RuntimeError("cross-service registration was accepted")
-                for _ in range(2):
-                    with node(binary, root, "other") as registered:
-                        wait_ready(local, (edge, first, registered), b"second:")
-                        wait_ready(public, (edge, first, registered))
-                    wait_ready(public, (edge, first))
+                with socket.create_connection((HOST, public), timeout=5) as pinned:
+                    def check_pinned():
+                        probe = secrets.token_bytes(8)
+                        pinned.sendall(probe)
+                        received = bytearray()
+                        while len(received) < len(probe):
+                            data = pinned.recv(len(probe) - len(received))
+                            if not data:
+                                break
+                            received.extend(data)
+                        if received != probe:
+                            raise RuntimeError("unrelated registration disturbed the existing service")
+
+                    check_pinned()
+                    for _ in range(registrations):
+                        with node(binary, root, "other") as registered:
+                            wait_ready(local, (edge, first, registered), b"second:")
+                            check_pinned()
+                            wait_ready(public, (edge, first, registered))
+                        check_pinned()
+                        wait_ready(public, (edge, first))
         finally:
             other.shutdown()
             thread.join()
@@ -275,12 +291,16 @@ def exercise(binary, server_type, handler, test_case):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
+    parser.add_argument("--registrations", type=int, default=2, help="shared listener registration cycles")
     args = parser.parse_args()
+    if args.registrations < 1:
+        parser.error("--registrations must be positive")
     exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo, test)
     print("PASS gateway, reverse TCP tunnel, concurrent binary streams, half-close and clean shutdown")
     exercise(args.binary.resolve(), socketserver.UDPServer, EchoDatagram, test_udp)
     print("PASS reverse UDP tunnel, three independent endpoint mappings and datagram boundaries")
-    exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo, test_registration)
+    exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo,
+             lambda *case: test_registration(*case, args.registrations))
     print("PASS shared TLS endpoint, per-service authorization and independent client re-registration")
     exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo, test_frp_rotation)
     print("PASS frp live relay revocation, credential rotation and re-registration")
