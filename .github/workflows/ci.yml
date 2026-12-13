@@ -69,8 +69,9 @@ jobs:
           test -n "$binary"
           python3 -I scripts/e2e_backend.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary"
+          python3 -I scripts/e2e_archive.py "$binary" --history
           python3 -I scripts/e2e_management.py "$binary"
-          python3 -I scripts/e2e_tunnel.py "$binary"
+          python3 -I scripts/e2e_tunnel.py "$binary" --registrations 10
       - name: Ledger ENOSPC recovery on an isolated 1 MiB tmpfs
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -106,7 +107,7 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
-      - name: IKEv2 NAT-T, PSK and ESP forwarding (POSIX loopback)
+      - name: IKEv2 NAT-T, PSK, ESP forwarding and Child rekey (POSIX loopback)
         if: runner.os != 'Windows'
         timeout-minutes: 3
         run: |
@@ -293,12 +294,12 @@ jobs:
           xmake test -v
       - name: Gateway UDP capacity, reload and idle recovery
         if: runner.os == 'Linux'
-        timeout-minutes: 4
+        timeout-minutes: 6
         run: |
           ulimit -Sn 4096
           binary=$(find build-gateway -type f -name tauedge | head -1)
           test -n "$binary"
-          python3 -I scripts/e2e_gateway_capacity.py "$binary"
+          python3 -I scripts/e2e_gateway_capacity.py "$binary" --cycles 2 --reloads 50
 
   # tauEDGE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
   # where both ends exist (scripts/interop.sh, everything on 127.0.0.1). The binaries are pinned and checked against
@@ -375,6 +376,12 @@ jobs:
             go build -C "$frp_dir" -mod=readonly -tags noweb -o "$PWD/interop-bin/" ./cmd/frpc ./cmd/frps
             python3 -I scripts/e2e_frp.py "$binary" interop-bin
           done
+      - name: frp stream capacity, reconnect and silent transport loss
+        timeout-minutes: 5
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          python3 -I scripts/e2e_frp.py "$binary" interop-bin --stress 3
       - name: Interop
         timeout-minutes: 30
         env:
