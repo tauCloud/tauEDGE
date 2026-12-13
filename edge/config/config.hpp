@@ -116,6 +116,9 @@ struct wireguard_peer
     bool auto_address = false;
     /// Private LAN prefixes behind this peer. Routed packets also require an explicit sender allowlist.
     std::vector<std::string> subnets{};
+    /// Optional routed prefixes reached via a mutually authorized peer in this account.
+    std::optional<std::string> exit_via{};
+    std::vector<std::string> exit_routes{};
 
     friend bool operator==(const wireguard_peer&, const wireguard_peer&) = default;
 };

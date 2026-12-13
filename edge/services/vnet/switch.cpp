@@ -29,6 +29,36 @@ std::size_t bit_at(const ip_address& ip, std::size_t bit)
 {
     return (ip.bytes[bit / 8] >> (7 - bit % 8)) & 1;
 }
+
+bool overlaps(const ip_prefix& a, const ip_prefix& b)
+{
+    return a.contains(b.address) || b.contains(a.address);
+}
+
+bool external_prefix(const ip_prefix& prefix)
+{
+    if (!prefix.length || prefix.length > prefix.address.size() * 8 || prefix != prefix.network())
+    {
+        return false;
+    }
+    if (prefix.address.version == ip_version::v6)
+    {
+        return prefix.length >= 3 && (prefix.address.bytes[0] & 0xe0) == 0x20;
+    }
+    // Keep LAN ownership and special-use destinations outside exit routing.
+    static constexpr ip_prefix excluded[]{
+        {ip_address::v4(0, 0, 0, 0), 8},
+        {ip_address::v4(10, 0, 0, 0), 8},
+        {ip_address::v4(100, 64, 0, 0), 10},
+        {ip_address::v4(127, 0, 0, 0), 8},
+        {ip_address::v4(169, 254, 0, 0), 16},
+        {ip_address::v4(172, 16, 0, 0), 12},
+        {ip_address::v4(192, 168, 0, 0), 16},
+        {ip_address::v4(224, 0, 0, 0), 3}
+    };
+    return unicast(prefix.address)
+           && std::ranges::none_of(excluded, [&](const auto& reserved) { return overlaps(prefix, reserved); });
+}
 } // namespace
 
 switch_table::switch_table(const std::vector<device>& devices)
@@ -82,6 +112,50 @@ switch_table::switch_table(const std::vector<device>& devices)
             }
         }
     }
+    // Resolve exits only after both peers' allowlists have been resolved.
+    for (std::size_t i = 0; i < devices.size(); ++i)
+    {
+        const auto& client = devices[i];
+        if (!client.exit_via && client.exit_routes.empty())
+        {
+            continue;
+        }
+        if (!client.exit_via || client.exit_routes.empty() || client.exit_routes.size() > 32)
+        {
+            throw std::invalid_argument("vnet: exit_via requires 1 to 32 explicit routes");
+        }
+        auto& origin = ports_[i];
+        const auto via = names.find({origin.account, *client.exit_via});
+        if (via == names.end() || !origin.allowed || !origin.allowed->contains(via->second)
+            || !ports_[via->second].allowed || !ports_[via->second].allowed->contains(i))
+        {
+            throw std::invalid_argument("vnet: exit peers require mutual allow within one account");
+        }
+        origin.exit_via = via->second;
+        for (const auto& prefix : client.exit_routes)
+        {
+            const auto family = [&](const ip_address& ip) { return ip.version == prefix.address.version; };
+            if (!external_prefix(prefix) || !std::ranges::any_of(client.addresses, family)
+                || !std::ranges::any_of(devices[via->second].addresses, family)
+                || std::ranges::any_of(origin.exit_routes, [&](const auto& route) { return overlaps(route, prefix); }))
+            {
+                throw std::invalid_argument("vnet: expected disjoint external exit routes matching both peers");
+            }
+            for (const auto& [key, owner] : routes_)
+            {
+                if (key.first == origin.account && prefix.contains(key.second))
+                {
+                    throw std::invalid_argument("vnet: exit route overlaps a virtual device address");
+                }
+            }
+            origin.exit_routes.push_back(prefix);
+        }
+    }
+}
+
+bool switch_table::port::uses_exit_for(const ip_address& ip) const
+{
+    return std::ranges::any_of(exit_routes, [&](const auto& prefix) { return prefix.contains(ip); });
 }
 
 void switch_table::add_subnet(std::size_t account, const ip_prefix& prefix, std::size_t index)
@@ -162,11 +236,25 @@ std::optional<std::size_t> switch_table::forward(std::size_t sender, std::span<c
     // Resolve source and destination with identical precedence. Neither spoofing a more-specific
     // network nor falling back to a less-specific grant when the selected route is denied is valid.
     const auto from = lookup(source.account, ip->source);
-    if (!from || from->owner != sender)
+    const auto to = lookup(source.account, ip->destination);
+    if (!from)
+    {
+        // A trusted exit may originate traffic only from the client's granted
+        // prefixes, and only to that client's own address, never a routed LAN.
+        if (to && !to->routed && ports_[to->owner].exit_via == sender && ports_[to->owner].uses_exit_for(ip->source))
+        {
+            return to->owner;
+        }
+        return {};
+    }
+    if (from->owner != sender)
     {
         return {};
     }
-    const auto to = lookup(source.account, ip->destination);
+    if (!to && !from->routed && source.uses_exit_for(ip->destination))
+    {
+        return source.exit_via;
+    }
     if (!to || to->owner == sender
         || (source.allowed ? !source.allowed->contains(to->owner) : (from->routed || to->routed)))
     {

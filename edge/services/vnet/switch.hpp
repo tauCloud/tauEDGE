@@ -20,6 +20,8 @@ struct device
     std::vector<tau::tun::ip_address> addresses;
     std::optional<std::vector<std::string>> allow;
     std::vector<tau::tun::ip_prefix> subnets{};
+    std::optional<std::string> exit_via{};
+    std::vector<tau::tun::ip_prefix> exit_routes{};
 };
 
 /// Static virtual networks. Port numbers are local to this immutable table and correspond to authenticated peers.
@@ -37,6 +39,10 @@ private:
     {
         std::size_t account;
         std::optional<std::set<std::size_t>> allowed;
+        std::optional<std::size_t> exit_via{};
+        std::vector<tau::tun::ip_prefix> exit_routes{};
+
+        [[nodiscard]] bool uses_exit_for(const tau::tun::ip_address& ip) const;
     };
 
     struct branch

@@ -46,6 +46,7 @@ func client(t *testing.T, k *ecdh.PrivateKey, pub, psk []byte, endpoint string) 
 	t.Cleanup(dev.Close)
 	check(t, dev.IpcSet(fmt.Sprintf("private_key=%x\npublic_key=%x\npreshared_key=%x\nendpoint=%s\n"+
 		"allowed_ip=10.23.0.0/23\nallowed_ip=fd23::/63\nallowed_ip=192.168.45.0/24\nallowed_ip=fd42::/64\n"+
+		"allowed_ip=192.0.2.0/24\nallowed_ip=2001:db8::/64\n"+
 		"persistent_keepalive_interval=1\n", k.Bytes(), pub, psk, endpoint)))
 	check(t, dev.Up())
 	deadline := time.Now().Add(10 * time.Second)
@@ -125,10 +126,12 @@ func TestVirtualNetwork(t *testing.T) {
 }
 
 type assignment struct {
-	Account string         `json:"account_id"`
-	Device  string         `json:"device_id"`
-	Address []netip.Addr   `json:"address"`
-	Subnets []netip.Prefix `json:"subnets"`
+	Account    string         `json:"account_id"`
+	Device     string         `json:"device_id"`
+	Address    []netip.Addr   `json:"address"`
+	Subnets    []netip.Prefix `json:"subnets"`
+	ExitVia    string         `json:"exit_via"`
+	ExitRoutes []netip.Prefix `json:"exit_routes"`
 }
 
 func binaryPath(t *testing.T) string {
@@ -247,6 +250,7 @@ func virtualNetwork(t *testing.T, automatic bool) {
 		config += "auto_address = true\n"
 		if i == 0 {
 			config += "allow = [\"peer1\"]\n"
+			config += "exit_via = \"peer1\"\nexit_routes = [\"192.0.2.0/25\",\"2001:db8::8/128\"]\n"
 		} else if i == 1 {
 			config += "allow = [\"peer0\"]\nsubnets = [\"192.168.45.0/24\",\"fd42::/64\"]\n"
 		}
@@ -289,6 +293,24 @@ func virtualNetwork(t *testing.T, automatic bool) {
 	verify(t, peers[0], peers[1], ping6(t, b6, a6, 1420))
 	verify(t, peers[1], peers[0], ping6(t, a6, b6, 79))
 	if automatic {
+		if rows[0].ExitVia != "peer1" || len(rows[0].ExitRoutes) != 2 ||
+			rows[0].ExitRoutes[0].String() != "192.0.2.0/25" || len(rows[1].ExitRoutes) != 0 {
+			t.Fatal("incorrect exit route assignment")
+		}
+		ext := netip.MustParseAddr("192.0.2.8")
+		ext6 := netip.MustParseAddr("2001:db8::8")
+		verify(t, peers[0], peers[1], ping(ext, a))
+		verify(t, peers[1], peers[0], ping(a, ext))
+		verify(t, peers[0], peers[1], ping6(t, ext6, a6, 88))
+		verify(t, peers[1], peers[0], ping6(t, a6, ext6, 88))
+		send(t, peers[0], ping(netip.MustParseAddr("192.0.2.128"), a))
+		send(t, peers[2], ping(ext, c))
+		send(t, peers[1], ping6(t, a6, netip.MustParseAddr("2001:db8::9"), 88))
+		select {
+		case <-peers[0].Inbound:
+			t.Fatal("exit returned a packet outside its assigned prefix")
+		case <-time.After(350 * time.Millisecond):
+		}
 		lan := netip.MustParseAddr("192.168.45.7")
 		lan6 := netip.MustParseAddr("fd42::7")
 		verify(t, peers[0], peers[1], ping(lan, a))

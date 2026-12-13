@@ -523,6 +523,8 @@ TEST_CASE("WireGuard address planning supports a mixed peer table and survives e
     peers[1].auto_address = true;
     peers[1].allow = std::vector<std::string>{"phone"};
     peers[1].subnets = {"192.168.45.0/24", "fd42:45::/64"};
+    peers[0].exit_via = "laptop";
+    peers[0].exit_routes = {"192.0.2.0/24", "2001:db8::/64"};
     settings->vnet->per_account_ipv6_prefix = 72;
     REQUIRE(validate(*settings).empty());
     REQUIRE(check(*settings).empty());
@@ -533,6 +535,9 @@ TEST_CASE("WireGuard address planning supports a mixed peer table and survives e
     REQUIRE(plan[1].addresses.size() == 2);
     CHECK(plan[1].addresses[0].to_string().starts_with("10.23."));
     CHECK(plan[1].addresses[1].to_string().starts_with("fd23:"));
+    REQUIRE(plan[0].exit_via == "laptop");
+    REQUIRE(plan[0].exit_routes.size() == 2);
+    CHECK(plan[0].exit_routes[1].to_string() == "2001:db8::/64");
     REQUIRE(plan[1].subnets.size() == 2);
     CHECK(plan[1].subnets[1].to_string() == "fd42:45::/64");
     const auto text = to_toml(*settings);
@@ -540,6 +545,9 @@ TEST_CASE("WireGuard address planning supports a mixed peer table and survives e
     CHECK_FALSE(text->contains(secret));
     auto restored = parse(*text);
     REQUIRE_MESSAGE(restored == *settings, *text);
+    restored->wireguard->peers[0].exit_routes.pop_back();
+    CHECK_FALSE(tau::edge::node::same_wireguard_topology(*settings, *restored));
+    restored->wireguard->peers[0].exit_routes = peers[0].exit_routes;
     restored->wireguard->peers[1].subnets.clear();
     CHECK(diff(*settings, *restored).node_changed);
     std::ranges::reverse(peers);

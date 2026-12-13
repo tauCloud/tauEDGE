@@ -622,6 +622,30 @@ std::vector<problem> validate(const edge_config& config)
             {
                 out.push_back({path + ".auto_address", "requires an IPv4 or IPv6 pool in [vnet]"});
             }
+            if (peer.exit_via
+                && (peer.exit_via->empty() || *peer.exit_via == peer.device_id || !peer.allow
+                    || std::ranges::find(*peer.allow, *peer.exit_via) == peer.allow->end()))
+            {
+                out.push_back({path + ".exit_via", "expected another device explicitly listed in allow"});
+            }
+            if (peer.exit_via.has_value() != !peer.exit_routes.empty() || peer.exit_routes.size() > 32)
+            {
+                out.push_back({path + ".exit_routes", "exit_via requires 1 to 32 explicit destination prefixes"});
+            }
+            else
+            {
+                for (std::size_t j = 0; j < peer.exit_routes.size(); ++j)
+                {
+                    const auto& text = peer.exit_routes[j];
+                    const auto prefix = tau::tun::ip_prefix::parse(text);
+                    if (!prefix || !prefix->length || !text.contains('/') || *prefix != prefix->network())
+                    {
+                        out.push_back(
+                            {std::format("{}.exit_routes[{}]", path, j), "expected a non-default network CIDR"}
+                        );
+                    }
+                }
+            }
             if (peer.subnets.size() > 32)
             {
                 out.push_back({path + ".subnets", "expected at most 32 LAN prefixes"});

@@ -68,6 +68,80 @@ TEST_CASE("vnet lease editors exclude readers and writers even after replacing t
     CHECK_NOTHROW(read.assign("node", peers, pools));
 }
 
+TEST_CASE("vnet exit routes authorize only the selected peer, prefixes and direct client addresses")
+{
+    auto client = phone;
+    auto exit = laptop;
+    auto other = device{"red", "other", {server4}, std::nullopt};
+    client.allow = std::vector<std::string>{"laptop"};
+    client.subnets = {ip_prefix::parse("192.168.42.0/24").value()};
+    client.exit_via = "laptop";
+    client.exit_routes = {ip_prefix::parse("192.0.2.0/24").value(), ip_prefix::parse("2001:db8::8/128").value()};
+    exit.allow = std::vector<std::string>{"phone", "other"};
+    const switch_table table({client, exit, other});
+    const auto v4 = ip_address::v4(192, 0, 2, 8);
+    const auto v6 = ip_address::parse("2001:db8::8").value();
+    const auto lan = ip_address::v4(192, 168, 42, 1);
+    CHECK(table.forward(0, udp(phone4, v4)) == 1);
+    CHECK(table.forward(1, udp(v4, phone4)) == 0);
+    CHECK(table.forward(0, udp(phone6, v6)) == 1);
+    CHECK(table.forward(1, udp(v6, phone6)) == 0);
+    CHECK_FALSE(table.forward(0, udp(phone4, ip_address::v4(192, 0, 3, 8))));
+    CHECK_FALSE(table.forward(0, udp(lan, v4)));
+    CHECK_FALSE(table.forward(1, udp(v4, lan)));
+    CHECK_FALSE(table.forward(1, udp(v4, server4)));
+    CHECK_FALSE(table.forward(2, udp(server4, v4)));
+    CHECK_FALSE(table.forward(2, udp(v4, phone4)));
+    CHECK_FALSE(table.forward(0, udp(laptop4, v4)));
+    CHECK_FALSE(table.forward(1, udp(server4, phone4)));
+    CHECK_FALSE(table.forward(1, udp(v4, ip_address::v4(192, 0, 2, 9))));
+    CHECK(table.forward(0, udp(phone4, laptop4)) == 1);
+
+    for (const auto* bad :
+         {"0.0.0.0/0",
+          "10.1.2.3/32",
+          "100.64.0.0/10",
+          "127.0.0.1/32",
+          "192.0.0.0/8",
+          "169.254.0.0/16",
+          "224.0.0.0/4",
+          "::/0",
+          "fd12::/16",
+          "fe80::/10",
+          "2001:db8::1/64",
+          "192.0.2.1/32"})
+    {
+        auto invalid = client;
+        invalid.exit_routes.push_back(ip_prefix::parse(bad).value());
+        CHECK_THROWS_AS((void)switch_table({invalid, exit, other}), std::invalid_argument);
+    }
+    SUBCASE("no implicit grants")
+    {
+        exit.allow.reset();
+    }
+    SUBCASE("access to the peer itself is insufficient")
+    {
+        client.allow.reset();
+    }
+    SUBCASE("no self routing")
+    {
+        client.exit_via = "phone";
+    }
+    SUBCASE("missing exit address family")
+    {
+        exit.addresses.pop_back();
+    }
+    SUBCASE("cross account")
+    {
+        exit.account = "blue";
+    }
+    SUBCASE("overlapping device IP")
+    {
+        other.addresses = {v4};
+    }
+    CHECK_THROWS_AS((void)switch_table({client, exit, other}), std::invalid_argument);
+}
+
 TEST_CASE("vnet assigns deterministic dual-stack account prefixes and preserves manually reserved hosts")
 {
     const std::array pools{

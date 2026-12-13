@@ -114,6 +114,16 @@ std::vector<services::vnet::device> plan(const config::edge_config& config, leas
         }
         automatic |= peer.auto_address;
         auto& port = ports.emplace_back(services::vnet::device{peer.account_id, peer.device_id, {}, peer.allow});
+        port.exit_via = peer.exit_via;
+        for (const auto& text : peer.exit_routes)
+        {
+            const auto prefix = tau::tun::ip_prefix::parse(text);
+            if (!prefix || !text.contains('/'))
+            {
+                throw std::invalid_argument("WireGuard exit routes require explicit CIDRs");
+            }
+            port.exit_routes.push_back(*prefix);
+        }
         for (const auto& text : peer.address)
         {
             const auto ip = tau::tun::ip_address::parse(text);
