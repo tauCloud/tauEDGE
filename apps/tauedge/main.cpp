@@ -17,6 +17,7 @@
 #include <system_error>
 #include <vector>
 
+#include <edge/backend/client.hpp>
 #include <edge/backend/ledger.hpp>
 #include <edge/config/config.hpp>
 #include <edge/config/reload.hpp>
@@ -54,6 +55,8 @@ namespace node = tau::edge::node;
 constexpr std::string_view usage =
     R"(usage:
   tauedge run -c <file>            run a node
+  tauedge migrate-backend -c <current> --to <next> [--ack-seq N] [--dry-run]
+                                   rotate the token or move an offline ledger to a reconciled backend URL
   tauedge archive -c <file> --period N --output <new-file>
                                    export and remove a settled, closed billing period while offline
   tauedge restore -c <file> --input <archive-file> [--dry-run]
@@ -82,6 +85,8 @@ struct options
     bool initialize_leases = false;
     bool dry_run = false;
     std::optional<std::uint64_t> period;
+    std::optional<std::uint64_t> ack_seq;
+    std::optional<std::filesystem::path> destination;
     std::optional<std::filesystem::path> output;
     std::optional<std::filesystem::path> input;
 };
@@ -95,7 +100,7 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
     options result{.command = arguments.front()};
     if (
         result.command != "run" && result.command != "check" && result.command != "archive"
-        && result.command != "restore"
+        && result.command != "restore" && result.command != "migrate-backend"
 #ifndef TAUEDGE_GATEWAY_ONLY
         && result.command != "leases"
 #endif
@@ -124,7 +129,17 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
             result.initialize_leases = true;
         }
 #endif
-        else if (result.command == "archive" && i + 1 < arguments.size() && argument == "--period" && !result.period)
+        else if (
+            result.command == "migrate-backend" && i + 1 < arguments.size() && argument == "--to" && !result.destination
+        )
+        {
+            result.destination = arguments[++i];
+        }
+        else if (
+            i + 1 < arguments.size()
+            && ((result.command == "archive" && argument == "--period" && !result.period)
+                || (result.command == "migrate-backend" && argument == "--ack-seq" && !result.ack_seq))
+        )
         {
             const std::string_view text = arguments[++i];
             std::uint64_t value{};
@@ -133,7 +148,7 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
             {
                 return std::nullopt;
             }
-            result.period = value;
+            (result.command == "archive" ? result.period : result.ack_seq) = value;
         }
         else if (result.command == "archive" && i + 1 < arguments.size() && argument == "--output" && !result.output)
         {
@@ -143,7 +158,10 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
         {
             result.input = arguments[++i];
         }
-        else if (result.command == "restore" && argument == "--dry-run" && !result.dry_run)
+        else if (
+            (result.command == "restore" || result.command == "migrate-backend") && argument == "--dry-run"
+            && !result.dry_run
+        )
         {
             result.dry_run = true;
         }
@@ -154,6 +172,7 @@ std::optional<options> parse_arguments(std::span<char*> arguments)
         }
     }
     if ((result.command == "archive" && (!result.period || !result.output || result.output->empty()))
+        || (result.command == "migrate-backend" && (!result.destination || result.destination->empty()))
         || (result.command == "restore" && (!result.input || result.input->empty())))
     {
         return std::nullopt;
@@ -207,7 +226,7 @@ std::string service_names(const config::edge_config& configuration)
 
 int maintain_ledger(const options& opts)
 {
-    // The ledger validates its own binding. No TLS certificates, keys or live listeners are needed offline.
+    // Archive and restore only need the ledger binding. Migration also checks the new transport.
     const auto loaded = config::load(*opts.config_file);
     if (!loaded)
     {
@@ -218,6 +237,25 @@ int maintain_ledger(const options& opts)
     {
         std::println(stderr, "{} requires [accounting]", opts.command);
         return 1;
+    }
+    if (opts.command == "migrate-backend")
+    {
+        const auto next = config::load(*opts.destination);
+        if (!next)
+        {
+            print_problems(*opts.destination, next.error());
+            return 1;
+        }
+        const auto result = tau::edge::backend::migrate_backend(*loaded, *next, opts.ack_seq, opts.dry_run);
+        std::println(
+            "Backend migration {} (acknowledged_seq={}, pending_seq={}, records={}, cached_policy={})",
+            opts.dry_run ? "preview" : "complete",
+            result.acknowledged_seq,
+            result.pending_seq,
+            result.records,
+            result.cached_policy
+        );
+        return 0;
     }
     const auto& backend = loaded->backend;
     const auto url = backend && backend->enabled ? std::string_view(backend->url) : std::string_view{};
@@ -530,7 +568,7 @@ int main(int argc, char** argv)
             return 0;
         }
 #endif
-        if (opts->command == "archive" || opts->command == "restore")
+        if (opts->command == "archive" || opts->command == "restore" || opts->command == "migrate-backend")
         {
             return maintain_ledger(*opts);
         }

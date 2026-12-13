@@ -23,6 +23,7 @@ from pathlib import Path
 
 HOST = "127.0.0.1"
 KEY = secrets.token_hex(24).encode()
+NEW_KEY = secrets.token_hex(24).encode()
 PASSWORD = secrets.token_urlsafe(24)
 PAYLOAD = b"loopback through tauEDGE"
 PERIOD = 202612
@@ -48,6 +49,8 @@ class ControlPlane(HTTPServer):
     def __init__(self):
         super().__init__((HOST, 0), Backend)
         self.lock = threading.Lock()
+        self.key = KEY
+        self.prefix = "/api/v1"
         self.failure = None
         self.seen = set()
         self.registered = self.healthy = self.revalidated = self.retried = False
@@ -107,28 +110,31 @@ class Backend(BaseHTTPRequestHandler):
         require(abs(time.time() - int(stamp)) < 30, "stale request")
         require(re.fullmatch("[a-f0-9]{32}", nonce) and nonce not in self.server.seen, "invalid or reused nonce")
         message = "\n".join([self.command, self.path, stamp, nonce, hashlib.sha256(body).hexdigest()])
-        signature = hmac.new(KEY, message.encode(), "sha256").hexdigest()
+        signature = hmac.new(self.server.key, message.encode(), "sha256").hexdigest()
         require(hmac.compare_digest(signature, self.headers["X-Tau-Signature"]), "bad request signature")
         self.server.seen.add(nonce)
         request = body + bytes(self.headers)
-        require(PASSWORD.encode() not in request and KEY not in request, "leaked credential")
+        require(all(value not in request for value in (PASSWORD.encode(), KEY, NEW_KEY)), "leaked credential")
+        require(self.path.startswith(self.server.prefix + "/"), "unexpected backend destination")
+        path = self.path[len(self.server.prefix):]
         if self.command == "GET":
-            require(self.path == "/api/v1/edge/test/config" and not body, "unexpected GET")
+            require(path == "/edge/test/config" and not body, "unexpected GET")
             if "If-None-Match" in self.headers:
                 require(self.headers["If-None-Match"] == '"7"', "incorrect revision tag")
                 self.server.revalidated = True
                 return 304, None
+            require(not self.server.lost_seq, "migrated node could not use the encrypted policy cache")
             return 200, POLICY
         data = json.loads(body)
-        if self.path == "/api/v1/edge/register":
+        if path == "/edge/register":
             require(data["node"] == "test" and data["services"] == ["proxy"], "incorrect registration")
             self.server.registered = True
             return 204, None
-        if self.path == "/api/v1/edge/test/status":
+        if path == "/edge/test/status":
             require(data["revision"] == 7 and data["sync_ok"], "policy did not apply")
             self.server.healthy = True
             return 204, None
-        require(self.path == "/api/v1/edge/test/traffic", "unexpected POST")
+        require(path == "/edge/test/traffic", "unexpected POST")
         return self.server.traffic(data, body)
 
     def do_POST(self):
@@ -266,10 +272,13 @@ def exercise(binary, root, target, backend=None, recovering=False):
         cached = base64.b64decode(ledger()["policy_base64"], validate=True)
         require(cached, "missing policy cache")
         for data in (cached, state.read_bytes(), log.read_bytes()):
-            require(PASSWORD.encode() not in data and KEY not in data, "credential written in plaintext")
+            require(all(value not in data for value in (PASSWORD.encode(), KEY, NEW_KEY)), "credential written in plaintext")
         return ledger()["acknowledged_seq"]
     except Exception:
-        print(log.read_text(errors="replace").replace(PASSWORD, "[redacted]").replace(KEY.decode(), "[redacted]"))
+        message = log.read_text(errors="replace")
+        for secret in (PASSWORD, KEY.decode(), NEW_KEY.decode()):
+            message = message.replace(secret, "[redacted]")
+        print(message)
         raise
     finally:
         if proc.poll() is None:
@@ -277,7 +286,61 @@ def exercise(binary, root, target, backend=None, recovering=False):
             proc.wait(timeout=5)
 
 
-def configure(root, backend_port, period=None, listen_port=0):
+def migrate(binary, root, next_config, code, *flags):
+    (root / "next.toml").write_text(next_config, encoding="utf-8")
+    ledger = root / "usage.json"
+    before = ledger.read_bytes()
+    proc = subprocess.run([binary, "migrate-backend", "-c", "node.toml", "--to", "next.toml", *flags],
+                          cwd=root, capture_output=True, timeout=10)
+    output = proc.stdout + proc.stderr
+    after = ledger.read_bytes()
+    for secret in (PASSWORD.encode(), KEY, NEW_KEY):
+        require(secret not in output and secret not in after, "migration disclosed a credential")
+    require(proc.returncode == code, "unexpected migration result: " + output.decode(errors="replace"))
+    if code or "--dry-run" in flags:
+        require(before == after, "preview or rejection changed ledger")
+    else:
+        old, new = (json.loads(data)["data"] for data in (before, after))
+        require(old.pop("policy_base64") != new.pop("policy_base64"), "cache was not re-encrypted")
+        for value in (old, new):
+            del value["reporting_url_sha256"]
+        require(old == new, "migration changed accounting state")
+    return output
+
+
+def migrate_and_recover(binary, root, target, backend):
+    # Rotate the key after losing the receipt but before replaying the committed batch.
+    (root / "token.next").write_bytes(NEW_KEY)
+    current = root / "node.toml"
+    rotated = current.read_text().replace('token_file = "token"', 'token_file = "token.next"')
+    migrate(binary, root, rotated.replace("/api/v1/", "/api/v2/"), 1, "--dry-run")
+    migrate(binary, root, rotated, 1, "--ack-seq", str(backend.lost_seq))
+    preview = migrate(binary, root, rotated, 0, "--dry-run")
+    require(f"pending_seq={backend.lost_seq}".encode() in preview, "lost pending batch in preview")
+    migrate(binary, root, rotated, 0)
+    require(b"authenticate" in migrate(binary, root, rotated, 1), "old token could still open the cache")
+    with backend.lock:
+        backend.key = NEW_KEY
+    configure(root, backend.server_port, PERIOD, rotated=True)
+    exercise(binary, root, target, backend, recovering=True)
+    print("PASS key rotation with a pending batch and byte-identical replay under the new signature")
+    destination = current.read_text().replace("/api/v1/", "/api/v2/")
+    migrate(binary, root, destination, 1)
+    migrate(binary, root, destination, 1, "--ack-seq", str(backend.lost_seq - 1))
+    migrate(binary, root, destination, 0, "--dry-run")
+    migrate(binary, root, destination, 0, "--ack-seq", str(backend.lost_seq))
+    rejected_startup(binary, root, b"destination changed")
+    with backend.lock:
+        backend.prefix = "/api/v2"
+        backend.registered = backend.healthy = backend.revalidated = False
+    configure(root, backend.server_port, PERIOD, rotated=True, moved=True)
+    exercise(binary, root, target, backend, recovering=True)
+    print("PASS endpoint migration after reconciliation, authenticated restart and policy revalidation")
+
+
+def configure(root, backend_port, period=None, listen_port=0, *, rotated=False, moved=False):
+    token_file = "token.next" if rotated else "token"
+    prefix = "/api/v2" if moved else "/api/v1"
     billing = f"billing_period = {period}" if period is not None else ""
     (root / "node.toml").write_text(f"""
 [node]
@@ -289,8 +352,8 @@ checkpoint_interval = "100ms"
 {billing}
 [backend]
 enabled = true
-url = "http://127.0.0.1:{backend_port}/api/v1/"
-token_file = "token"
+url = "http://127.0.0.1:{backend_port}{prefix}/"
+token_file = "{token_file}"
 managed = ["users", "routes", "limits"]
 sync_interval = "60s"
 report_interval = "100ms"
@@ -346,8 +409,7 @@ def main():
                 configure(root, backend.server_port)
                 exercise(binary, root, target, backend)
                 print("PASS signed backend, managed SOCKS, routing, limits and traffic retry")
-                configure(root, backend.server_port, PERIOD)
-                exercise(binary, root, target, backend, recovering=True)
+                migrate_and_recover(binary, root, target, backend)
             if backend.failure:
                 raise backend.failure
             require(backend.charged(2), "duplicate traffic charge after restart")
@@ -356,10 +418,10 @@ def main():
             require(ack == backend.lost_seq, "durable receipt changed during offline restart")
             check_periods(root)
             print("PASS offline restart with encrypted cache, separate billing periods and clean SIGTERM shutdown")
-            configure(root, backend.server_port, 202611)
+            configure(root, backend.server_port, 202611, rotated=True, moved=True)
             rejected_startup(binary, root, b"billing period")
             # The echo server still occupies this port, so advancing the period must fail without a commit.
-            configure(root, backend.server_port, 202701, listen_port=target)
+            configure(root, backend.server_port, 202701, listen_port=target, rotated=True, moved=True)
             rejected_startup(binary, root, b"bind")
             print("PASS rollback and failed listener bind leave the ledger unchanged")
 

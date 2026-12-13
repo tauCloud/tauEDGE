@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import os
+import random
 import re
 import runpy
 import signal
@@ -270,10 +271,62 @@ os.execv(sys.argv[2], sys.argv[2:])
     check_state(CURRENT, usage(OLD), usage(CURRENT, 3))
 
 
+def history(binary, root, target):
+    state = root / "usage.json"
+    periods = [year * 100 + month for year in range(2024, 2027) for month in range(1, 13)]
+    live, archived = {}, {}
+
+    def check_rows():
+        snapshot = read_checked(state)
+        require([row["total"] for row in snapshot["rows"]] ==
+                [usage(p, live[p]) for p in sorted(live)], "historical usage mismatch")
+
+    def offline(command, *args, code=0):
+        before = state.read_bytes()
+        result = subprocess.run([binary, command, "-c", "node.toml", *args], cwd=root, capture_output=True, timeout=10)
+        test.check_private(result.stdout + result.stderr)
+        require(result.returncode == code, f"{command} unexpected exit {result.returncode}")
+        if code or "--dry-run" in args:
+            require(state.read_bytes() == before, "dry run or rejection modified the ledger")
+
+    for index, period in enumerate(periods):
+        configure(root, period)
+        live[period] = 1 + index % 3
+        with running(binary, root) as proxy, ExitStack() as stack:
+            for _ in range(live[period]):
+                test.socks(stack, proxy, target)
+        check_rows()
+    initial = state.read_bytes()
+    sequence = periods[:-1]
+    random.Random(42).shuffle(sequence)
+    for period in sequence:
+        offline("archive", "--period", str(period), "--output", f"{period}.json")
+        archived[period] = live.pop(period)
+        check_rows()
+
+    # A snapshot from before export must not accept a receipt from the future.
+    pruned = state.read_bytes()
+    state.write_bytes(initial)
+    offline("restore", "--input", f"{sequence[0]}.json", code=1)
+    state.write_bytes(pruned)
+    random.Random(113).shuffle(sequence)
+    for period in sequence:
+        filename = f"{period}.json"
+        offline("restore", "--input", filename, "--dry-run")
+        offline("restore", "--input", filename)
+        live[period] = archived.pop(period)
+        check_rows()
+        offline("restore", "--input", filename, code=1)
+    require(state.read_bytes() == initial, "history did not round-trip byte for byte")
+    print("PASS 36 billing periods, 72 sessions, 35 shuffled restores and stale backup rejection")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tauedge", type=Path)
-    parser.add_argument("--small-tmpfs", type=Path, help="private Linux tmpfs mount of at most 1 MiB")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--history", action="store_true", help="exercise 36 periods and restore in shuffled order")
+    mode.add_argument("--small-tmpfs", type=Path, help="private Linux tmpfs mount of at most 1 MiB")
     args = parser.parse_args()
     binary = args.tauedge.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="tauedge-archive-", dir=args.small_tmpfs) as tmp:
@@ -282,6 +335,9 @@ def main():
             thread = threading.Thread(target=echo.serve_forever, args=(0.05,), daemon=True)
             thread.start()
             try:
+                if args.history:
+                    history(binary, Path(tmp), echo.server_address[1])
+                    return
                 exercise(binary, Path(tmp), echo.server_address[1], args.small_tmpfs is not None)
             finally:
                 echo.shutdown()

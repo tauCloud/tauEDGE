@@ -360,14 +360,14 @@ struct ledger::storage
     {
         runtime,
         offline,
-        preview
+        existing
     };
 
     storage(fs::path path, std::string node_id, std::string_view reporting_url, access mode = access::runtime)
         : file(prepare(std::move(path), node_id, mode == access::runtime))
         , lock(
               fs::path(file) += ".lock",
-              mode == access::preview ? local_file::mode::editor : local_file::mode::lock,
+              mode == access::existing ? local_file::mode::editor : local_file::mode::lock,
               "ledger"
           )
     {
@@ -396,9 +396,9 @@ struct ledger::storage
         }
         if (first_start)
         {
-            if (mode == access::preview)
+            if (mode == access::existing)
             {
-                throw std::runtime_error("ledger: restore preview requires an initialized lock file");
+                throw std::runtime_error("ledger: offline operation requires an initialized lock file");
             }
             lock.write_and_sync("1");
         }
@@ -475,6 +475,63 @@ ledger::ledger(std::filesystem::path file, std::string node_id, std::string_view
 ledger::~ledger() = default;
 ledger::ledger(ledger&&) noexcept = default;
 ledger& ledger::operator=(ledger&&) noexcept = default;
+
+migration_result ledger::rebind(
+    fs::path file,
+    std::string node_id,
+    std::string_view source,
+    std::string_view destination,
+    std::optional<std::uint64_t> expected_seq,
+    bool preview,
+    const std::function<std::string(std::string)>& reseal
+)
+{
+    if (source.empty() || destination.empty())
+    {
+        throw std::invalid_argument("ledger: migration requires two enabled backends");
+    }
+    storage owner(std::move(file), std::move(node_id), source, storage::access::existing);
+    auto& state = owner.current;
+    if (expected_seq && *expected_seq != state.acknowledged_seq)
+    {
+        throw std::invalid_argument("ledger: last acknowledged sequence does not match");
+    }
+    if (source != destination)
+    {
+        if (!preview && !expected_seq)
+        {
+            throw std::invalid_argument("ledger: confirm the destination with --ack-seq before switching URLs");
+        }
+        if (state.pending_seq
+            || std::ranges::any_of(state.rows, [](const auto& row) { return counts(row.total) != row.acknowledged; }))
+        {
+            throw std::runtime_error("ledger: settle all traffic before switching URLs");
+        }
+        if (state.archive_receipts)
+        {
+            throw std::runtime_error("ledger: restore outstanding archives before switching URLs");
+        }
+        state.reporting_url_sha256 = checksum(destination);
+    }
+    const bool cached = !state.policy_base64.empty();
+    if (cached)
+    {
+        const auto encrypted = reseal(glz::read_base64(state.policy_base64));
+        if (encrypted.empty() || encrypted.size() > max_policy_bytes)
+        {
+            throw std::length_error("ledger: invalid re-encrypted policy size");
+        }
+        state.policy_base64 = glz::write_base64(encrypted);
+    }
+    const migration_result result{state.acknowledged_seq, state.pending_seq, state.rows.size(), cached};
+    footprint usage;
+    const auto text = serialize(state, usage);
+    if (!preview && (cached || source != destination))
+    {
+        publish(owner.file, text, "ledger");
+    }
+    return result;
+}
 
 std::size_t ledger::archive_period(
     fs::path file,
@@ -621,7 +678,7 @@ restore_preview ledger::preview_restore(
 )
 {
     input = absolute_path(std::move(input));
-    storage owner(std::move(file), std::move(node_id), reporting_url, storage::access::preview);
+    storage owner(std::move(file), std::move(node_id), reporting_url, storage::access::existing);
     const local_file source(input, local_file::mode::reader, "ledger archive");
     const auto [period, records] = merge_archive(owner.current, source);
     footprint usage;

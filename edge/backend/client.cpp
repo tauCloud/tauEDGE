@@ -103,7 +103,94 @@ std::string etag(std::uint64_t revision)
 {
     return std::format("\"{}\"", revision);
 }
+
+struct policy_cipher
+{
+    policy_cipher(const config::edge_config& local, std::string_view token)
+        : key(crypto::hmac(crypto::hash::sha256, pace::as_bytes(token), pace::as_bytes("tauedge/policy-cache/v1")))
+        , aad(local.node.id + "\n" + local.backend->url)
+    {
+    }
+
+    // A different node, backend URL or token cannot load this cache. Only ciphertext reaches disk.
+    std::string seal(const policy& document) const
+    {
+        auto json = encode(document);
+        using crypto::aead;
+        std::string bytes(aead::nonce_size, '\0');
+        bytes += json;
+        bytes.resize(bytes.size() + aead::tag_size);
+        auto packet = std::as_writable_bytes(std::span(bytes));
+        auto nonce = packet.first<aead::nonce_size>();
+        crypto::random_bytes(nonce);
+        aead cipher(crypto::cipher::aes_256_gcm, crypto::direction::encrypt, key);
+        cipher.seal(nonce, pace::as_bytes(aad), packet.subspan(nonce.size()));
+        return bytes;
+    }
+
+    policy open(std::string bytes, const std::vector<std::string>& managed) const
+    {
+        using crypto::aead;
+        auto packet = std::as_writable_bytes(std::span(bytes));
+        aead cipher(crypto::cipher::aes_256_gcm, crypto::direction::decrypt, key);
+        if (packet.size() <= aead::nonce_size + aead::tag_size
+            || !cipher.open(packet.first<aead::nonce_size>(), pace::as_bytes(aad), packet.subspan(aead::nonce_size)))
+        {
+            throw std::runtime_error("cannot authenticate the cached backend policy");
+        }
+        return parse_policy(
+            std::string_view(bytes).substr(aead::nonce_size, bytes.size() - aead::nonce_size - aead::tag_size),
+            managed
+        );
+    }
+
+    crypto::secret_buffer key;
+    std::string aad;
+};
 } // namespace
+
+migration_result migrate_backend(
+    const config::edge_config& current,
+    const config::edge_config& next,
+    std::optional<std::uint64_t> expected_seq,
+    bool preview
+)
+{
+    if (!current.accounting || !current.backend || !current.backend->enabled || !next.backend || !next.backend->enabled)
+    {
+        throw std::invalid_argument("migration requires accounting and enabled backends");
+    }
+    auto allowed = current;
+    allowed.backend->url = next.backend->url;
+    allowed.backend->token_file = next.backend->token_file;
+    allowed.backend->ca_file = next.backend->ca_file;
+    if (allowed != next)
+    {
+        throw std::invalid_argument("migration may only change backend.url, token_file and ca_file");
+    }
+    const auto old_token = read_token(*current.backend);
+    const auto new_token = read_token(*next.backend);
+    if (current.backend->url == next.backend->url && old_token == new_token)
+    {
+        throw std::invalid_argument("migration requires a new token or URL");
+    }
+    validate_base_url(next.backend->url);
+    (void)transport(next.backend->url, new_token, read_ca(*next.backend));
+    return ledger::rebind(
+        current.accounting->state_file,
+        current.node.id,
+        current.backend->url,
+        next.backend->url,
+        expected_seq,
+        preview,
+        [&](std::string bytes)
+        {
+            const auto document = policy_cipher(current, old_token).open(std::move(bytes), current.backend->managed);
+            (void)overlay(next, document);
+            return policy_cipher(next, new_token).seal(document);
+        }
+    );
+}
 
 void check_settings(const config::backend_config& settings)
 {
@@ -127,8 +214,7 @@ struct client::impl
             const auto& settings = *local.backend;
             managed = settings.managed;
             auto token = read_token(settings);
-            key = crypto::hmac(crypto::hash::sha256, pace::as_bytes(token), pace::as_bytes("tauedge/policy-cache/v1"));
-            aad = local.node.id + "\n" + settings.url;
+            cipher.emplace(local, token);
             http.emplace(settings.url, std::move(token), read_ca(settings));
         }
         // Android NDK r28's libc++ lacks jthread. Start last, after all fallible
@@ -142,55 +228,13 @@ struct client::impl
         worker.join();
     }
 
-    // A different node, backend URL or token cannot load this cache. Only ciphertext reaches disk.
-    std::string seal(const policy& document) const
-    {
-        auto json = encode(document);
-        using crypto::aead;
-        std::string bytes(aead::nonce_size, '\0');
-        bytes += json;
-        bytes.resize(bytes.size() + aead::tag_size);
-        auto packet = std::as_writable_bytes(std::span(bytes));
-        auto nonce = packet.first<aead::nonce_size>();
-        crypto::random_bytes(nonce);
-        aead cipher(crypto::cipher::aes_256_gcm, crypto::direction::encrypt, key);
-        cipher.seal(nonce, pace::as_bytes(aad), packet.subspan(nonce.size()));
-        return bytes;
-    }
-
-    std::optional<policy> cache() const
-    {
-        if (managed.empty())
-        {
-            return {};
-        }
-        auto bytes = journal.policy();
-        if (bytes.empty())
-        {
-            return {};
-        }
-        using crypto::aead;
-        auto packet = std::as_writable_bytes(std::span(bytes));
-        aead cipher(crypto::cipher::aes_256_gcm, crypto::direction::decrypt, key);
-        if (packet.size() <= aead::nonce_size + aead::tag_size
-            || !cipher.open(packet.first<aead::nonce_size>(), pace::as_bytes(aad), packet.subspan(aead::nonce_size)))
-        {
-            throw std::runtime_error("cannot authenticate the cached backend policy");
-        }
-        return parse_policy(
-            std::string_view(bytes).substr(aead::nonce_size, bytes.size() - aead::nonce_size - aead::tag_size),
-            managed
-        );
-    }
-
     ledger journal;
     std::uint64_t period;
     bool active = false;
     std::string prefix;
     std::vector<std::string> managed;
     std::optional<transport> http;
-    crypto::secret_buffer key;
-    std::string aad;
+    std::optional<policy_cipher> cipher;
     pace::io_context storage;
     std::thread worker;
 };
@@ -220,7 +264,16 @@ void client::activate()
 
 std::optional<policy> client::cached_policy() const
 {
-    return state_->cache();
+    if (state_->managed.empty())
+    {
+        return {};
+    }
+    auto bytes = state_->journal.policy();
+    if (bytes.empty())
+    {
+        return {};
+    }
+    return state_->cipher->open(std::move(bytes), state_->managed);
 }
 
 pace::task<void> client::checkpoint(const session_registry& sessions)
@@ -324,7 +377,7 @@ pace::task<void> client::persist(const policy& applied)
         state_->storage,
         [owner = state_.get(), document = applied]() -> pace::task<void>
         {
-            owner->journal.set_policy(owner->seal(document));
+            owner->journal.set_policy(owner->cipher.value().seal(document));
             co_return;
         }
     );

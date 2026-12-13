@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,6 +20,14 @@ struct traffic_batch
     std::vector<traffic_record> records;
 
     friend bool operator==(const traffic_batch&, const traffic_batch&) = default;
+};
+
+struct migration_result
+{
+    std::uint64_t acknowledged_seq;
+    std::uint64_t pending_seq;
+    std::size_t records;
+    bool cached_policy;
 };
 
 struct restore_preview
@@ -40,6 +49,18 @@ public:
     ledger& operator=(ledger&&) noexcept;
     ledger(const ledger&) = delete;
     ledger& operator=(const ledger&) = delete;
+
+    /// Authenticate and re-encrypt any cached policy while holding the exclusive ledger lock.
+    /// A destination change additionally requires a fully reconciled ledger.
+    [[nodiscard]] static migration_result rebind(
+        std::filesystem::path file,
+        std::string node_id,
+        std::string_view source,
+        std::string_view destination,
+        std::optional<std::uint64_t> expected_seq,
+        bool preview,
+        const std::function<std::string(std::string)>& reseal
+    );
 
     /// Offline only. Export an entire past period to a new file, then remove its rows from the ledger.
     /// Period zero selects legacy cumulative records. The reporting destination must match exactly.

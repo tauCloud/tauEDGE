@@ -83,6 +83,66 @@ std::string change_field(std::string text, std::string_view before, std::string_
 }
 } // namespace
 
+TEST_CASE("ledger migration holds the exclusive lock and never creates a missing ledger")
+{
+    temp_directory dir;
+    const auto path = dir.path() / "state.json";
+    auto rebind = [&](bool preview) { return ledger::rebind(path, "node", "old", "new", 0, preview, {}); };
+    CHECK_THROWS((void)rebind(true));
+    CHECK_THROWS((void)rebind(false));
+    CHECK_FALSE(fs::exists(path));
+    CHECK_FALSE(fs::exists(dir.path() / "state.json.lock"));
+    {
+        ledger active(path, "node", "old");
+        CHECK_THROWS((void)rebind(true));
+        CHECK_THROWS((void)rebind(false));
+    }
+    const auto initial = contents(path);
+    CHECK_FALSE(rebind(true).cached_policy);
+    CHECK(contents(path) == initial);
+    CHECK(rebind(false).acknowledged_seq == 0);
+    CHECK_THROWS((void)ledger(path, "node", "old"));
+    CHECK_NOTHROW((void)ledger(path, "node", "new"));
+}
+
+TEST_CASE("ledger migration prevents orphaning usage and receipts while allowing a same-URL key change")
+{
+    temp_directory dir;
+    const auto path = dir.path() / "state.json";
+    const auto archive = dir.path() / "past.json";
+    const traffic_record row{"team", "phone", "a", "alice", 1, 100, 200};
+    {
+        ledger state(path, "node", "old");
+        state.set_policy("original");
+        state.checkpoint({row});
+    }
+    auto move = [&](std::uint64_t seq)
+    { return ledger::rebind(path, "node", "old", "new", seq, false, [](std::string) { return "new"; }); };
+    const auto unreported = contents(path);
+    CHECK_THROWS((void)move(0)); // Not yet included in a batch.
+    CHECK(contents(path) == unreported);
+    {
+        ledger state(path, "node", "old");
+        REQUIRE(state.pending());
+        REQUIRE(state.acknowledge(1));
+        state.set_billing_period(1);
+    }
+    REQUIRE(ledger::archive_period(path, "node", "old", 0, archive) == 1);
+    const auto before = contents(path);
+    CHECK_THROWS((void)move(1));
+    CHECK_THROWS((void)ledger::rebind(path, "node", "old", "old", 1, false, [](std::string) { return std::string{}; }));
+    CHECK(contents(path) == before);
+    const auto rotated =
+        ledger::rebind(path, "node", "old", "old", 1, false, [](std::string data) { return data + " rotated"; });
+    CHECK(rotated.cached_policy);
+    REQUIRE(ledger::restore_period(path, "node", "old", archive) == 1);
+    REQUIRE(move(1).records == 1);
+    ledger migrated(path, "node", "new");
+    CHECK(migrated.totals() == std::vector{row});
+    CHECK_FALSE(migrated.pending());
+    CHECK(migrated.policy() == "new");
+}
+
 TEST_CASE("ledger: in-flight deltas survive later snapshots, policy changes and restarts")
 {
     temp_directory dir;

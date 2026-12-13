@@ -213,6 +213,34 @@ TEST_CASE("backend policy: cached credentials are encrypted and bound to the tok
         backend::client client(local);
         CHECK(client.cached_policy() == remote);
     }
+    SUBCASE("migration preserves the node, the ledger location and the delegated scope")
+    {
+        auto next = local;
+        next.backend->token_file = dir.write("next", "local-test-key-2").string();
+        SUBCASE("identity")
+        {
+            next.node.id = "other";
+        }
+        SUBCASE("state file")
+        {
+            next.accounting->state_file += ".new";
+        }
+        SUBCASE("managed")
+        {
+            next.backend->managed.clear();
+        }
+        SUBCASE("disabled")
+        {
+            next.backend->enabled = false;
+        }
+        SUBCASE("identity unchanged but secret also unchanged")
+        {
+            next.backend->token_file = local.backend->token_file;
+        }
+        CHECK_THROWS((void)backend::migrate_backend(local, next, {}, false));
+        CHECK(backend::client(local).cached_policy() == remote);
+        return;
+    }
     SUBCASE("different backend")
     {
         local.backend->url = "https://other.invalid";

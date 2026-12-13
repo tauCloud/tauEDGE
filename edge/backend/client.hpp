@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include <edge/backend/ledger.hpp>
 #include <edge/backend/policy.hpp>
 #include <edge/core/sessions.hpp>
 
@@ -27,6 +28,14 @@ struct heartbeat
 
 /// Validate the URL and read the local credential material without touching the ledger or making a request.
 void check_settings(const config::backend_config& settings);
+
+/// Offline migration within the same logical control plane. Neither configuration is modified.
+[[nodiscard]] migration_result migrate_backend(
+    const config::edge_config& current,
+    const config::edge_config& next,
+    std::optional<std::uint64_t> expected_seq,
+    bool preview
+);
 
 /// One per node with [accounting]. Without an enabled [backend] only local checkpointing is active.
 /// The storage context serializes disk work independently of listener I/O. The node owns all network tasks.
