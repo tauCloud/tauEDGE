@@ -156,7 +156,8 @@ std::expected<std::vector<std::byte>, child_send_error> psk_responder::seal_ip(b
     {
         return std::unexpected(child_send_error::invalid_packet);
     }
-    auto result = child_->outbound.seal(packet, next_header(*policy_));
+    auto& active = previous_ && previous_->send ? previous_->child : *child_;
+    auto result = active.outbound.seal(packet, next_header(*policy_));
     if (!result)
     {
         return std::unexpected(
@@ -173,11 +174,17 @@ std::optional<std::vector<std::byte>> psk_responder::open_ip(bytes packet)
     {
         return std::nullopt;
     }
-    auto decoded = child_->inbound.open(packet);
+    const bool old =
+        previous_ && packet.size() >= 4 && detail::load_be<std::uint32_t>(packet, 0) == previous_->responder_spi;
+    auto decoded = (old ? previous_->child : *child_).inbound.open(packet);
     if (!decoded || decoded->next_header != next_header(*policy_)
         || !permitted(decoded->payload, policy_->initiator_ip, policy_->responder_ip))
     {
         return std::nullopt;
+    }
+    if (previous_ && !old)
+    {
+        previous_->send = false;
     }
     return std::move(decoded->payload);
 }

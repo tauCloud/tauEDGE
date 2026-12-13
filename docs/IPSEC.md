@@ -23,7 +23,7 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 - `responder_id` 和各设备的 `key_id` 是互不相同的 `ID_KEY_ID`。每个 `[[ikev2.peers]]` 只配置一个单播主机地址，`partner` 填同账号另一设备的 `device_id`，双方必须互相指定且地址族相同。允许 1 至 128 对设备。只转发通过身份、源地址和目标地址校验的包。与 WireGuard 使用独立转发表，不接系统 TUN、Gateway 或互联网出口。
 - `psk_file` 相对声明它的配置文件解析。去掉一处行尾换行后，按原始 32 至 256 字节使用，不解码十六进制文本，不允许内嵌换行或 NUL。原路径更新后，用 `SIGHUP` 或已签名的本机管理重载请求生效。任一密钥无效、重复或占用另一设备当前的密钥，整次更新失败。成功轮换会清理未完成的握手和换钥设备的旧会话，其余设备保留会话和回放窗。修改路径、监听、身份、设备表或其他 IKE 配置均须重启。
 - `aes_bits` 选择 128 或 256 位 AES-GCM-16，`mtu` 为内层包上限，范围 1280 至 65467。示例使用 256 位和 1400 字节。待认证握手保留 15 秒，每个源 IP 最多 8 个，节点共 64 个。初始交换按每秒 16 次补充、突发 64 次限流。IKE 数据最多 8192 字节，不含零标记。
-- `idle_timeout` 和 `lifetime` 均为 1 秒至 24 小时，后者不得更短。新通过校验的 ESP 和非重传保活请求刷新空闲期限。硬期限或 ESP 出站序号耗尽后须重新握手。PSK 文件轮换与协议内在线换钥是两种操作，当前未实现后者。删除 Child SA 后不能继续转发，删除 IKE SA 后仅为完全相同的删除重传短暂保留响应。
+- `idle_timeout` 和 `lifetime` 均为 1 秒至 24 小时，后者不得更短。新通过校验的 ESP 和非重传保活请求刷新空闲期限。硬期限或 ESP 出站序号耗尽后须重新握手。已支持对端发起的 ESP Child SA 在线换钥。替换 PSK 文件仍会撤销受影响的会话。删除 Child SA 后不能继续转发，删除 IKE SA 后仅为完全相同的删除重传短暂保留响应。
 
 ## 收发报文
 
@@ -66,7 +66,16 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 - 只支持隧道模式。地址为网络字节序的 4 或 16 字节，必须同族且不同。拒绝未指定地址、回环、组播和映射的 IPv4 地址等。ESP SPI 各为 256 至 0xffffffff，调用方保证本端入站 SPI 在有效期内唯一。请求携带发起方的入站 SPI，响应填写响应方的入站 SPI。`initiator_spi` 为 0 时，从已验证身份的请求中读取该值，仍会拒绝报文中小于 256 的 SPI。非零时必须精确匹配。两方向分别使用独立密钥。
 - ESP 选择首个包含以下变换且 SPI 符合策略的提案，要求 `ENCR_AES_GCM_16`（TV Key Length 为策略指定的 128 或 256 位）和 `NO_ESN`。使用所选提案的发起方 SPI，回复本端分配的 SPI。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。不接受网段、多个选择器或自动缩小范围。选择器不匹配返回 `TS_UNACCEPTABLE`。
 - 身份和策略均通过时，响应中附带选中的 `SA, TSi, TSr`。首次安装后，逐字节重传只取回缓存，不重置序号或回放窗。`seal_ip(packet)` 检查响应方到发起方的地址后封装 ESP，`open_ip(packet)` 验证 ESP 和回放窗，再核对内层协议及发起方到响应方的地址。收发均只接受直接承载 TCP、UDP 或 ICMP 的未分片 IP 报文，拒绝 IPv4 选项和 IPv6 扩展头。检查 IP 长度、IPv4 头校验和及基本传输层长度，传输层校验和留给协议栈。
-- `open_ip` 遇到无效输入返回空值。`seal_ip` 返回 `not_established`、`invalid_packet`、`packet_too_large` 或 `rekey_required` 时不得发送。调用方控制实际路径 MTU、有效期和流量上限。需要换钥时须停止使用旧实例并重新握手，尚不支持在线换钥。
+- `open_ip` 遇到无效输入返回空值。`seal_ip` 返回 `not_established`、`invalid_packet`、`packet_too_large` 或 `rekey_required` 时不得发送。调用方控制实际路径 MTU、有效期和流量上限。对端应在出站序号耗尽前主动发起换钥。
+
+## ESP Child SA 在线换钥
+
+`respond_rekey(request, new_inbound_spi)` 接受已认证的原发起方发来的 `CREATE_CHILD_SA`。按 [RFC 7296 §1.3.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.3.3) 处理 `N(REKEY_SA), SA, Ni, TSi, TSr`，不进行额外 DH。通知携带发起方旧的入站 ESP SPI，提案需提供不同的新 SPI。沿用协商的算法和单主机选择器，不能扩大授权范围。错误 SPI、不可用提案和选择器不匹配不会替换旧密钥。
+
+- 节点为新入站方向分配未使用的 SPI，生成 32 字节随机数，使用本次交换的两份新随机数和原 IKE SA 的 `SK_d` 派生两方向密钥。消息 ID 与 `INFORMATIONAL` 共用，重传返回原响应，不重装密钥或重置回放窗。
+- 按 [RFC 7296 §2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8) 保留新旧两对 ESP 状态。收到通过验证的新版 ESP、收到旧 Child 删除请求或节点等待 30 秒后，出站使用新密钥。切换后迟到的旧包不能让出站回退。每个方向的旧状态在旧 Child 删除或 30 秒期限到达时释放。
+- 直接使用库时，调用方应在 `child_rekeyed` 时登记新 SPI，收到 `previous_child_deleted` 时移除旧映射。若旧 SA 未被删除，调用方需在宽限期结束时调用 `retire_previous()` 并移除映射。旧状态未退役时再次请求换钥会收到 `TEMPORARY_FAILURE`。
+- 只替换 ESP，原 IKE SA 的硬期限保持不变。暂不支持重新协商 IKE SA、额外 DH、主动发起换钥或并行建立多对 Child SA。
 
 ## 存活探测与删除
 
@@ -88,7 +97,7 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 1. 调用方先核对 IKE 提案、密钥位数、DH 组及对端公钥。按组规范验证并编码共享秘密，保留必要的前导零。库只检查共享秘密非全零且长度在 16 至 1024 字节之间。双方 Nonce 均使用去掉载荷头的 16 至 256 字节，两个 SPI 均须非零。
 2. 调用 `derive_ike_keys(cipher, exchange)`，其中 `cipher` 明确选择 `aes_gcm_16::aes_128` 或 `aes_gcm_16::aes_256`。按 [RFC 7296 §2.14](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.14) 计算 `SKEYSEED = prf(Ni | Nr, g^ir)`，再用 `Ni | Nr | SPIi | SPIr` 扩展。SPI 按网络字节序拼接。此组合下 [prf+](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.13) 与 [HKDF-Expand](https://www.rfc-editor.org/rfc/rfc5869.html#section-2.3) 的 HMAC 迭代相同，不再执行 Extract。
 3. 输出按顺序为 `SK_d`、`SK_ei`、`SK_er`、`SK_pi`、`SK_pr`。按 [RFC 5282 §7.1](https://www.rfc-editor.org/rfc/rfc5282.html#section-7.1)，两个加密密钥各含 4 字节盐，完整性密钥长度为零，其余密钥各 32 字节。中间值和结果用 PACE 的 `secret_buffer` 保存，调用方负责清理自己持有的输入秘密。
-4. **双方身份认证成功，并确认 Child SA 提案和流量选择器后**，用协商的 ESP 算法、`SK_d` 和原始随机数调用 `derive_first_child_keys(cipher, sk_d, ni, nr)`。按 [RFC 7296 §2.17](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.17) 依次得到发起方向响应方和反方向的 ESP KEYMAT。仅用于首次 Child SA。收到重传时不得重新安装相同密钥或重置序号。
+4. **双方身份认证成功，并确认 Child SA 提案和流量选择器后**，用协商的 ESP 算法、`SK_d` 和原始随机数调用 `derive_first_child_keys(cipher, sk_d, ni, nr)`。按 [RFC 7296 §2.17](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.17) 依次得到发起方向响应方和反方向的 ESP KEYMAT。无额外 DH 的在线换钥使用同一派生函数，传入本次交换的新随机数。收到重传时不得重新安装相同密钥或重置序号。
 
 ## 验证与后续
 
@@ -104,6 +113,6 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 go run scripts/ikev2-interop/main.go /path/to/tauedge
 ```
 
-[联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD 和两类删除。IPv4 另检查 2 秒空闲过期、仅删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。若本机没有 IPv6 回环，脚本会显示跳过 IPv6 的原因。Linux 和 macOS 无需 TUN 或管理员权限。
+[联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD、在线 Child 换钥和两类删除。IPv4 另检查 2 秒空闲过期、换钥后丢失删除请求时的 30 秒退役、删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。若本机没有 IPv6 回环，脚本会显示跳过 IPv6 的原因。Linux 和 macOS 无需 TUN 或管理员权限。
 
-待实现更多密码套件、网段选择器、证书和 EAP、在线换钥、主动保活与存活探测、MOBIKE 及扩展序号。尚需使用标准 VPN 客户端和服务端分别完成互通验收。
+待实现更多密码套件、网段选择器、证书和 EAP、IKE SA 在线换钥、主动保活与存活探测、MOBIKE 及扩展序号。尚需使用标准 VPN 客户端和服务端分别完成互通验收。

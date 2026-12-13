@@ -722,6 +722,77 @@ packet informational(sk_sender& sender, std::uint32_t id, bytes body = {})
     return sender.seal(fields, std::array{payload_view{payload_type::delete_sa, body}}).value();
 }
 
+TEST_CASE("IKEv2 Child rekey: authenticate, reject stale SPIs, bound overlap and share control message IDs")
+{
+    psk_responder server(aes_gcm_16::aes_128, spi_r, peer, ipv4_policy);
+    const auto client = start_exchange(server);
+    sk_sender sender(client.keys.sk_ei);
+    const auto proof = make_psk_auth(psk, {client.request, client.nr(), client.keys.sk_pi, idi});
+    REQUIRE(server.respond_auth(sender.seal(request_fields, auth_request(idi, proof)).value()));
+    REQUIRE(server.has_child());
+    const auto replace = [&](std::uint32_t id, std::string_view source, std::string_view target, int length = 16)
+    {
+        const auto notify = hex(source);
+        auto offer = child;
+        std::ranges::copy(hex(target), offer.begin() + 8);
+        const packet fresh(length, std::byte{7});
+        const std::array payloads{
+            payload_view{payload_type::notify, notify},
+            payload_view{payload_type::sa, offer},
+            payload_view{payload_type::nonce, fresh},
+            payload_view{payload_type::tsi, tsi},
+            payload_view{payload_type::tsr, tsr}
+        };
+        return sender.seal({spi_i, spi_r, exchange_type::create_child_sa, true, false, id}, payloads).value();
+    };
+    constexpr auto old = "0304400901020304";
+    constexpr auto next = "0304400905060708";
+    constexpr auto local = 0x55667788u;
+    CHECK_FALSE(server.respond_rekey(replace(2, old, "05060708", 15), local));
+    CHECK_FALSE(server.respond_rekey(replace(2, old, "05060708", 257), local));
+    CHECK_FALSE(server.respond_rekey(replace(2, old, "05060708"), 255));
+    CHECK_FALSE(server.respond_rekey(replace(3, old, "05060708"), local));
+    const auto rejection = [&](const packet& request, std::string_view expected)
+    {
+        const auto result = server.respond_rekey(request, local);
+        REQUIRE(result);
+        CHECK(result->event == handshake_event::none);
+        const auto response = open_sk(client.keys.sk_er, result->packet);
+        REQUIRE(response);
+        REQUIRE(response->view().payloads.size() == 1);
+        CHECK(response->view().payloads[0].type == payload_type::notify);
+        CHECK(std::ranges::equal(response->view().payloads[0].body, hex(expected)));
+    };
+    rejection(replace(2, next, "05060708"), "0304002c05060708");
+    rejection(replace(3, old, "01020304"), "0000000e");
+    const auto request = replace(4, old, "05060708");
+    const auto accepted = server.respond_rekey(request, local);
+    REQUIRE(accepted);
+    CHECK(accepted->event == handshake_event::child_rekeyed);
+    CHECK_FALSE(server.respond_informational(request));
+    const auto repeat = server.respond_rekey(request, local + 1);
+    REQUIRE(repeat);
+    CHECK(repeat->retransmission);
+    CHECK(repeat->event == handshake_event::none);
+    CHECK_FALSE(server.respond_informational(informational(sender, 4)));
+    const auto busy = replace(5, next, "090a0b0c");
+    const auto result = server.respond_rekey(busy, local + 1);
+    REQUIRE(result);
+    const auto opened = open_sk(client.keys.sk_er, result->packet);
+    REQUIRE(opened);
+    REQUIRE(opened->view().payloads.size() == 1);
+    CHECK(std::ranges::equal(opened->view().payloads[0].body, hex("0000002b")));
+    server.retire_previous();
+    CHECK_FALSE(server.respond_rekey(request, local + 1));
+    const auto second = server.respond_rekey(replace(6, next, "090a0b0c"), local + 1);
+    REQUIRE(second);
+    CHECK(second->event == handshake_event::child_rekeyed);
+    const auto removed = server.respond_informational(informational(sender, 7, hex("0304000105060708")));
+    REQUIRE(removed);
+    CHECK(removed->event == handshake_event::previous_child_deleted);
+    CHECK(server.has_child());
+}
+
 TEST_CASE("IKEv2 shared listener: ID hint has no authority, exact binding, dynamic SPI and authenticated control")
 {
     psk_responder server(aes_gcm_16::aes_128, spi_r);

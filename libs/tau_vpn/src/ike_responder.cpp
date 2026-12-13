@@ -343,6 +343,7 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request)
     keys_.sk_ei = std::move(keys.sk_ei);
     if (selected)
     {
+        keys_.sk_d = std::move(keys.sk_d);
         policy_->initiator_spi = selected->initiator_spi;
     }
     child_ = std::move(next);

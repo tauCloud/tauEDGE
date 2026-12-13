@@ -28,6 +28,7 @@ constexpr std::size_t max_pending = 64;
 constexpr std::size_t max_ike = 8192;
 constexpr auto handshake_timeout = 15s;
 constexpr auto reply_retention = 15s;
+constexpr auto rekey_overlap = 30s;
 
 template <class T>
 T allocate_spi(const auto& used, T minimum)
@@ -82,6 +83,8 @@ struct session
     phase status = phase::pending;
     std::size_t device = 0;
     std::uint32_t inbound_spi = 0;
+    std::uint32_t previous_spi = 0;
+    time_point previous_until{};
 
     ikev2_server::output reply(const ike::handshake_reply& response) const
     {
@@ -132,10 +135,21 @@ struct ikev2_server::state
         return {config.cipher, 0, spi, device.address, config.peers[device.partner].address};
     }
 
+    void retire_previous(session& entry)
+    {
+        if (entry.previous_spi)
+        {
+            inbound.erase(entry.previous_spi);
+            entry.previous_spi = 0;
+            entry.responder.retire_previous();
+        }
+    }
+
     void unlink(session& entry)
     {
         if (entry.status == phase::active)
         {
+            retire_previous(entry);
             inbound.erase(entry.inbound_spi);
             current[entry.device] = 0;
         }
@@ -147,6 +161,10 @@ struct ikev2_server::state
         {
             if (it->second.expires > now)
             {
+                if (it->second.previous_spi && it->second.previous_until <= now)
+                {
+                    retire_previous(it->second);
+                }
                 ++it;
                 continue;
             }
@@ -300,11 +318,37 @@ struct ikev2_server::state
         {
             return authenticate(entry, header.responder_spi, packet, now);
         }
+        if (entry.previous_spi && entry.previous_until <= now)
+        {
+            retire_previous(entry);
+        }
+        if (header.exchange == ike::exchange_type::create_child_sa && entry.status == phase::active)
+        {
+            const auto spi = allocate_spi(inbound, std::uint32_t{256});
+            if (auto response = entry.responder.respond_rekey(packet, spi))
+            {
+                if (response->event == ike::handshake_event::child_rekeyed)
+                {
+                    entry.previous_spi = entry.inbound_spi;
+                    entry.previous_until = now + rekey_overlap;
+                    entry.inbound_spi = spi;
+                    inbound.emplace(spi, header.responder_spi);
+                    entry.expires = std::min(entry.hard_expiry, now + config.idle);
+                }
+                return entry.reply(*response);
+            }
+            return {};
+        }
         if (header.exchange == ike::exchange_type::informational && entry.status != phase::pending)
         {
             if (auto response = entry.responder.respond_informational(packet))
             {
-                if (response->event != ike::handshake_event::none)
+                if (response->event == ike::handshake_event::previous_child_deleted)
+                {
+                    retire_previous(entry);
+                    entry.expires = std::min(entry.hard_expiry, now + config.idle);
+                }
+                else if (response->event != ike::handshake_event::none)
                 {
                     unlink(entry);
                     entry.status = phase::retired;
@@ -336,6 +380,10 @@ struct ikev2_server::state
         {
             return {};
         }
+        if (source.previous_spi && source.previous_until <= now)
+        {
+            retire_previous(source);
+        }
         const auto plain = source.responder.open_ip(frame.packet);
         if (!plain || plain->size() > config.mtu)
         {
@@ -353,6 +401,10 @@ struct ikev2_server::state
             return {};
         }
         auto& recipient = dest->second;
+        if (recipient.previous_spi && recipient.previous_until <= now)
+        {
+            retire_previous(recipient);
+        }
         auto sealed = recipient.responder.seal_ip(*plain);
         if (!sealed)
         {
@@ -392,7 +444,8 @@ std::size_t ikev2_server::session_count() const noexcept
 
 std::size_t ikev2_server::active_count() const noexcept
 {
-    return state_->inbound.size();
+    // During rekey two ESP SPIs can refer to the same active device.
+    return std::ranges::count_if(state_->current, [](auto spi) { return spi != 0; });
 }
 
 void ikev2_server::expire(clock::time_point now)

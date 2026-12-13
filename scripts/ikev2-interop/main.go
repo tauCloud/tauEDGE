@@ -127,7 +127,7 @@ func address(loopback string, host byte) net.IP {
 type client struct {
 	conn                       *net.UDPConn
 	ip, target                 []byte
-	spis, tx, rx               []byte
+	spis, tx, rx, skD          []byte
 	authRequest, authResponse  []byte
 	txSPI, rxSPI, txKey, rxKey []byte
 	sequence, received         uint32
@@ -218,7 +218,7 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	check(err)
 	nonces := join(nonce, nr)
 	material := expand(mac(nonces, dh), join(nonces, c.spis), 168)
-	c.tx, c.rx = material[32:68], material[68:104]
+	c.skD, c.tx, c.rx = material[:32], material[32:68], material[68:104]
 	idi, idr := join([]byte{11, 0, 0, 0}, []byte(id)), join([]byte{11, 0, 0, 0}, []byte("edge"))
 	auth := proof(psk, init, nr, material[104:136], idi)
 	c.rxSPI = random(4)
@@ -251,6 +251,48 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 		"wrong responder AUTH, Child SA or selectors")
 	child := expand(material[:32], nonces, 72)
 	c.txKey, c.rxKey = child[:36], child[36:]
+}
+
+// Exercise replacement independently of the C++ codec. Change only the Child
+// SPI and keys, keeping the authenticated IKE session and its message counter.
+func (c *client) rekey(id uint32, wrongSelector bool) []byte {
+	ni := random(32)
+	spi := random(4)
+	spi[0] |= 128
+	for bytes.Equal(spi, c.rxSPI) {
+		spi = random(4)
+		spi[0] |= 128
+	}
+	proposal := func(v []byte) []byte {
+		return join(unhex("0000002001030402"), v, unhex("0300000c01000014800e01000000000805000000"))
+	}
+	dst := c.target
+	if wrongSelector {
+		dst = c.ip
+	}
+	selectors := join(payload(45, selector(c.ip)), payload(0, selector(dst)))
+	body := join(payload(33, join(unhex("03044009"), c.rxSPI)), payload(40, proposal(spi)), payload(44, ni), selectors)
+	request := c.sk(36, id, 41, body)
+	bad := bytes.Clone(request)
+	bad[len(bad)-1] ^= 1
+	c.write(join(u32(0), bad))
+	c.expectSilence()
+	reply := c.ike(request)
+	must(bytes.Equal(c.ike(request), reply), "rekey retransmission changed")
+	if wrongSelector {
+		must(bytes.Equal(c.openSK(reply, 36, id, 41), payload(0, u32(38))), "accepted a changed selector")
+		return nil
+	}
+	clear := c.openSK(reply, 36, id, 33)
+	must(len(clear) >= 72, "short rekey response")
+	local, nr := clear[12:16], clear[40:72]
+	must(be.Uint32(local) >= 256 && !bytes.Equal(local, c.txSPI), "invalid replacement SPI")
+	must(bytes.Equal(clear, join(payload(40, proposal(local)), payload(44, nr), selectors)), "bad replacement proposal")
+	keys := expand(c.skD, join(ni, nr), 72)
+	c.txSPI, c.rxSPI = local, spi
+	c.txKey, c.rxKey = keys[:36], keys[36:]
+	c.sequence, c.received = 0, 0
+	return request
 }
 
 func (c *client) info(id uint32, body, expected []byte) {
@@ -343,10 +385,29 @@ func exercise(loopback string, port int, alicePSK, bobPSK []byte) {
 	forward(bob, alice, 6)
 	alice.info(2, nil, nil)
 	bob.info(2, nil, nil)
-	alice.info(3, join(unhex("03040001"), alice.rxSPI), join(unhex("03040001"), alice.txSPI))
-	alice.write(alice.esp(ping(alice.ip, bob.ip, 7)))
+	alice.rekey(3, true)
+	forward(alice, bob, 7)
+	old := *alice
+	request := alice.rekey(4, false)
+	forward(bob, &old, 8) // Before proof of receipt, the responder still sends on the old pair.
+	delayed := forward(&old, bob, 9)
+	first := forward(alice, bob, 10)
+	forward(bob, alice, 11)
+	_ = alice.ike(request)
+	old.write(delayed)
+	alice.write(first)
+	bob.expectSilence() // Neither replay window may reset on retransmission.
+	forward(&old, bob, 12)
+	forward(bob, alice, 13) // A late old packet must not undo the switch.
+	alice.info(5, join(unhex("03040001"), old.rxSPI), join(unhex("03040001"), old.txSPI))
+	old.write(old.esp(ping(old.ip, bob.ip, 14)))
 	bob.expectSilence()
-	alice.info(4, unhex("01000000"), nil)
+	forward(alice, bob, 15)
+	forward(bob, alice, 16)
+	alice.info(6, join(unhex("03040001"), alice.rxSPI), join(unhex("03040001"), alice.txSPI))
+	alice.write(alice.esp(ping(alice.ip, bob.ip, 17)))
+	bob.expectSilence()
+	alice.info(7, unhex("01000000"), nil)
 	bob.info(3, unhex("01000000"), nil)
 }
 
@@ -449,6 +510,26 @@ func rotation(port int, alicePSK, bobPSK []byte, cmd *exec.Cmd, events <-chan st
 	forward(probe, bob, 18)
 }
 
+func overlapExpiry(port int, alicePSK, bobPSK []byte) {
+	alice, bob := dial("127.0.0.1", port, 1, 2), dial("127.0.0.1", port, 2, 1)
+	defer alice.conn.Close()
+	defer bob.conn.Close()
+	alice.handshake("alice", alicePSK, true)
+	bob.handshake("bob", bobPSK, true)
+	old := *alice
+	alice.rekey(2, false)
+	forward(&old, bob, 1)
+	// Lose the response and omit Delete. The node must discard the old
+	// inbound key and use the replacement for outbound traffic on its own.
+	time.Sleep(31 * time.Second)
+	old.write(old.esp(ping(old.ip, bob.ip, 2)))
+	bob.expectSilence()
+	forward(bob, alice, 3)
+	forward(alice, bob, 4)
+	alice.info(3, join(unhex("03040001"), old.rxSPI), nil)
+	alice.info(4, unhex("01000000"), nil)
+}
+
 func childDeadline(port int, psk []byte) {
 	c := dial("127.0.0.1", port, 1, 2)
 	defer c.conn.Close()
@@ -456,10 +537,11 @@ func childDeadline(port int, psk []byte) {
 	// Anchor to successful AUTH. The Child-only Delete and a fresh DPD must not
 	// extend the IKE key lifetime to the much longer response-cache retention.
 	deadline := time.Now().Add(2200 * time.Millisecond)
-	c.info(2, join(unhex("03040001"), c.rxSPI), join(unhex("03040001"), c.txSPI))
-	c.info(3, nil, nil)
+	c.rekey(2, false)
+	c.info(3, join(unhex("03040001"), c.rxSPI), join(unhex("03040001"), c.txSPI))
+	c.info(4, nil, nil)
 	time.Sleep(time.Until(deadline))
-	c.write(join(u32(0), c.sk(37, 4, 0, nil)))
+	c.write(join(u32(0), c.sk(37, 5, 0, nil)))
 	c.expectSilence()
 	c.handshake("alice", psk, true)
 	c.info(2, nil, nil)
@@ -471,6 +553,7 @@ const (
 	forwarding scenario = iota
 	rotatePSKs
 	hardDeadline
+	overlapDeadline
 )
 
 func run(binary, loopback string, mode scenario) {
@@ -491,6 +574,8 @@ mtu=1400
 	switch mode {
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
+	case overlapDeadline:
+		config += "idle_timeout=\"90s\"\n"
 	case hardDeadline:
 		config += "idle_timeout=\"2s\"\nlifetime=\"2s\"\n"
 	}
@@ -510,7 +595,11 @@ psk_file=%q
 	alice := add("alice", "phone", "laptop", 1)
 	bob := add("bob", "laptop", "phone", 2)
 	check(os.WriteFile(filepath.Join(dir, "node.toml"), []byte(config), 0600))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	timeout := 30 * time.Second
+	if mode == overlapDeadline {
+		timeout = 55 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, "run", "-c", "node.toml")
 	cmd.Dir = dir
@@ -571,6 +660,8 @@ psk_file=%q
 			rotation(port, alice, bob, cmd, events)
 		case hardDeadline:
 			childDeadline(port, alice)
+		case overlapDeadline:
+			overlapExpiry(port, alice, bob)
 		}
 	case err := <-done:
 		panic(fmt.Sprintf("node stopped before listening: %v", err))
@@ -588,11 +679,13 @@ func main() {
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
 	run(os.Args[1], "127.0.0.1", forwarding)
-	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, retransmissions, DPD, Delete and idle expiry)")
+	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, Child rekey, retransmissions, DPD, Delete and idle expiry)")
 	run(os.Args[1], "127.0.0.1", rotatePSKs)
 	fmt.Println("IKEv2 SIGHUP passed (atomic PSK rotation, selective revocation and retained replay window)")
 	run(os.Args[1], "127.0.0.1", hardDeadline)
-	fmt.Println("IKEv2 hard lifetime after Child Delete passed")
+	fmt.Println("IKEv2 hard lifetime after Child rekey and Delete passed")
+	run(os.Args[1], "127.0.0.1", overlapDeadline)
+	fmt.Println("IKEv2 previous Child expiry without Delete passed")
 	probe, err := net.ListenUDP("udp6", &net.UDPAddr{IP: net.IPv6loopback})
 	if err != nil {
 		fmt.Println("Skipping IPv6 loopback:", err)
@@ -600,5 +693,5 @@ func main() {
 	}
 	check(probe.Close())
 	run(os.Args[1], "::1", forwarding)
-	fmt.Println("IKEv2 IPv6 loopback passed (PSK, NAT-T, ESP, retransmissions, DPD and Delete)")
+	fmt.Println("IKEv2 IPv6 loopback passed (PSK, NAT-T, ESP, Child rekey, retransmissions, DPD and Delete)")
 }

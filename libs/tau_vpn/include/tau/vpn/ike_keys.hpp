@@ -47,9 +47,9 @@ struct child_keys
 /// throw std::invalid_argument. All input spans are borrowed for the duration of the call.
 [[nodiscard]] ike_keys derive_ike_keys(aes_gcm_16 cipher, const initial_exchange& exchange);
 
-/// RFC 7296 section 2.17, first ESP Child SA only. After authenticating both identities and checking
-/// the Child SA proposal and selectors, pass SK_d and the original IKE_SA_INIT nonces. Never reinstall
-/// these keys on a retransmission. CREATE_CHILD_SA with fresh DH material needs a different schedule.
+/// RFC 7296 section 2.17, ESP Child SA without an additional DH exchange. Use the IKE_SA_INIT
+/// nonces for the first pair and the fresh CREATE_CHILD_SA nonces for each replacement.
+/// Never reinstall keys on retransmission. Fresh DH material needs a different schedule.
 [[nodiscard]] child_keys derive_first_child_keys(
     aes_gcm_16 cipher,
     std::span<const std::byte> sk_d,

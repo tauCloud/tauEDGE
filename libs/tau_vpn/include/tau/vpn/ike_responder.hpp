@@ -71,6 +71,8 @@ enum class handshake_event
     none,
     child_deleted,
     ike_deleted,
+    child_rekeyed,
+    previous_child_deleted,
 };
 
 struct handshake_reply
@@ -124,6 +126,15 @@ public:
     /// Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
     [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
 
+    /// Peer-initiated ESP replacement with unchanged selectors and no additional DH.
+    /// Reserve the supplied local SPI only on child_rekeyed. Keep the previous inbound
+    /// SPI until previous_child_deleted, session teardown or an explicit expiry.
+    [[nodiscard]] std::optional<handshake_reply> respond_rekey(
+        std::span<const std::byte> request,
+        std::uint32_t new_inbound_spi
+    );
+    void retire_previous() noexcept;
+
     [[nodiscard]] bool has_child() const noexcept
     {
         return child_.has_value();
@@ -141,6 +152,21 @@ private:
         esp::inbound_sa inbound;
         esp::outbound_sa outbound;
     };
+
+    struct previous_pair
+    {
+        std::uint32_t initiator_spi;
+        std::uint32_t responder_spi;
+        child_pair child;
+        bool send = true;
+    };
+
+    [[nodiscard]] handshake_reply finish_control(
+        exchange_type exchange,
+        std::span<const std::byte> request,
+        std::span<const payload_view> reply,
+        handshake_event event
+    );
 
     void configure(const psk_peer& peer, std::optional<first_child_policy> child);
     [[nodiscard]] std::optional<sk_message> open_auth(std::span<const std::byte> request) const;
@@ -161,9 +187,11 @@ private:
     bool attempted_ = false;
     std::optional<first_child_policy> policy_;
     std::optional<child_pair> child_;
+    std::optional<previous_pair> previous_;
     std::optional<bool> nat_detected_;
     std::optional<sk_sender> sender_;
     std::uint32_t next_message_id_ = 2;
+    exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;
     std::vector<std::byte> info_response_;
 };

@@ -37,7 +37,9 @@ accepts the authenticated peer’s non-reserved SPI. Check `has_child()` before 
 Shared listeners can use `pending_identity` as a lookup hint, then `bind_peer` once and verify PSK AUTH.
 The responder handles NAT detection, authenticated DPD requests and single IKE or Child SA deletes.
 The full CLI supplies a single UDP NAT-T endpoint. The library itself never opens sockets or forwards packets.
-Broader policy negotiation, certificates, EAP, rekeying and MOBIKE remain open.
+Peer-initiated ESP Child rekeying supports the same selectors without an additional DH exchange.
+Retire the previous pair after a bounded overlap. The node uses 30 seconds or an earlier Delete.
+Broader policy negotiation, certificates, EAP, IKE SA rekeying and MOBIKE remain open.
 
 [`esp`](include/tau/vpn/esp.hpp) provides one-way AES-128/256-GCM security associations with a 16-byte
 tag, 32-bit sequence numbers and a 64-packet replay window. Supply fresh key material per direction and SA.
