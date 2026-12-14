@@ -171,6 +171,8 @@ tunnel_update prepare_tunnels(
             try
             {
                 auto settings = options_of(entry);
+                settings.dual_stack = settings.server && next.node.dual_stack
+                                      && (settings.endpoint.host == "0.0.0.0" || settings.endpoint.host == "::");
                 const auto previous = active.find(entry.tag);
                 const config::tunnel_config* old = nullptr;
                 if (previous != active.end() && before && before->tunnel)
@@ -208,8 +210,11 @@ tunnel_update prepare_tunnels(
                     auto& endpoint = groups[endpoint_of(settings.endpoint)];
                     if (!endpoint.server)
                     {
-                        endpoint.server =
-                            std::make_shared<tunnel::registration_server>(pace::this_context(), settings.endpoint);
+                        endpoint.server = std::make_shared<tunnel::registration_server>(
+                            pace::this_context(),
+                            settings.endpoint,
+                            settings.dual_stack
+                        );
                         ready.start.push_back(endpoint.server);
                     }
                     if (old && previous->second.server == endpoint.server && old->network == entry.network)

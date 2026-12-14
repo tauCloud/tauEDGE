@@ -158,9 +158,10 @@ public:
         std::string tag,
         pace::tcp::endpoint listen,
         reverse_proxy_options options,
-        session_handler& handler
+        session_handler& handler,
+        bool dual_stack
     )
-        : tcp_inbound(io, std::move(tag), std::move(listen), handler, 64)
+        : tcp_inbound(io, std::move(tag), std::move(listen), handler, 64, dual_stack)
         , options_(std::move(options))
     {
     }
@@ -353,10 +354,18 @@ std::unique_ptr<inbound> make_reverse_proxy(
     std::string tag,
     pace::tcp::endpoint listen,
     reverse_proxy_options options,
-    session_handler& handler
+    session_handler& handler,
+    bool dual_stack
 )
 {
     prepare(options);
-    return std::make_unique<reverse_proxy>(io, std::move(tag), std::move(listen), std::move(options), handler);
+    return std::make_unique<reverse_proxy>(
+        io,
+        std::move(tag),
+        std::move(listen),
+        std::move(options),
+        handler,
+        dual_stack
+    );
 }
 } // namespace tau::edge::services::gateway

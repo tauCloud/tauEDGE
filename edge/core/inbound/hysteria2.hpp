@@ -33,6 +33,7 @@ struct hysteria2_inbound_options
     std::size_t max_connections = 1024;
     /// The Hysteria 2 server: certificate, users, Salamander, bandwidths, masquerade, QUIC settings.
     tau::proxy::hysteria2::server_options server;
+    bool dual_stack = false;
 };
 
 /// A Hysteria 2 server (tau_proxy) on a QUIC listener. Every proxied TCP stream becomes a TCP session and every UDP
@@ -59,14 +60,14 @@ public:
     [[nodiscard]] std::size_t connections() const noexcept;
 
 private:
-    pace::task<void> accept_loop(pace::task_group& group);
+    pace::task<void> accept_loop(pace::task_group& group, tau::proxy::hysteria2::quic_listener& socket);
     pace::task<void> connection(tau::proxy::hysteria2::quic_connection accepted);
 
     std::string tag_;
     std::size_t max_connections_;
     std::shared_ptr<detail::proxy_bridge> bridge_;
     std::unique_ptr<tau::proxy::hysteria2::server> server_;
-    std::unique_ptr<tau::proxy::hysteria2::quic_listener> listener_;
+    std::unique_ptr<tau::proxy::hysteria2::quic_listener> listener_, ipv4_;
     pace::cancellation_source stop_source_;
     std::atomic<bool> stop_requested_{false};
     bool ran_ = false;

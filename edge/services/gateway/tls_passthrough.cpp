@@ -24,9 +24,10 @@ public:
         std::string tag,
         pace::tcp::endpoint listen,
         tls_routes routes,
-        session_handler& handler
+        session_handler& handler,
+        bool dual_stack
     )
-        : tcp_inbound(io, std::move(tag), std::move(listen), handler)
+        : tcp_inbound(io, std::move(tag), std::move(listen), handler, default_max_connections, dual_stack)
         , routes_(std::move(routes))
     {
     }
@@ -83,9 +84,17 @@ std::unique_ptr<inbound> make_tls_passthrough(
     std::string tag,
     pace::tcp::endpoint listen,
     tls_routes routes,
-    session_handler& handler
+    session_handler& handler,
+    bool dual_stack
 )
 {
-    return std::make_unique<tls_listener>(io, std::move(tag), std::move(listen), std::move(routes), handler);
+    return std::make_unique<tls_listener>(
+        io,
+        std::move(tag),
+        std::move(listen),
+        std::move(routes),
+        handler,
+        dual_stack
+    );
 }
 } // namespace tau::edge::services::gateway

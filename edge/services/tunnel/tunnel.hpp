@@ -35,6 +35,7 @@ struct options
     std::uint16_t remote_port = 0;
     std::string domain;
     bool tcp_mux = false;
+    bool dual_stack = false;
 };
 
 /// Validate addresses, credentials and trust configuration without opening a socket.
@@ -49,7 +50,7 @@ class frp_service;
 class registration_server
 {
 public:
-    registration_server(pace::io_context& io, target endpoint);
+    registration_server(pace::io_context& io, target endpoint, bool dual_stack = false);
     ~registration_server();
     registration_server(const registration_server&) = delete;
     registration_server& operator=(const registration_server&) = delete;

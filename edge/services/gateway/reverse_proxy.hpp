@@ -43,6 +43,7 @@ void prepare(reverse_proxy_options& options);
     std::string tag,
     pace::tcp::endpoint listen,
     reverse_proxy_options options,
-    session_handler& handler
+    session_handler& handler,
+    bool dual_stack = false
 );
 } // namespace tau::edge::services::gateway

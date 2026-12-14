@@ -89,8 +89,12 @@ struct association
 /// Serialize all replies on the shared UDP socket. Each sender borrows its own relay buffer.
 struct shared_socket
 {
-    shared_socket(pace::io_context& io, pace::tcp::endpoint listen)
-        : socket(io, {std::move(listen.address), listen.port, listen.family, listen.scope_id})
+    shared_socket(pace::io_context& io, pace::tcp::endpoint listen, bool dual_stack)
+        : socket(
+              io,
+              {std::move(listen.address), listen.port, listen.family, listen.scope_id},
+              {.ipv6_only = !dual_stack}
+          )
         , writing(io)
     {
     }
@@ -187,12 +191,13 @@ public:
         pace::tcp::endpoint listen,
         pool_ptr pool,
         session_handler& handler,
-        std::size_t max_clients
+        std::size_t max_clients,
+        bool dual_stack
     )
         : tag_(std::move(tag))
         , handler_(handler)
         , max_clients_(max_clients)
-        , listener_(std::make_shared<shared_socket>(io, std::move(listen)))
+        , listener_(std::make_shared<shared_socket>(io, std::move(listen), dual_stack))
     {
         set_upstream(std::move(pool));
     }
@@ -386,13 +391,15 @@ std::unique_ptr<inbound> make_udp(
     pace::tcp::endpoint listen,
     pool_ptr pool,
     session_handler& handler,
-    std::size_t max_clients
+    std::size_t max_clients,
+    bool dual_stack
 )
 {
     if (max_clients == 0)
     {
         throw std::invalid_argument("gateway: UDP max_clients must be positive");
     }
-    return std::make_unique<udp_listener>(io, std::move(tag), std::move(listen), std::move(pool), handler, max_clients);
+    return std::make_unique<
+        udp_listener>(io, std::move(tag), std::move(listen), std::move(pool), handler, max_clients, dual_stack);
 }
 } // namespace tau::edge::services::gateway

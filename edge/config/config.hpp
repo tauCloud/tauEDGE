@@ -31,6 +31,8 @@ struct node_config
     /// Explicitly enabled services. Unset means infer them from the configuration.
     std::optional<std::vector<std::string>> services;
 
+    bool dual_stack = true;
+
     friend bool operator==(const node_config&, const node_config&) = default;
 };
 
@@ -131,6 +133,8 @@ struct wireguard_config
     std::size_t mtu = 1420;
     std::vector<wireguard_peer> peers;
 
+    std::optional<bool> dual_stack{};
+
     friend bool operator==(const wireguard_config&, const wireguard_config&) = default;
 };
 
@@ -156,6 +160,8 @@ struct ikev2_config
     std::string idle_timeout = "5m";
     std::string lifetime = "1h";
     std::vector<ikev2_peer> peers;
+
+    std::optional<bool> dual_stack{};
 
     friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
 };
@@ -391,6 +397,8 @@ struct inbound_config
     std::optional<tun_stack_config> stack;
     /// Engines, one per thread and device queue (Linux multi-queue TUN only; elsewhere 1). Default 1.
     std::optional<std::uint32_t> workers;
+
+    std::optional<bool> dual_stack{};
 
     friend bool operator==(const inbound_config&, const inbound_config&) = default;
 };
@@ -791,6 +799,11 @@ struct listen_address
     std::string host;
     std::uint16_t port = 0;
     std::optional<config::transport> transport; ///< Unset means the protocol's default.
+
+    [[nodiscard]] bool wildcard() const noexcept
+    {
+        return host == "0.0.0.0" || host == "::";
+    }
 };
 
 /// Parse an inbound listen string. The host must be an IP literal (no DNS at bind time); the port may be 0.

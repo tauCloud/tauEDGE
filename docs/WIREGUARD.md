@@ -19,7 +19,7 @@ cat keys/server.pub
 
 ## 配置节点
 
-将以下示例保存为 `node.toml`，替换两个设备公钥。示例监听所有 IPv4 接口的 UDP 51820，按需限制监听地址和防火墙放行范围。
+将以下示例保存为 `node.toml`，替换两个设备公钥。示例默认监听 IPv4 和 IPv6 的 UDP 51820，在 [wireguard] 中设置 `dual_stack = false` 可只监听配置的地址族，按需限制监听地址和防火墙放行范围。
 
 ```toml
 [node]

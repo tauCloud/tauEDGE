@@ -45,6 +45,11 @@ proxy_inbound_options listener_options(const config::inbound_config& inbound)
     proxy_inbound_options options;
     options.tag = inbound.tag;
     options.listen = pace::tcp::endpoint{listen->host, listen->port};
+    options.dual_stack = inbound.dual_stack.value_or(true) && listen->wildcard();
+    if (options.dual_stack)
+    {
+        options.listen.address = "::";
+    }
     options.handshake_timeout = duration_or(inbound.handshake_timeout, std::chrono::seconds(10));
     return options;
 }
@@ -266,6 +271,11 @@ hysteria2_inbound_options make_hysteria2_inbound_options(const config::inbound_c
     options.tag = inbound.tag;
     options.listen.address = listen->host;
     options.listen.port = listen->port;
+    options.dual_stack = inbound.dual_stack.value_or(true) && listen->wildcard();
+    if (options.dual_stack)
+    {
+        options.listen.address = "::";
+    }
     auto [certificate, key] = server_pem(inbound);
     options.server.certificate_pem = std::move(certificate);
     options.server.private_key_pem = std::move(key);

@@ -41,6 +41,7 @@ struct proxy_inbound_options
     std::size_t max_connections = tcp_inbound::default_max_connections;
     /// socks and mixed: serve SOCKS5 UDP ASSOCIATE. Ignored by the http inbound.
     bool udp = true;
+    bool dual_stack = false;
 };
 
 /// Adds proxy options and a per-connection handshake deadline to the TCP listener. Multiplexed protocol

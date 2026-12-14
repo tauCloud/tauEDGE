@@ -42,6 +42,7 @@ public:
     pace::tcp::endpoint listen,
     pool_ptr pool,
     session_handler& handler,
-    std::size_t max_clients = 1024
+    std::size_t max_clients = 1024,
+    bool dual_stack = false
 );
 } // namespace tau::edge::services::gateway

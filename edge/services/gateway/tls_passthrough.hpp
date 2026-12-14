@@ -31,6 +31,7 @@ public:
     std::string tag,
     pace::tcp::endpoint listen,
     tls_routes routes,
-    session_handler& handler
+    session_handler& handler,
+    bool dual_stack = false
 );
 } // namespace tau::edge::services::gateway

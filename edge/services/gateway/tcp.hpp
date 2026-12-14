@@ -19,6 +19,7 @@ namespace tau::edge::services::gateway
     std::string tag,
     pace::tcp::endpoint listen,
     pool_ptr pool,
-    session_handler& handler
+    session_handler& handler,
+    bool dual_stack = false
 );
 } // namespace tau::edge::services::gateway

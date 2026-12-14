@@ -570,7 +570,7 @@ listen=%q
 responder_id="edge"
 aes_bits=256
 mtu=1400
-`, net.JoinHostPort(loopback, "0")+"/udp")
+`, net.JoinHostPort("::", "0")+"/udp")
 	switch mode {
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
@@ -621,7 +621,7 @@ psk_file=%q
 				case <-stop:
 				}
 			}
-			if _, tail, ok := strings.Cut(line, "IKEv2 listening on "+loopback+" port "); ok {
+			if _, tail, ok := strings.Cut(line, "IKEv2 listening on IPv4+IPv6 port "); ok {
 				value, _, _ := strings.Cut(tail, " ")
 				port, err := strconv.Atoi(value)
 				if err == nil && port > 0 && port <= 65535 {

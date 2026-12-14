@@ -237,7 +237,8 @@ std::unique_ptr<inbound> make_listener(
         {
             throw std::invalid_argument(listen.error());
         }
-        const pace::tcp::endpoint address{listen->host, listen->port};
+        const bool dual = settings.dual_stack.value_or(true) && listen->wildcard();
+        const pace::tcp::endpoint address{dual ? "::" : listen->host, listen->port};
         if (settings.type == "reverse_proxy")
         {
             return services::gateway::make_reverse_proxy(
@@ -245,7 +246,8 @@ std::unique_ptr<inbound> make_listener(
                 settings.tag,
                 address,
                 make_http_options(settings),
-                handler
+                handler,
+                dual
             );
         }
         if (settings.type == "tls_passthrough")
@@ -255,14 +257,23 @@ std::unique_ptr<inbound> make_listener(
                 settings.tag,
                 address,
                 make_tls_routes(settings),
-                handler
+                handler,
+                dual
             );
         }
         if (config::is_udp_listener(settings))
         {
-            return services::gateway::make_udp(io, settings.tag, address, pool_for(settings, upstreams), handler);
+            return services::gateway::make_udp(
+                io,
+                settings.tag,
+                address,
+                pool_for(settings, upstreams),
+                handler,
+                1024,
+                dual
+            );
         }
-        return services::gateway::make_tcp(io, settings.tag, address, pool_for(settings, upstreams), handler);
+        return services::gateway::make_tcp(io, settings.tag, address, pool_for(settings, upstreams), handler, dual);
     }
 #ifndef TAUEDGE_GATEWAY_ONLY
     if (settings.type == "anytls")

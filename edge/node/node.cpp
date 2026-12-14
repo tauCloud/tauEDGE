@@ -426,7 +426,9 @@ std::shared_ptr<edge_node::listener> edge_node::bind_listener(
 {
     auto entry = std::make_shared<listener>();
     entry->config = inbound;
-    entry->running = make_listener(pace::this_context(), inbound, *listener_handler_, upstreams);
+    auto settings = inbound;
+    settings.dual_stack = inbound.dual_stack.value_or(current()->configuration().node.dual_stack);
+    entry->running = make_listener(pace::this_context(), settings, *listener_handler_, upstreams);
     return entry;
 }
 
@@ -713,6 +715,12 @@ pace::task<apply_result> edge_node::apply_configuration(
     }
     auto before = current();
     const auto& old_config = before->configuration();
+    if (next->node.dual_stack != old_config.node.dual_stack)
+    {
+        result.error = "restart required to change node.dual_stack";
+        log::error("configuration not applied: {}", result.error);
+        co_return result;
+    }
     if (next->management != old_config.management)
     {
         result.error = "restart required to change the management listener";

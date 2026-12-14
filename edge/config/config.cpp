@@ -219,6 +219,10 @@ void check_tun_dns(std::vector<problem>& out, const std::string& path, const inb
 
 void check_tun_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
 {
+    if (inbound.dual_stack)
+    {
+        out.push_back({path + ".dual_stack", "not used by tun inbounds"});
+    }
     if (!inbound.listen.empty())
     {
         out.push_back({path + ".listen", "not used by tun inbounds"});

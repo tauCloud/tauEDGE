@@ -220,7 +220,8 @@ void check_forwarding(
     const std::string& path,
     const inbound_config& inbound,
     const group_index& groups,
-    bool proxy_egress
+    bool proxy_egress,
+    bool dual
 )
 {
     // A remote proxy may intentionally dial its own loopback on the same port. Only diagnose obvious
@@ -231,7 +232,8 @@ void check_forwarding(
         return !proxy_egress && listen && listen->port == target.port && !target.is_domain
                && (edge::detail::same_host(listen->host, target.host)
                    || (listen->host == "0.0.0.0" && target.host.starts_with("127."))
-                   || (listen->host == "::" && target.host == "::1"));
+                   || (listen->host == "::" && target.host == "::1")
+                   || (dual && listen->wildcard() && (target.host.starts_with("127.") || target.host == "::1")));
     };
     const bool publishing = is_publishing_inbound(inbound);
     const auto check_backend = [&](const std::string& field, std::string_view value)
@@ -304,7 +306,7 @@ void check_gateway(std::vector<problem>& out, const edge_config& config)
         }
         if (is_gateway_inbound(inbound))
         {
-            check_forwarding(out, path, inbound, groups, proxy);
+            check_forwarding(out, path, inbound, groups, proxy, inbound.dual_stack.value_or(config.node.dual_stack));
             if (!publishing && inbound.sniff_override_destination.value_or(override_destination))
             {
                 out.push_back({path + ".sniff_override_destination", "set to false to preserve the forwarding target"});

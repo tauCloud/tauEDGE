@@ -533,7 +533,7 @@ service::service(pace::io_context& io, options settings, registration_server* sh
     }
     if (settings.server && !shared)
     {
-        standalone_ = std::make_shared<registration_server>(io, settings.endpoint);
+        standalone_ = std::make_shared<registration_server>(io, settings.endpoint, settings.dual_stack);
     }
     state_ = std::make_shared<state>(io, std::move(settings));
     if (standalone_)
@@ -642,9 +642,9 @@ struct registration_server::state
         pace::cancellation_source changed;
     };
 
-    state(pace::io_context& io, target endpoint)
+    state(pace::io_context& io, target endpoint, bool dual_stack)
         : endpoint(std::move(endpoint))
-        , listener(io, {this->endpoint.host, this->endpoint.port})
+        , listener(io, {dual_stack ? "::" : this->endpoint.host, this->endpoint.port}, {.ipv6_only = !dual_stack})
     {
     }
 
@@ -759,8 +759,8 @@ struct registration_server::state
     bool ran = false;
 };
 
-registration_server::registration_server(pace::io_context& io, target endpoint)
-    : state_(std::make_shared<state>(io, std::move(endpoint)))
+registration_server::registration_server(pace::io_context& io, target endpoint, bool dual_stack)
+    : state_(std::make_shared<state>(io, std::move(endpoint), dual_stack))
 {
 }
 

@@ -312,6 +312,11 @@ proxy_inbound_options make_proxy_inbound_options(const config::inbound_config& i
         );
     }
     options.handshake_timeout = duration_or(inbound.handshake_timeout, std::chrono::seconds(10));
+    options.dual_stack = inbound.dual_stack.value_or(true) && listen->wildcard();
+    if (options.dual_stack)
+    {
+        options.listen.address = "::";
+    }
     options.udp = inbound.udp.value_or(true);
     return options;
 }

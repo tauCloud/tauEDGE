@@ -22,9 +22,10 @@ public:
         std::string tag,
         pace::tcp::endpoint listen,
         pool_ptr pool,
-        session_handler& handler
+        session_handler& handler,
+        bool dual_stack
     )
-        : tcp_inbound(io, std::move(tag), std::move(listen), handler)
+        : tcp_inbound(io, std::move(tag), std::move(listen), handler, default_max_connections, dual_stack)
     {
         set_upstream(std::move(pool));
     }
@@ -69,9 +70,10 @@ std::unique_ptr<inbound> make_tcp(
     std::string tag,
     pace::tcp::endpoint listen,
     pool_ptr pool,
-    session_handler& handler
+    session_handler& handler,
+    bool dual_stack
 )
 {
-    return std::make_unique<tcp_listener>(io, std::move(tag), std::move(listen), std::move(pool), handler);
+    return std::make_unique<tcp_listener>(io, std::move(tag), std::move(listen), std::move(pool), handler, dual_stack);
 }
 } // namespace tau::edge::services::gateway

@@ -18,6 +18,13 @@ xmake run tauedge check -c examples/gateway.toml
 xmake run tauedge run -c examples/gateway.toml
 ```
 
+**Wildcard listeners now default to both IPv4 and IPv6.** Check firewall rules for both families before
+upgrading. Set `dual_stack = false` in `[node]` to keep the family written in each wildcard address
+(`0.0.0.0` or `[::]`). This default also covers server tunnel endpoints. Override it per `[[inbound]]`
+(except TUN), `[wireguard]` or `[ikev2]`. Concrete addresses, including loopback, stay on that address.
+The management API remains loopback only. Dual binding requires both families to be available. Changing
+the node default or a VPN listener requires a restart.
+
 For a gateway-only executable, configure with `xmake f -m debug -o build-gateway --gateway_only=y -y`
 before building. Use `xmake f -m debug -o build --gateway_only=n -y` to restore the full build.
 See [upstream groups and probes](examples/gateway-pool.toml) and

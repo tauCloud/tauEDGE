@@ -150,11 +150,22 @@ std::shared_ptr<ikev2_server> start_ikev2(const config::edge_config& config, pac
     const auto& settings = *config.ikev2;
     auto service = prepare(settings);
     const auto bind = config::parse_listen(settings.listen).value();
-    const bool wildcard = bind.host == "0.0.0.0" || bind.host == "::";
+    const bool wildcard = bind.wildcard();
     pace::udp::socket socket(pace::this_context(), {bind.host, bind.port}, {.packet_info = wildcard});
+    const bool dual = wildcard && settings.dual_stack.value_or(config.node.dual_stack);
+    if (dual)
+    {
+        // Keep packet_info and NAT detection hashes in the actual address family.
+        pace::udp::socket other(
+            pace::this_context(),
+            {bind.host == "::" ? "0.0.0.0" : "::", socket.local_endpoint().port},
+            {.packet_info = true}
+        );
+        (void)tasks.spawn(serve(service, std::move(other)));
+    }
     log::info(
         "IKEv2 listening on {} port {} for {} peers",
-        bind.host,
+        dual ? "IPv4+IPv6" : bind.host,
         socket.local_endpoint().port,
         settings.peers.size()
     );

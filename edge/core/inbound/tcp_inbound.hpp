@@ -55,7 +55,8 @@ protected:
         std::string tag,
         pace::tcp::endpoint listen,
         session_handler& handler,
-        std::size_t max_connections = default_max_connections
+        std::size_t max_connections = default_max_connections,
+        bool dual_stack = false
     );
 
     /// Serve one accepted connection. An exception ends only that connection.

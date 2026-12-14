@@ -40,13 +40,14 @@ tcp_inbound::tcp_inbound(
     std::string tag,
     pace::tcp::endpoint listen,
     session_handler& handler,
-    std::size_t max_connections
+    std::size_t max_connections,
+    bool dual_stack
 )
     : io_(io)
     , tag_(std::move(tag))
     , max_connections_(checked_limit(max_connections))
     , handler_(handler)
-    , listener_(io, std::move(listen))
+    , listener_(io, std::move(listen), {.ipv6_only = !dual_stack})
 {
 }
 

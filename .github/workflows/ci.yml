@@ -67,6 +67,7 @@ jobs:
         run: |
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
+          python3 -I scripts/e2e_dual_stack.py "$binary"
           python3 -I scripts/e2e_backend.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary" --history

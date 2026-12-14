@@ -281,7 +281,12 @@ struct frp_service::state
     {
         if (settings.server)
         {
-            listener.emplace(io, endpoint);
+            auto local_bind = endpoint;
+            if (settings.dual_stack)
+            {
+                local_bind.address = "::";
+            }
+            listener.emplace(io, local_bind, pace::tcp::listen_options{.ipv6_only = !settings.dual_stack});
             if (network == "udp")
             {
                 datagrams.emplace(io, pace::udp::endpoint{local.address, local.port});

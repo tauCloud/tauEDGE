@@ -333,10 +333,11 @@ std::shared_ptr<wireguard> start_wireguard(const config::edge_config& config, pa
     }
     auto service = prepare_wireguard(config);
     const auto bind = config::parse_listen(config.wireguard->listen).value();
-    pace::udp::socket socket(pace::this_context(), {bind.host, bind.port});
+    const bool dual = config.wireguard->dual_stack.value_or(config.node.dual_stack) && bind.wildcard();
+    pace::udp::socket socket(pace::this_context(), {dual ? "::" : bind.host, bind.port}, {.ipv6_only = !dual});
     log::info(
         "WireGuard listening on {} port {} for {} peers",
-        bind.host,
+        dual ? "IPv4+IPv6" : bind.host,
         socket.local_endpoint().port,
         config.wireguard->peers.size()
     );

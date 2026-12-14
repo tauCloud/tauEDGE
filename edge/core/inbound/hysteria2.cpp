@@ -32,6 +32,7 @@ hysteria2_inbound::hysteria2_inbound(pace::io_context& io, hysteria2_inbound_opt
     , bridge_(std::make_shared<detail::proxy_bridge>(tag_, "hysteria2", handler))
     , server_(std::make_unique<tau::proxy::hysteria2::server>(std::move(options.server), *bridge_))
     , listener_(server_->listen(io, options.listen))
+    , ipv4_(options.dual_stack ? server_->listen(io, {"0.0.0.0", listener_->local_endpoint().port}) : nullptr)
 {
 }
 
@@ -50,6 +51,10 @@ pace::task<void> hysteria2_inbound::run()
     if (stop_requested_.load(std::memory_order_relaxed))
     {
         listener_->close();
+        if (ipv4_)
+        {
+            ipv4_->close();
+        }
         co_return;
     }
     std::exception_ptr failure;
@@ -57,7 +62,19 @@ pace::task<void> hysteria2_inbound::run()
     {
         co_await pace::with_cancellation(
             stop_source_.token(),
-            [this]() { return pace::with_task_group([this](pace::task_group& group) { return accept_loop(group); }); }
+            [this]()
+            {
+                return pace::with_task_group(
+                    [this](pace::task_group& group)
+                    {
+                        if (ipv4_)
+                        {
+                            (void)group.spawn(accept_loop(group, *ipv4_));
+                        }
+                        return accept_loop(group, *listener_);
+                    }
+                );
+            }
         );
     }
     catch (const std::system_error& error)
@@ -72,6 +89,10 @@ pace::task<void> hysteria2_inbound::run()
         failure = std::current_exception();
     }
     listener_->close();
+    if (ipv4_)
+    {
+        ipv4_->close();
+    }
     if (failure)
     {
         std::rethrow_exception(failure);
@@ -100,12 +121,12 @@ std::size_t hysteria2_inbound::connections() const noexcept
     return active_;
 }
 
-pace::task<void> hysteria2_inbound::accept_loop(pace::task_group& group)
+pace::task<void> hysteria2_inbound::accept_loop(pace::task_group& group, tau::proxy::hysteria2::quic_listener& socket)
 {
     log::debug("{}: listening on {}/udp", tag_, detail::format_target(bound_address()));
     while (true)
     {
-        auto accepted = co_await listener_->accept();
+        auto accepted = co_await socket.accept();
         if (active_ >= max_connections_)
         {
             log::debug("{}: connection limit ({}) reached, closing a new connection", tag_, max_connections_);

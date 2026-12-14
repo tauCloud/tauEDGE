@@ -38,7 +38,14 @@ proxy_inbound::proxy_inbound(
     session_handler& handler,
     std::string_view type
 )
-    : tcp_inbound(io, (validate(options), options.tag), options.listen, handler, options.max_connections)
+    : tcp_inbound(
+          io,
+          (validate(options), options.tag),
+          options.listen,
+          handler,
+          options.max_connections,
+          options.dual_stack
+      )
     , options_(std::move(options))
     , type_(type)
 {

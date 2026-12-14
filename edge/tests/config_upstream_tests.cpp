@@ -291,3 +291,25 @@ TEST_CASE("upstreams: TCP probes require TCP listeners and no proxy egress or tu
     group.health_interval.reset();
     CHECK(validate(*config).empty());
 }
+
+TEST_CASE("dual-stack wildcard detects forwarding to the other loopback family")
+{
+    auto config = parse(R"(
+[node]
+id = "gateway"
+services = ["gateway"]
+[[inbound]]
+tag = "ingress"
+type = "tcp"
+listen = "[::]:8000"
+target = "127.0.0.1:8000"
+)");
+    REQUIRE(config);
+    CHECK(has_problem(validate(*config), "inbound[0].target", "loop"));
+    config->node.dual_stack = false;
+    CHECK(validate(*config).empty());
+    config->inbound[0].dual_stack = true;
+    config->inbound[0].listen = "0.0.0.0:8000";
+    config->inbound[0].target = "[::1]:8000";
+    CHECK(has_problem(validate(*config), "inbound[0].target", "loop"));
+}
