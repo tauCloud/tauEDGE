@@ -2,8 +2,10 @@
 #include <pace/runtime/ascii.hpp>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
+#include <deque>
 #include <expected>
 #include <fstream>
 #include <map>
@@ -48,10 +50,31 @@ struct connection
 
 } // namespace admin
 
+namespace
+{
+std::string fresh_operation_id()
+{
+    std::array<std::byte, 32> random{};
+    pace::crypto::random_bytes(random);
+    return backend::hex(random);
+}
+
+struct receipt
+{
+    std::string id;
+    std::string fingerprint;
+    pace::http::response response;
+};
+} // namespace
+
 struct management_keys
 {
     pace::crypto::secret_buffer admin;
     pace::crypto::secret_buffer read_only;
+    // A new listener or key generation starts with a fresh, unpredictable capability.
+    // Only the current ID can execute. Eviction and restarts can never re-enable an old ID.
+    std::string next = fresh_operation_id();
+    std::deque<receipt> receipts{};
 };
 
 namespace
@@ -149,12 +172,14 @@ public:
         std::shared_ptr<management_keys> keys,
         edge_node& node,
         config::config_source* source,
-        session_handler& handler
+        session_handler& handler,
+        bool require_id
     )
         : tcp_inbound(pace::this_context(), "management", std::move(bind), handler, 16)
         , keys_(std::move(keys))
         , node_(node)
         , source_(source)
+        , require_id_(require_id)
     {
     }
 
@@ -223,23 +248,35 @@ private:
         }
         if (request.method == "GET")
         {
+            if (request.target == "/api/v1/operations/next")
+            {
+                if (*caller != role::admin)
+                {
+                    return http::text("forbidden", 403);
+                }
+                return http::json(std::format("{{\"operation_id\":\"{}\"}}", keys_->next));
+            }
             return read(request);
         }
+        const std::string_view target = request.target;
+        const auto query = target.find('?');
+        const auto path = target.substr(0, query);
         std::string_view operation = "unknown";
-        if (request.method == "POST" && request.target == "/api/v1/users/kick")
+        if (request.method == "POST" && path == "/api/v1/users/kick")
         {
             operation = "users.kick";
         }
-        else if (request.method == "POST" && request.target == "/api/v1/config/reload")
+        else if (request.method == "POST" && path == "/api/v1/config/reload")
         {
             operation = "config.reload";
         }
-        else if (request.method == "DELETE" && request.target.starts_with("/api/v1/connections/"))
+        else if (request.method == "DELETE" && path.starts_with("/api/v1/connections/"))
         {
             operation = "connections.delete";
         }
         const bool admin = *caller == role::admin;
-        auto result = admin ? write(request, operation) : http::text("forbidden", 403);
+        auto result =
+            admin ? dispatch_write(request, operation, path, target.substr(path.size())) : http::text("forbidden", 403);
         // Always emit authenticated writes, even with a raised diagnostic logging threshold.
         log::write(
             log::level::info,
@@ -253,12 +290,58 @@ private:
         return result;
     }
 
-    http::response write(const http::request& request, std::string_view operation)
+    http::response dispatch_write(
+        const http::request& request,
+        std::string_view operation,
+        std::string_view path,
+        std::string_view query
+    )
     {
         if (operation == "unknown")
         {
             return http::text("not found", 404);
         }
+        if (query.empty() && !require_id_)
+        {
+            return write(request, operation, path);
+        }
+        constexpr std::string_view prefix = "?operation_id=";
+        if (!query.starts_with(prefix))
+        {
+            return http::text("expected operation_id", 400);
+        }
+        const auto id = query.substr(prefix.size());
+        if (id.size() != 64 || id.find_first_not_of("0123456789abcdef") != std::string_view::npos)
+        {
+            return http::text("invalid operation_id", 400);
+        }
+
+        // authenticate() already verified the full target including the ID, current
+        // role and nonce. Exclude the nonce and timestamp from the retry identity.
+        const auto fingerprint = backend::signature(keys_->admin, request.method, path, "", "", request.body);
+        if (id != keys_->next)
+        {
+            const auto it = std::ranges::find(keys_->receipts, id, &receipt::id);
+            if (it != keys_->receipts.end() && it->fingerprint == fingerprint)
+            {
+                return it->response;
+            }
+            return http::text("stale or conflicting operation_id", 409);
+        }
+        // Serialized on context zero. Consume before side effects, even on
+        // rejection or exception. Losing the result can only produce a conflict.
+        keys_->next = fresh_operation_id();
+        auto response = write(request, operation, path);
+        keys_->receipts.push_back({std::string(id), fingerprint, response});
+        if (keys_->receipts.size() > 64)
+        {
+            keys_->receipts.pop_front();
+        }
+        return response;
+    }
+
+    http::response write(const http::request& request, std::string_view operation, std::string_view path)
+    {
         auto& sessions = node_.sessions();
         if (operation == "users.kick")
         {
@@ -291,8 +374,7 @@ private:
         }
         if (operation == "connections.delete")
         {
-            const auto id =
-                number(std::string_view(request.target).substr(std::string_view("/api/v1/connections/").size()));
+            const auto id = number(path.substr(std::string_view("/api/v1/connections/").size()));
             if (!id || !*id)
             {
                 return http::text("invalid session", 400);
@@ -440,6 +522,7 @@ private:
     std::shared_ptr<management_keys> keys_;
     edge_node& node_;
     config::config_source* source_;
+    bool require_id_;
     std::map<std::string, std::uint64_t, std::less<>> admin_nonces_, read_only_nonces_;
 };
 
@@ -499,8 +582,14 @@ std::shared_ptr<management_keys> start_management(
         throw std::invalid_argument(keys.error().path + ": " + keys.error().message);
     }
     auto active = std::make_shared<management_keys>(std::move(*keys));
-    auto listener =
-        std::make_unique<management>(pace::tcp::endpoint{bind.host, bind.port}, active, node, source, handler);
+    auto listener = std::make_unique<management>(
+        pace::tcp::endpoint{bind.host, bind.port},
+        active,
+        node,
+        source,
+        handler,
+        settings.require_operation_id
+    );
     log::info("management listening on {} port {}", bind.host, listener->local_endpoint().port);
     (void)tasks.spawn(serve(std::move(listener)));
     return active;

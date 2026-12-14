@@ -39,7 +39,8 @@ to match the official default. Existing configurations use separate TLS connecti
 Both CLI builds support optional [backend synchronization and durable accounting](docs/CONTROL.md)
 ([backend API](api/openapi.yaml)) and a separate [loopback management listener](docs/MANAGEMENT.md)
 ([local API](api/management.yaml)). Use a separate read-only key for monitoring. Reload after replacing
-key files at the same paths. Keep the management listener off public networks.
+key files at the same paths. Enable `require_operation_id = true` to require signed single-use IDs for
+management writes across retries and restarts. Keep the management listener off public networks.
 The offline [archive command](docs/CONTROL.md#离线归档并移除旧账期) exports and removes a settled
 historical period. [Restore](docs/CONTROL.md#离线恢复已归档的账期) imports a v2 archive back into
 its original ledger using the matching unused receipt.

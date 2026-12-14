@@ -101,6 +101,8 @@ struct management_config
     std::string listen;
     std::string token_file;
     std::optional<std::string> read_only_token_file;
+    /// Reject writes that do not carry a server-issued, signed one-use operation ID.
+    bool require_operation_id = false;
 
     friend bool operator==(const management_config&, const management_config&) = default;
 };

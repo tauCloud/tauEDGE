@@ -6,12 +6,12 @@ info:
     Disabled unless configured with a dedicated [management] listener. The node
     accepts HTTP/1.1 on 127.0.0.1 or [::1] only. Every request, including metrics,
     requires a signed origin-form request target. The required token_file grants
-    all operations. The optional read_only_token_file grants all GET operations,
+    all operations. The optional read_only_token_file grants monitoring GET operations,
     including access to sensitive session and account identifiers. A read-only
-    signature on any other method returns 403 before the operation runs.
+    signature on operations/next or any write returns 403 before the operation runs.
     Keep the socket and credentials on a trusted host. HTTP provides no encryption
     here and responses are unsigned. Do not publish this port through a gateway
-    or reverse tunnel. Restart the node to change the listener or either key.
+    or reverse tunnel. Restart to change listener settings. Local reload can rotate keys in place.
 
     Up to 16 concurrent connections, one request each. Header limit 8192 bytes,
     body limit 4096 bytes. Header, request and send timeouts are each 5 seconds.
@@ -30,6 +30,37 @@ security:
   - RequestHmac: []
 
 paths:
+  /operations/next:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+    get:
+      operationId: managementNextOperation
+      summary: Read the current single-use write ID with the admin key
+      description: |
+        Same ID until consumed. Serialize independent writers. A restart or
+        key rotation invalidates both unconsumed IDs and cached results.
+      responses:
+        '200':
+          description: Current operation ID
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [operation_id]
+                properties:
+                  operation_id:
+                    $ref: '#/components/schemas/OperationId'
+              example:
+                operation_id: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/Error'
+
   /status:
     parameters:
       - $ref: '#/components/parameters/Timestamp'
@@ -127,6 +158,7 @@ paths:
 
   /connections/{id}:
     parameters:
+      - $ref: '#/components/parameters/OperationId'
       - $ref: '#/components/parameters/Timestamp'
       - $ref: '#/components/parameters/Nonce'
       - name: id
@@ -151,6 +183,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           description: Session absent or cancellation already requested
+        '409':
+          description: Stale, unknown or conflicting operation ID
         default:
           $ref: '#/components/responses/Error'
 
@@ -199,6 +233,7 @@ paths:
 
   /users/kick:
     parameters:
+      - $ref: '#/components/parameters/OperationId'
       - $ref: '#/components/parameters/Timestamp'
       - $ref: '#/components/parameters/Nonce'
     post:
@@ -245,11 +280,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: Stale, unknown or conflicting operation ID
         default:
           $ref: '#/components/responses/Error'
 
   /config/reload:
     parameters:
+      - $ref: '#/components/parameters/OperationId'
       - $ref: '#/components/parameters/Timestamp'
       - $ref: '#/components/parameters/Nonce'
     post:
@@ -283,7 +321,7 @@ paths:
         '403':
           $ref: '#/components/responses/Forbidden'
         '409':
-          description: The embedded node has no associated configuration source
+          description: Stale, unknown or conflicting operation ID, or missing configuration source
         '422':
           description: File reload rejected by the configuration source. The previous configuration remains current.
         default:
@@ -335,6 +373,18 @@ components:
             bf631bfe5edea1c634a66f674ba599473dc31c90663f3c36f45f50904a80026a
 
   parameters:
+    OperationId:
+      name: operation_id
+      in: query
+      required: false
+      description: |
+        Required when management.require_operation_id is enabled. Sign the
+        exact target including this query. Retry with an identical method,
+        target and body but a fresh nonce and signature. The last 64 results
+        are cached. On conflict check the outcome before issuing a new command.
+        Omitting the ID in compatibility mode disables deduplication.
+      schema:
+        $ref: '#/components/schemas/OperationId'
     Timestamp:
       name: X-Tau-Timestamp
       in: header
@@ -397,6 +447,9 @@ components:
             type: string
 
   schemas:
+    OperationId:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
     Unsigned:
       type: integer
       minimum: 0

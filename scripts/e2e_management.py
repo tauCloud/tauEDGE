@@ -17,7 +17,8 @@ import sys
 import tempfile
 import threading
 import time
-from contextlib import ExitStack
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -332,6 +333,20 @@ type = "direct"
 [route]
 final = "direct"
 """, encoding="utf-8")
+    with running(binary, root, config) as (api, proxy, proc, log):
+        exercise(api, proxy, target, config)
+        if hasattr(signal, "SIGHUP"):
+            rotate_keys(root, proc, api, log)
+        require(proc.poll() is None, "tauedge exited before shutdown")
+        proc.terminate()
+        code = proc.wait(timeout=10)
+        require(code == 0 or os.name == "nt", "nonzero exit after SIGTERM")
+        check_private(log.read_bytes())
+        audit(log.read_bytes())
+
+
+@contextmanager
+def running(binary, root, config):
     log = root / "node.log"
     with log.open("wb") as output:
         proc = subprocess.Popen([binary, "run", "-c", config.name], cwd=root, stdout=output, stderr=subprocess.STDOUT)
@@ -346,15 +361,8 @@ final = "direct"
                 return Management(int(admin[1])), int(proxy[1])
 
         api, proxy = wait_for(listeners, "management and SOCKS listeners")
-        exercise(api, proxy, target, config)
-        if hasattr(signal, "SIGHUP"):
-            rotate_keys(root, proc, api, log)
-        require(proc.poll() is None, "tauedge exited before shutdown")
-        proc.terminate()
-        code = proc.wait(timeout=10)
-        require(code == 0 or os.name == "nt", "nonzero exit after SIGTERM")
+        yield api, proxy, proc, log
         check_private(log.read_bytes())
-        audit(log.read_bytes())
     except Exception:
         redacted = log.read_bytes()
         for key in (TOKEN, READ_ONLY_TOKEN, PASSWORD, NEW_ADMIN, NEW_READER):
@@ -365,6 +373,90 @@ final = "direct"
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+def idempotency(binary, root, target):
+    config = root / "node.toml"
+    text = config.read_text(encoding="utf-8").replace("[management]", "[management]\nrequire_operation_id = true")
+    config.write_text(text, encoding="utf-8")
+    path = "/api/v1/operations/next"
+    kick = "/api/v1/users/kick"
+    reload = "/api/v1/config/reload"
+    body = json.dumps(PHONE).encode()
+
+    def issue(client):
+        value = json.loads(client.request("GET", path))["operation_id"]
+        require(re.fullmatch("[0-9a-f]{64}", value), "invalid operation ID")
+        return "?operation_id=" + value
+
+    with running(binary, root, config) as (api, proxy, proc, log), ExitStack() as stack:
+        reader = Management(api.port, READ_ONLY_TOKEN)
+        reader.request("GET", path, 403)
+        first = socks(stack, proxy, target)
+        op = issue(api)
+        signed = sign("POST", kick + op, body)
+        for suffix in ("", "?operation_id=1", op + op):
+            api.request("POST", kick + suffix, 400, body)
+        api.request("POST", kick + "?operation_id=" + "0" * 64, 401, body, signed)
+        reader.request("POST", kick + op, 403, body)
+        require(issue(api) == op, "denied requests consumed a write")
+        check_echo(*first)
+        result = api.request("POST", kick + op, 200, body, signed)
+        require(json.loads(result)["cancelled"] == 1, "first kick failed")
+        check_closed(first)
+        api.request("POST", kick + op, 401, body, signed)
+        wait_for(lambda: not api.items("connections"), "session deletion")
+        second = socks(stack, proxy, target)
+        session = api.items("connections")[0]["id"]
+        delete = f"/api/v1/connections/{session}" + issue(api)
+        with ThreadPoolExecutor(2) as workers:
+            list(workers.map(lambda _: api.request("DELETE", delete, 204), range(2)))
+        check_closed(second)
+        third = socks(stack, proxy, target)
+        require(api.request("POST", kick + op, 200, body) == result, "lost kick receipt")
+        api.request("POST", kick + op, 409, body + b" ")
+        api.request("POST", reload + op, 409)
+        reader.request("POST", kick + op, 403, body)
+        check_echo(*third)
+
+        change = reload + issue(api)
+        original = api.status()["generation"]
+        config.write_text(text.replace("max_sessions = 9", "max_sessions = 10"), encoding="utf-8")
+        accepted = api.request("POST", change, 202)
+        wait_for(lambda: api.status()["generation"] > original, "signed reload")
+        config.write_text("invalid config", encoding="utf-8")
+        api.request("POST", reload + issue(api), 422)
+        require(api.request("POST", change, 202) == accepted, "retry reread the changed file")
+        config.write_text(text, encoding="utf-8")
+        for _ in range(64):
+            api.request("DELETE", "/api/v1/connections/999999" + issue(api), 404)
+        api.request("POST", kick + op, 409, body)
+        check_echo(*third)
+        used = kick + issue(api)
+        api.request("POST", used, 200, body)
+        check_closed(third)
+        pending = issue(api)
+        # running() kills the process without a graceful shutdown.
+
+    with running(binary, root, config) as (api, proxy, proc, log), ExitStack() as stack:
+        client = socks(stack, proxy, target)
+        api.request("POST", used, 409, body)
+        api.request("POST", kick + pending, 409, body)
+        api.request("DELETE", delete, 409)
+        check_echo(*client)
+        if hasattr(signal, "SIGHUP"):
+            used = reload + issue(api)
+            api.request("POST", used, 202)
+            pending = issue(api)
+            (root / "admin.token").write_bytes(NEW_ADMIN + b"\n")
+            proc.send_signal(signal.SIGHUP)
+            wait_for(lambda: b"management signing keys rotated" in log.read_bytes(), "authority revocation")
+            api.request("POST", used, 401)
+            new = Management(api.port, NEW_ADMIN)
+            new.request("POST", used, 409)
+            new.request("POST", kick + pending, 409, body)
+            require(issue(new) != pending, "pending ID survived rotation")
+            check_echo(*client)
 
 
 def main():
@@ -378,10 +470,11 @@ def main():
             worker.start()
             try:
                 run(binary, Path(tmp), echo.server_address[1])
+                idempotency(binary, Path(tmp), echo.server_address[1])
             finally:
                 echo.shutdown()
                 worker.join()
-    print("PASS management roles, key rotation, replay protection, audit log, session and device cancellation, traffic and reload")
+    print("PASS management operation IDs across restarts, roles, key rotation, replay protection, audit log, session and device cancellation, traffic and reload")
 
 
 if __name__ == "__main__":
