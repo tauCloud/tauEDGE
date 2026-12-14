@@ -55,7 +55,7 @@
 - [Linux 互通任务](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586) 通过 39 项，macOS Release 通过 35 项。新增 REALITY 客户端对接 Xray、sing-box 与错误公钥拒绝。该轮 Linux 内核 WireGuard 双栈 TCP/UDP 出口和未授权设备拒绝通过，同一工作流中的 strongSwan 测试环境首次加载配置失败。改用挂载命名空间内的 `/etc/swanctl` 并安装加密插件后，[Linux Release](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 的 strongSwan 发起方通过 PSK、NAT-T、ESP 安装、IKE SA 换钥和删除验证。
 - [Linux 内核 WireGuard 测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289) 进一步验证了 IPv4 和 IPv6 下代理离线时不向目标直发 UDP。ASan/UBSan 插桩的 PACE 和本项目通过 VPN 单测 37 项、节点定向测试 31 项及 Go 的 WireGuard、IKEv2 互通。
 - [双栈脚本](../scripts/e2e_dual_stack.py) 通过 10 种 TCP/UDP 绑定策略。完整 Debug 29 组和精简 Gateway 5 组通过。[wireguard-go](../scripts/wireguard-interop/egress_test.go) 两轮竞态检测通过，含代理回程、密钥轮换、用量持久化和配额耗尽。
-- [strongSwan 五组互通](https://github.com/tauCloud/tauEDGE/actions/runs/49372291638)通过 PSK、证书、EAP-TLS 1.3、ChaCha20-Poly1305 和 AES-CBC-SHA256 的内核 ESP 安装、换钥、重新认证与删除。该工作流后续 frp 步骤失败，不能视为全量 CI 通过。
+- [strongSwan 六组互通](https://github.com/tauCloud/tauEDGE/actions/runs/49381365897)通过 PSK、证书、EAP-TLS 1.3、EAP-MSCHAPv2、ChaCha20-Poly1305 和 AES-CBC-SHA256 的内核 ESP 安装、换钥、重新认证与删除。PSK + AES-GCM 组还验证了节点主动换钥与角色互换。此次 frp 双向互通通过。Ubuntu 单元测试遇到 DNS 用例的同号端口冲突。修复后本地强制制造冲突连续 50 次通过，完整 Debug 29 组通过。
 - [独立 Go 发起方](../scripts/ikev2-interop/main.go) 通过 PSK、双向 ECDSA、EAP-TLS 1.3、端口切换、FQDN、配置载荷、跨地址族 ESP、IKE 和 Child SA 换钥。另验证 EAP-MSCHAPv2、主动换钥的角色反转、主动 DPD、COOKIE2 和 IPv4 到 IPv6 的路径迁移。错误签名、错误 MSK、其他设备的凭据和未经授权的源端口变更均被拒绝。此项不能代替原生 VPN 客户端验证。
 
 2026-12-13 本机回归新增以下场景。[上轮完整 CI](https://github.com/tauCloud/tauEDGE/actions/runs/49012508257) 对应 `600ae3a`，覆盖 Windows、macOS、Linux、FreeBSD 的 TUN、移动交叉编译、协议互通、分层和模糊测试。该次 Linux 验证了隔离卷写满、内核 WireGuard、精简版编译和 UDP 容量回收。后续提交的跨平台结果以各自的 CI 为准。
