@@ -1,7 +1,10 @@
+#include <pace/crypto/key_exchange.hpp>
 #include "ike_child.hpp"
+#include "ike_proposal.hpp"
 
 #include <algorithm>
 #include <array>
+#include <system_error>
 #include <utility>
 
 #include <tau/vpn/ike_responder.hpp>
@@ -18,7 +21,9 @@ handshake_reply psk_responder::finish_control(
 {
     // All protected exchanges share the IKE message ID and the sender's GCM IV counter.
     std::vector<std::byte> original(request.begin(), request.end());
-    auto response = sender_->seal({spi_i_, spi_r_, exchange, false, true, next_message_id_}, reply).value();
+    auto response =
+        sender_->seal({spi_i_, spi_r_, exchange, false, true, static_cast<std::uint32_t>(next_message_id_)}, reply)
+            .value();
     info_request_ = std::move(original);
     info_response_ = std::move(response);
     last_exchange_ = exchange;
@@ -33,7 +38,8 @@ void psk_responder::retire_previous() noexcept
 
 std::optional<handshake_reply> psk_responder::respond_rekey(
     std::span<const std::byte> request,
-    std::uint32_t new_inbound_spi
+    std::uint32_t new_inbound_spi,
+    psk_responder* replacement
 )
 {
     constexpr auto exchange = exchange_type::create_child_sa;
@@ -41,7 +47,8 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     {
         return handshake_reply{info_response_, true};
     }
-    if (!sender_ || !child_ || !next_message_id_ || new_inbound_spi < 256 || new_inbound_spi == policy_->responder_spi)
+    if (!sender_ || !child_ || next_message_id_ > UINT32_MAX || new_inbound_spi < 256
+        || new_inbound_spi == policy_->responder_spi)
     {
         return {};
     }
@@ -54,9 +61,74 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     const auto& fields = message.header;
     const auto& p = message.payloads;
     if (fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_ || !fields.initiator || fields.response
-        || fields.exchange != exchange || fields.message_id != next_message_id_ || p.size() != 5
-        || p[0].type != payload_type::notify || p[1].type != payload_type::sa || p[2].type != payload_type::nonce
-        || p[3].type != payload_type::tsi || p[4].type != payload_type::tsr)
+        || fields.exchange != exchange || fields.message_id != next_message_id_)
+    {
+        return {};
+    }
+    if (p.size() == 3 && p[0].type == payload_type::sa && p[1].type == payload_type::nonce
+        && p[2].type == payload_type::ke)
+    {
+        // RFC 7296 sections 1.3.2 and 2.18. Protect the response with the old
+        // IKE keys. The new pair starts its own message ID and explicit IV spaces.
+        if (!replacement || replacement->spi_i_ || replacement->spi_r_ == spi_r_ || replacement->cipher_ != cipher_
+            || replacement->psk_.size())
+        {
+            return {};
+        }
+        auto& fresh = *replacement;
+        const auto selected = wire::select_proposal(p[0].body, cipher_, std::nullopt, fresh.spi_r_);
+        const auto ni = p[1].body;
+        const auto ke = p[2].body;
+        constexpr auto group = pace::crypto::ike_group::ecp256;
+        if (!selected || selected->ike_spi == spi_i_ || ni.size() < 16 || ni.size() > 256 || ke.size() != 68
+            || detail::load_be<std::uint16_t>(ke, 0) != static_cast<std::uint16_t>(group))
+        {
+            return {};
+        }
+        pace::crypto::ike_key_exchange dh(group);
+        pace::crypto::secret_buffer shared;
+        try
+        {
+            shared = dh.finish(ke.subspan(4));
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() == std::errc::protocol_error)
+            {
+                return {};
+            }
+            throw;
+        }
+        auto offer = dh.offer();
+        offer.insert(offer.begin(), 4, std::byte{});
+        detail::store_be(offer, 0, static_cast<std::uint16_t>(group));
+        std::array<std::byte, 32> nr{};
+        pace::crypto::random_bytes(nr);
+        auto keys = derive_rekeyed_ike_keys(cipher_, {ni, nr, selected->ike_spi, fresh.spi_r_, shared}, keys_.sk_d);
+        const std::array reply{
+            payload_view{payload_type::sa, selected->response},
+            payload_view{payload_type::nonce, nr},
+            payload_view{payload_type::ke, offer}
+        };
+        fresh.sender_.emplace(keys.sk_er);
+        fresh.keys_.sk_d = std::move(keys.sk_d);
+        fresh.keys_.sk_ei = std::move(keys.sk_ei);
+        const auto response = finish_control(exchange, request, reply, handshake_event::ike_rekeyed);
+        fresh.spi_i_ = selected->ike_spi;
+        fresh.next_message_id_ = 0;
+        fresh.attempted_ = true;
+        fresh.nat_detected_ = nat_detected_;
+        fresh.policy_ = std::move(policy_);
+        fresh.child_ = std::move(child_);
+        fresh.previous_ = std::move(previous_);
+        child_.reset();
+        previous_.reset();
+        keys_.sk_d.clear();
+        superseded_ = true;
+        return response;
+    }
+    if (p.size() != 5 || p[0].type != payload_type::notify || p[1].type != payload_type::sa
+        || p[2].type != payload_type::nonce || p[3].type != payload_type::tsi || p[4].type != payload_type::tsr)
     {
         return {};
     }
@@ -103,7 +175,7 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     std::array<std::byte, 32> nr{};
     pace::crypto::random_bytes(nr);
     const auto keys = derive_first_child_keys(next->cipher, keys_.sk_d, ni, nr);
-    child_pair replacement{
+    child_pair pair{
         esp::inbound_sa(new_inbound_spi, keys.initiator_to_responder),
         esp::outbound_sa(selected->initiator_spi, keys.responder_to_initiator)
     };
@@ -117,7 +189,7 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     previous_.emplace(policy_->initiator_spi, policy_->responder_spi, std::move(*child_));
     policy_->initiator_spi = selected->initiator_spi;
     policy_->responder_spi = new_inbound_spi;
-    child_.emplace(std::move(replacement));
+    child_.emplace(std::move(pair));
     return response;
 }
 
@@ -128,7 +200,7 @@ std::optional<handshake_reply> psk_responder::respond_informational(std::span<co
     {
         return handshake_reply{info_response_, true};
     }
-    if (!sender_ || !next_message_id_)
+    if (!sender_ || next_message_id_ > UINT32_MAX)
     {
         return std::nullopt;
     }
@@ -183,6 +255,10 @@ std::optional<handshake_reply> psk_responder::respond_informational(std::span<co
         {
             return std::nullopt;
         }
+    }
+    if (superseded_ && event != handshake_event::ike_deleted)
+    {
+        return {};
     }
     const auto result = finish_control(exchange_type::informational, request, reply, event);
     if (event != handshake_event::none)

@@ -72,6 +72,7 @@ enum class handshake_event
     child_deleted,
     ike_deleted,
     child_rekeyed,
+    ike_rekeyed,
     previous_child_deleted,
 };
 
@@ -126,13 +127,22 @@ public:
     /// Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
     [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
 
-    /// Peer-initiated ESP replacement with unchanged selectors and no additional DH.
+    /// Peer-initiated ESP replacement or IKE rekey with fresh ECP-256.
+    /// Supply an unbound responder with a fresh SPI for an IKE rekey. On ike_rekeyed it
+    /// inherits both Child SAs, including sequence numbers and replay windows.
     /// Reserve the supplied local SPI only on child_rekeyed. Keep the previous inbound
     /// SPI until previous_child_deleted, session teardown or an explicit expiry.
     [[nodiscard]] std::optional<handshake_reply> respond_rekey(
         std::span<const std::byte> request,
-        std::uint32_t new_inbound_spi
+        std::uint32_t new_inbound_spi,
+        psk_responder* replacement = nullptr
     );
+
+    [[nodiscard]] std::uint64_t initiator_spi() const noexcept
+    {
+        return spi_i_;
+    }
+
     void retire_previous() noexcept;
 
     [[nodiscard]] bool has_child() const noexcept
@@ -190,7 +200,8 @@ private:
     std::optional<previous_pair> previous_;
     std::optional<bool> nat_detected_;
     std::optional<sk_sender> sender_;
-    std::uint32_t next_message_id_ = 2;
+    std::uint64_t next_message_id_ = 2;
+    bool superseded_ = false;
     exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;
     std::vector<std::byte> info_response_;

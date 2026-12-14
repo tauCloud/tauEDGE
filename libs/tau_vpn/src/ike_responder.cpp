@@ -276,7 +276,23 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request)
     {
         return std::nullopt;
     }
-    const auto& message = decoded->view();
+    auto message = decoded->view();
+    // Ignore optional status capabilities (e.g. MOBIKE_SUPPORTED) without
+    // negotiating them. Errors, critical extensions and transport-mode requests
+    // still fail the strict tunnel policy below.
+    std::erase_if(
+        message.payloads,
+        [](const payload_view& p)
+        {
+            if (p.critical || p.type != payload_type::notify || p.body.size() < 4
+                || detail::load_be<std::uint16_t>(p.body, 0) != 0)
+            {
+                return false;
+            }
+            const auto code = detail::load_be<std::uint16_t>(p.body, 2);
+            return code >= 16384 && code != 16391 && code != 16393 && code != 16404;
+        }
+    );
 
     // A valid SK tag proves knowledge of the ephemeral secret, not of the peer's PSK.
     attempted_ = true;

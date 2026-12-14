@@ -295,6 +295,31 @@ func (c *client) rekey(id uint32, wrongSelector bool) []byte {
 	return request
 }
 
+func (c *client) rekeyIKE(id uint32) {
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	check(err)
+	ni, spi := random(32), random(8)
+	proposal := func(s []byte) []byte {
+		return join(unhex("0000002c01010803"), s, unhex("0300000c01000014800e010003000008020000050000000804000013"))
+	}
+	body := join(payload(40, proposal(spi)), payload(34, ni), payload(0, join(u32(19<<16), key.PublicKey().Bytes()[1:])))
+	request := c.sk(36, id, 33, body)
+	response := c.ike(request)
+	must(bytes.Equal(c.ike(request), response), "IKE rekey retransmission changed")
+	clear := c.openSK(response, 36, id, 33)
+	must(len(clear) == 156, "IKE rekey response length")
+	responder, nr := clear[12:20], clear[52:84]
+	must(be.Uint64(responder) != 0 && !bytes.Equal(responder, c.spis[8:]), "responder SPI reused")
+	must(bytes.Equal(clear, join(payload(40, proposal(responder)), payload(34, nr), payload(0, join(u32(19<<16), clear[92:])))), "wrong IKE rekey payloads")
+	pub, err := ecdh.P256().NewPublicKey(join([]byte{4}, clear[92:]))
+	check(err)
+	shared, err := key.ECDH(pub)
+	check(err)
+	c.spis = join(spi, responder)
+	keys := expand(mac(c.skD, shared, ni, nr), join(ni, nr, c.spis), 168)
+	c.skD, c.tx, c.rx = keys[:32], keys[32:68], keys[68:104]
+}
+
 func (c *client) info(id uint32, body, expected []byte) {
 	first := byte(0)
 	if len(body) > 0 {
@@ -399,15 +424,28 @@ func exercise(loopback string, port int, alicePSK, bobPSK []byte) {
 	bob.expectSilence() // Neither replay window may reset on retransmission.
 	forward(&old, bob, 12)
 	forward(bob, alice, 13) // A late old packet must not undo the switch.
-	alice.info(5, join(unhex("03040001"), old.rxSPI), join(unhex("03040001"), old.txSPI))
+	prior := *alice
+	alice.rekeyIKE(5)
+	alice.info(0, nil, nil)
+	prior.info(6, unhex("01000000"), nil)
+	alice.write(first)
+	old.write(delayed)
+	bob.expectSilence()
+	forward(bob, alice, 20)
+	forward(&old, bob, 21)
+	alice.info(1, join(unhex("03040001"), old.rxSPI), join(unhex("03040001"), old.txSPI))
 	old.write(old.esp(ping(old.ip, bob.ip, 14)))
 	bob.expectSilence()
 	forward(alice, bob, 15)
 	forward(bob, alice, 16)
-	alice.info(6, join(unhex("03040001"), alice.rxSPI), join(unhex("03040001"), alice.txSPI))
+	// A further Child rekey must derive its keys from the new SK_d.
+	alice.rekey(2, false)
+	forward(alice, bob, 22)
+	forward(bob, alice, 23)
+	alice.info(3, join(unhex("03040001"), alice.rxSPI), join(unhex("03040001"), alice.txSPI))
 	alice.write(alice.esp(ping(alice.ip, bob.ip, 17)))
 	bob.expectSilence()
-	alice.info(7, unhex("01000000"), nil)
+	alice.info(4, unhex("01000000"), nil)
 	bob.info(3, unhex("01000000"), nil)
 }
 
@@ -679,7 +717,7 @@ func main() {
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
 	run(os.Args[1], "127.0.0.1", forwarding)
-	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, Child rekey, retransmissions, DPD, Delete and idle expiry)")
+	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD, Delete and idle expiry)")
 	run(os.Args[1], "127.0.0.1", rotatePSKs)
 	fmt.Println("IKEv2 SIGHUP passed (atomic PSK rotation, selective revocation and retained replay window)")
 	run(os.Args[1], "127.0.0.1", hardDeadline)
@@ -693,5 +731,5 @@ func main() {
 	}
 	check(probe.Close())
 	run(os.Args[1], "::1", forwarding)
-	fmt.Println("IKEv2 IPv6 loopback passed (PSK, NAT-T, ESP, Child rekey, retransmissions, DPD and Delete)")
+	fmt.Println("IKEv2 IPv6 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD and Delete)")
 }

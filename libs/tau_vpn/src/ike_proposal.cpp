@@ -23,6 +23,7 @@ struct candidate
 {
     std::byte number{};
     std::uint32_t spi{};
+    std::uint64_t ike_spi{};
     bool acceptable = true;
     bool encryption = false, sha256 = false, ecp256 = false, no_esn = false, explicit_none = false;
 };
@@ -97,16 +98,26 @@ bool read_transforms(bytes input, unsigned count, aes_gcm_16 cipher, bool esp, c
     return input.empty() && count != 0;
 }
 
-std::vector<std::byte> encode_choice(const candidate& choice, aes_gcm_16 cipher, std::optional<esp_spis> esp)
+std::vector<std::byte> encode_choice(
+    const candidate& choice,
+    aes_gcm_16 cipher,
+    std::optional<esp_spis> esp,
+    std::uint64_t rekey_spi
+)
 {
     // Build a fresh reply. Never echo reserved octets or unselected attributes.
-    std::vector<std::byte> result(esp ? 12 : 8);
+    std::vector<std::byte> result(esp ? 12 : rekey_spi ? 16 : 8);
     result[4] = choice.number;
     result[5] = esp ? std::byte{3} : std::byte{1};
     if (esp)
     {
         result[6] = std::byte{4};
         detail::store_be(result, 8, esp->responder);
+    }
+    if (rekey_spi)
+    {
+        result[6] = std::byte{8};
+        detail::store_be(result, 8, rekey_spi);
     }
     std::size_t previous = 0;
     const auto append = [&](transform type, std::uint16_t id)
@@ -147,7 +158,12 @@ std::vector<std::byte> encode_choice(const candidate& choice, aes_gcm_16 cipher,
 }
 } // namespace
 
-std::optional<proposal_choice> select_proposal(bytes offers, aes_gcm_16 cipher, std::optional<esp_spis> esp)
+std::optional<proposal_choice> select_proposal(
+    bytes offers,
+    aes_gcm_16 cipher,
+    std::optional<esp_spis> esp,
+    std::uint64_t rekey_spi
+)
 {
     std::optional<candidate> first;
     // Even after finding a match, validate the rest of the enclosing SA payload.
@@ -165,7 +181,16 @@ std::optional<proposal_choice> select_proposal(bytes offers, aes_gcm_16 cipher, 
             return std::nullopt;
         }
         candidate current{offers[4]};
-        current.acceptable = offers[5] == (esp ? std::byte{3} : std::byte{1}) && header == (esp ? 12U : 8U);
+        current.acceptable = offers[5] == (esp ? std::byte{3} : std::byte{1})
+                             && header
+                                    == (esp         ? 12U
+                                        : rekey_spi ? 16U
+                                                    : 8U);
+        if (rekey_spi && current.acceptable)
+        {
+            current.ike_spi = detail::load_be<std::uint64_t>(offers, 8);
+            current.acceptable = current.ike_spi != 0;
+        }
         if (esp && current.acceptable)
         {
             current.spi = detail::load_be<std::uint32_t>(offers, 8);
@@ -192,6 +217,6 @@ std::optional<proposal_choice> select_proposal(bytes offers, aes_gcm_16 cipher, 
     {
         return std::nullopt;
     }
-    return proposal_choice{first->spi, encode_choice(*first, cipher, esp)};
+    return proposal_choice{first->spi, first->ike_spi, encode_choice(*first, cipher, esp, rekey_spi)};
 }
 } // namespace tau::vpn::ikev2::wire

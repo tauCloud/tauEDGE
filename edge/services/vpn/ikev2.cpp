@@ -51,6 +51,7 @@ enum class phase
     pending,
     active,
     declined,
+    superseded,
     retired
 };
 
@@ -85,6 +86,7 @@ struct session
     std::uint32_t inbound_spi = 0;
     std::uint32_t previous_spi = 0;
     time_point previous_until{};
+    time_point rekey_after{};
 
     ikev2_server::output reply(const ike::handshake_reply& response) const
     {
@@ -322,12 +324,45 @@ struct ikev2_server::state
         {
             retire_previous(entry);
         }
-        if (header.exchange == ike::exchange_type::create_child_sa && entry.status == phase::active)
+        if (header.exchange == ike::exchange_type::create_child_sa
+            && (entry.status == phase::active || entry.status == phase::superseded))
         {
             const auto spi = allocate_spi(inbound, std::uint32_t{256});
-            if (auto response = entry.responder.respond_rekey(packet, spi))
+            const auto fresh_spi = allocate_spi(sessions, std::uint64_t{1});
+            // Stage an unbound responder. Publish it only after the protected exchange succeeds.
+            std::map<std::uint64_t, session> staged;
+            if (entry.status == phase::active && now >= entry.rekey_after
+                && sessions.size() < 2 * config.peers.size() + 2 * max_pending)
             {
-                if (response->event == ike::handshake_event::child_rekeyed)
+                staged.try_emplace(fresh_spi, config.cipher, fresh_spi, 0, from, local.address, now, entry.sequence);
+            }
+            if (auto response =
+                    entry.responder
+                        .respond_rekey(packet, spi, staged.empty() ? nullptr : &staged.begin()->second.responder))
+            {
+                if (response->event == ike::handshake_event::ike_rekeyed)
+                {
+                    auto& next = staged.begin()->second;
+                    next.initiator_spi = next.responder.initiator_spi();
+                    next.device = entry.device;
+                    next.status = phase::active;
+                    next.hard_expiry = entry.hard_expiry;
+                    next.expires = std::min(next.hard_expiry, now + config.idle);
+                    next.inbound_spi = std::exchange(entry.inbound_spi, 0);
+                    next.previous_spi = std::exchange(entry.previous_spi, 0);
+                    next.previous_until = entry.previous_until;
+                    next.rekey_after = now + reply_retention;
+                    current[next.device] = fresh_spi;
+                    inbound.at(next.inbound_spi) = fresh_spi;
+                    if (next.previous_spi)
+                    {
+                        inbound.at(next.previous_spi) = fresh_spi;
+                    }
+                    entry.status = phase::superseded;
+                    entry.expires = std::min(entry.hard_expiry, now + reply_retention);
+                    sessions.merge(staged);
+                }
+                else if (response->event == ike::handshake_event::child_rekeyed)
                 {
                     entry.previous_spi = entry.inbound_spi;
                     entry.previous_until = now + rekey_overlap;

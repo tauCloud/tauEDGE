@@ -55,7 +55,7 @@ secret_buffer take(bytes& remaining, std::size_t size)
 }
 } // namespace
 
-ike_keys derive_ike_keys(aes_gcm_16 cipher, const initial_exchange& exchange)
+static ike_keys derive(aes_gcm_16 cipher, const initial_exchange& exchange, bytes old)
 {
     const auto width = keymat_size(cipher);
     if (!exchange.spi_i || !exchange.spi_r)
@@ -71,7 +71,17 @@ ike_keys derive_ike_keys(aes_gcm_16 cipher, const initial_exchange& exchange)
         throw std::invalid_argument("invalid IKEv2 shared secret");
     }
     auto input = concatenate_nonces(exchange.ni, exchange.nr);
-    const auto skeyseed = pace::crypto::hmac(prf, input, shared);
+    const auto skeyseed = [&]
+    {
+        if (old.empty())
+        {
+            return pace::crypto::hmac(prf, input, shared);
+        }
+        pace::crypto::hmac_context mac(prf, old);
+        mac.update(shared);
+        mac.update(input);
+        return mac.finish();
+    }();
     const auto offset = input.size();
     input.resize(offset + 16);
     detail::store_be(input, offset, exchange.spi_i);
@@ -85,6 +95,20 @@ ike_keys derive_ike_keys(aes_gcm_16 cipher, const initial_exchange& exchange)
         .sk_pi = take(remaining, prf_size),
         .sk_pr = take(remaining, prf_size),
     };
+}
+
+ike_keys derive_ike_keys(aes_gcm_16 cipher, const initial_exchange& exchange)
+{
+    return derive(cipher, exchange, {});
+}
+
+ike_keys derive_rekeyed_ike_keys(aes_gcm_16 cipher, const initial_exchange& exchange, bytes old_sk_d)
+{
+    if (old_sk_d.size() != prf_size)
+    {
+        throw std::invalid_argument("IKE rekey requires the old SK_d");
+    }
+    return derive(cipher, exchange, old_sk_d);
 }
 
 child_keys derive_first_child_keys(aes_gcm_16 cipher, bytes sk_d, bytes ni, bytes nr)
