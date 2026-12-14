@@ -78,8 +78,40 @@ std::vector<std::byte> signature_input(const signed_octets& input)
     return result;
 }
 
-bool verify_certificate_auth(const certificate_auth& peer, const signed_octets& input, bytes body)
+// RFC 4754 method 9 carries two fixed-width unsigned P-256 integers.
+// The PACE verifier and signing callback use DER for the same signature.
+bool verify_certificate_auth(const certificate_auth& peer, const signed_octets& input, bytes body, bool fixed)
 {
+    if (fixed)
+    {
+        if (body.size() != 68 || body[0] != std::byte{9})
+        {
+            return false;
+        }
+        std::vector<std::byte> der{std::byte{0x30}, std::byte{}};
+        for (auto offset : {4U, 36U})
+        {
+            auto n = body.subspan(offset, 32);
+            while (!n.empty() && n.front() == std::byte{})
+            {
+                n = n.subspan(1);
+            }
+            if (n.empty())
+            {
+                return false;
+            }
+            const bool pad = n.front() >= std::byte{128};
+            der.push_back(std::byte{2});
+            der.push_back(static_cast<std::byte>(n.size() + pad));
+            if (pad)
+            {
+                der.push_back(std::byte{});
+            }
+            der.insert(der.end(), n.begin(), n.end());
+        }
+        der[1] = static_cast<std::byte>(der.size() - 2);
+        return verify_signature(peer.pinned, signature_scheme::ecdsa_p256_sha256, signature_input(input), der);
+    }
     if (body.size() <= 4 + ecdsa_id.size() || body[0] != std::byte{14}
         || !std::ranges::equal(body.subspan(4, ecdsa_id.size()), std::as_bytes(std::span(ecdsa_id))))
     {
@@ -93,8 +125,44 @@ bool verify_certificate_auth(const certificate_auth& peer, const signed_octets& 
     );
 }
 
-std::vector<std::byte> sign_certificate_auth(const certificate_auth& peer, const signed_octets& input)
+std::vector<std::byte> sign_certificate_auth(const certificate_auth& peer, const signed_octets& input, bool fixed)
 {
+    if (fixed)
+    {
+        const auto signature = peer.identity->sign(signature_scheme::ecdsa_p256_sha256, signature_input(input));
+        bytes der = signature;
+        const auto check = [](bool valid)
+        {
+            if (!valid)
+            {
+                throw std::runtime_error("invalid P-256 signature from identity provider");
+            }
+        };
+        check(
+            der.size() >= 8 && der.size() <= 72 && der.front() == std::byte{0x30}
+            && std::to_integer<unsigned>(der[1]) == der.size() - 2
+        );
+        der = der.subspan(2);
+        std::vector<std::byte> result(68);
+        result[0] = std::byte{9};
+        for (auto end : {36U, 68U})
+        {
+            check(der.size() >= 3 && der.front() == std::byte{2});
+            const auto width = std::to_integer<unsigned>(der[1]);
+            check(width > 0 && width <= 33 && width + 2 <= der.size() && der[2] < std::byte{128});
+            auto n = der.subspan(2, width);
+            if (n.front() == std::byte{})
+            {
+                check(width > 1 && n[1] >= std::byte{128});
+                n = n.subspan(1);
+            }
+            check(n.size() <= 32);
+            std::ranges::copy(n, result.data() + end - n.size());
+            der = der.subspan(2 + width);
+        }
+        check(der.empty());
+        return result;
+    }
     std::vector<std::byte> body(4);
     body[0] = std::byte{14};
     const auto id = std::as_bytes(std::span(ecdsa_id));
@@ -257,7 +325,7 @@ std::optional<handshake_reply> psk_responder::respond_init(
     {
         detail::store_be(hashes, 2, std::uint16_t{16431});
         detail::store_be(hashes, 4, std::uint16_t{2});
-        bool offered = false;
+        bool offered = false, advertised = false;
         for (const auto& p : message->payloads)
         {
             if (p.type != payload_type::notify || p.body.size() < 4
@@ -265,21 +333,26 @@ std::optional<handshake_reply> psk_responder::respond_init(
             {
                 continue;
             }
-            if (p.body.size() % 2 || p.body.size() < 6)
+            if (advertised || p.body.size() % 2 || p.body.size() < 6)
             {
                 return {};
             }
+            advertised = true;
             for (std::size_t i = 4; i < p.body.size(); i += 2)
             {
                 offered |= detail::load_be<std::uint16_t>(p.body, i) == 2;
             }
         }
-        if (!offered)
+        if (advertised && !offered)
         {
             return {};
         }
         signature_negotiated_ = true;
-        payloads.push_back({payload_type::notify, hashes});
+        fixed_signatures_ = !advertised;
+        if (advertised)
+        {
+            payloads.push_back({payload_type::notify, hashes});
+        }
     }
     auto reply = encode({spi_i, spi_r_, exchange_type::ike_sa_init, false, true, 0}, payloads).value();
     ni_.assign(ni.begin(), ni.end());
@@ -443,7 +516,7 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
             return {};
         }
         const auto auth = fields.front().body;
-        if (certificate_ ? !verify_certificate_auth(*certificate_, initiator, auth)
+        if (certificate_ ? !verify_certificate_auth(*certificate_, initiator, auth, fixed_signatures_)
                          : !verify_psk_auth(psk_, initiator, auth))
         {
             return {};
@@ -471,7 +544,7 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         {
             cert = certificate_->identity->chain().front();
             cert.insert(cert.begin(), std::byte{4});
-            signature = sign_certificate_auth(*certificate_, responder);
+            signature = sign_certificate_auth(*certificate_, responder, fixed_signatures_);
             reply.push_back({payload_type::cert, cert});
             reply.push_back({payload_type::auth, signature});
         }

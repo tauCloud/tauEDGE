@@ -60,10 +60,26 @@ certificate_path = "keys/phone.pem"
 
 - `init_port` 只接受无零标记的 `IKE_SA_INIT`，要求两项 NAT 检测通知。节点仅支持 UDP 封装，通过不匹配的源地址摘要请求对端切换到 NAT-T。切换时要求来源 IP 和本地地址不变，在第一条通过 SK 校验、匹配设备身份的 IKE_AUTH 中确定新来源端口。之后仅通过已协商的 MOBIKE 验证路径变更。详见 [RFC 7296 §2.23](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23) 和 [strongSwan 的 UDP 封装说明](https://docs.strongswan.org/docs/latest/features/natTraversal.html)。
 - `id_type` 默认为 `"key_id"`。选择 `"fqdn"` 时双方都用 `ID_FQDN`，配置和报文使用完全相同的小写 ASCII 域名，证书必须有对应的 DNS SAN。拒绝通配符和仅有 CN 的证书。
-- `auth` 默认为 `"psk"`。选择 `"certificate"` 后，双方发送 X.509 CERT，使用 [RFC 7427](https://datatracker.ietf.org/doc/html/rfc7427#appendix-A.3.2) 方法 14、ECDSA P-256 和 SHA-256。客户端必须在 INIT 声明 SHA-256 签名支持。每个文件只放一张有效的 PEM 叶证书，DER 上限 4096 字节。服务端使用匹配的未加密 PEM 私钥。每台设备必须使用不同的密钥，不能与服务端共用。固定整张设备叶证书，不接受其他 CA 签发的替代证书。更换证书需重启，原路径证书发生变化时在线重载会被拒绝。
+- `auth` 默认为 `"psk"`。选择 `"certificate"` 后，双方发送 X.509 CERT，使用 [RFC 7427](https://datatracker.ietf.org/doc/html/rfc7427#appendix-A.3.2) 方法 14、ECDSA P-256 和 SHA-256。在 INIT 声明签名哈希算法时必须包含 SHA-256。省略该通知的对端使用 [RFC 4754](https://www.rfc-editor.org/rfc/rfc4754.html) 方法 9，签名为两个 32 字节大端整数，仍使用相同的 P-256、SHA-256 和叶证书校验。每个文件只放一张有效的 PEM 叶证书，DER 上限 4096 字节。服务端使用匹配的未加密 PEM 私钥。每台设备必须使用不同的密钥，不能与服务端共用。固定整张设备叶证书，不接受其他 CA 签发的替代证书。更换证书需重启，原路径证书发生变化时在线重载会被拒绝。
 - 改为 `auth = "eap-tls"` 时，服务端仍用签名证明身份。客户端在 EAP-TLS 内提交固定的设备证书。支持 TLS 1.3、分片、受保护成功指示和[密钥导出](https://www.rfc-editor.org/rfc/rfc9190.html#section-2.3)，禁用会话恢复。每个 TLS 片段组最多 64 KiB，一次认证最多 128 个 IKE_AUTH 请求。按 [RFC 7296 §2.16](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.16) 验证 MSK 生成的最后一次 AUTH 后才安装 ESP。此模式不接受账号口令。TLS 导出适配器在完整版 VPN 服务内使用 PACE 依赖的 OpenSSL 3。
 - 为兼容密码型客户端，可选 `auth = "eap-mschapv2"`。保留服务端证书、私钥和 `id_type = "fqdn"`，设备改用独立的 `password_file`，不要同时设置设备证书或 PSK。EAP 用户名须与设备的 `key_id` 完全相同。密码文件只含一行 32 至 256 字节可打印 ASCII（不含空格），建议使用独立随机值，变更后重启。客户端必须校验网关证书和域名。该兼容模式使用 [RFC 2759](https://www.rfc-editor.org/rfc/rfc2759.html) 和 [RFC 3079](https://www.rfc-editor.org/rfc/rfc3079.html) 的旧算法，仅在独立 OpenSSL 上下文加载 legacy 模块。模块不可用时配置检查失败。新部署优先选用双向证书或 EAP-TLS。
 - 可在首个 IKE_AUTH 的 SA 前发送 [CFG_REQUEST](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.15)。请求包含设备对应的地址族时，CFG_REPLY 返回预配置的唯一 IPv4 地址或 IPv6 地址和 /128 前缀。地址提示不能覆盖授权。支持从包含这对主机、覆盖全部端口和协议的候选范围中缩小选择器。仅在明确设置 `partner_dns` 后返回伙伴地址作为 DNS，不分配额外子网。
+
+## 原生客户端验收
+
+[测试配置生成器](../scripts/ikev2_native_lab.py) 在 POSIX 主机上使用 OpenSSL 3 和已构建的完整节点。以下示例中的 `192.0.2.10` 为文档地址，请换为隔离测试网关的实际 IPv4 地址。新目录须在仓库外。脚本生成文件并执行 `tauedge check`，不会启动服务、安装证书或改动系统 VPN。
+
+```sh
+python3 -I scripts/ikev2_native_lab.py /path/to/tauedge /private/tmp/ike-lab --address 192.0.2.10
+```
+
+- 仅把 `node/` 放到隔离网关，在该目录用 `tauedge run -c node.toml` 运行。需要 UDP 500、4500 和相应绑定权限。证书有效期两天。测试 CA 的私钥在生成结束时随临时目录清除。
+- 两台设备各用一份身份。Alice 的本地标识为 `alice.lab.test`、地址为 `10.23.0.1`，Bob 为 `bob.lab.test`、`10.23.0.2`。服务端身份默认为 `vpn.lab.test`。将设备对应的密码文件与加密身份分开保管。
+- iOS 和 macOS 使用各自目录的 `lab.mobileconfig`。文件按 [Apple VPN 配置规范](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.vpn.managed.yaml) 生成，未签名，包含测试根证书和加密的客户端身份。只在测试设备上使用，核对来源和内容，测试结束移除配置及信任。
+- Windows 和 Android 可用根证书 `ca.cer` 和设备的 `device.p12` 测试证书接入。比对系统实际发送的 IKE 标识、证书和提案。目标参数为 AES-256-CBC、SHA-256、DH 19、ESP HMAC-SHA-256-128，Child 不额外协商 DH。Windows 参数名见 [Microsoft VPNClient 文档](https://learn.microsoft.com/en-us/powershell/module/vpnclient/set-vpnconnectionipsecconfiguration)。若系统强制其他标识或套件，请登记差异，不能绕过身份校验。
+- 分别记录平台及版本、认证方式、分配地址、双向业务包、无关地址拒绝、切网和断线重连。保持会话超过 4 分钟，检查 2 分钟的 Child 换钥与 4 分钟的 IKE 换钥后业务是否连续。测试完毕清除本次测试的身份、根证书和私钥。
+
+已在 macOS 验证证书链、两个 PKCS#12 的密码与完整性、描述文件的 plist 语法和身份引用、节点配置及文件权限。以上检查不代表系统已接受配置或建立 VPN。iOS、macOS、Windows 和 Android 的原生连接均待真机验证。
 
 ## 收发报文
 

@@ -133,6 +133,7 @@ func address(loopback string, host byte) net.IP {
 }
 
 type client struct {
+	fixedSignature             bool
 	mobile                     bool
 	wrongPin                   bool
 	initPort                   int
@@ -960,6 +961,7 @@ address=%q
 			bad := dial(loopback, port, 1, 2)
 			defer bad.conn.Close()
 			bad.certs = pins
+			bad.fixedSignature = true
 			bad.handshake("alice", nil, false)
 			// An otherwise valid proof from a different registered device must fail.
 			bad.wrongPin = true
@@ -988,6 +990,7 @@ address=%q
 			replacement := dial(loopback, port, 1, 2)
 			defer replacement.conn.Close()
 			replacement.certs, replacement.initPort = pins, initPort
+			replacement.fixedSignature = true
 			replacement.handshake("alice", nil, true)
 			a.write(a.esp(ping(a.ip, b.ip, 6)))
 			b.expectSilence()
@@ -1095,7 +1098,7 @@ func (s *certSet) issue(dir, id string) {
 
 func (c *client) natTail(spis []byte, addr net.Addr) []byte {
 	end := nat(spis, 16389, addr)
-	if c.certs == nil {
+	if c.certs == nil || c.fixedSignature {
 		return payload(0, end)
 	}
 	return join(payload(41, end), payload(0, unhex("0000402f0002")))
@@ -1183,6 +1186,9 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 		me = c.certs.identities["bob"]
 	}
 	alg := unhex("0e0000000c300a06082a8648ce3d040302")
+	if c.fixedSignature {
+		alg = unhex("09000000")
+	}
 	eap := c.certs.mode == eapMode || c.certs.mode == passwordMode
 	c.nextID = 1
 	// Request both address families, with a different IPv4 hint and broad selectors.
@@ -1201,8 +1207,16 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	if !eap {
 		next = 47
 		hash := sha256.Sum256(join(init, nr, mac(keys[104:136], idi)))
-		sig, err := ecdsa.SignASN1(rand.Reader, me.PrivateKey.(*ecdsa.PrivateKey), hash[:])
-		check(err)
+		var sig []byte
+		if c.fixedSignature {
+			r, s, err := ecdsa.Sign(rand.Reader, me.PrivateKey.(*ecdsa.PrivateKey), hash[:])
+			check(err)
+			sig = join(r.FillBytes(make([]byte, 32)), s.FillBytes(make([]byte, 32)))
+		} else {
+			var err error
+			sig, err = ecdsa.SignASN1(rand.Reader, me.PrivateKey.(*ecdsa.PrivateKey), hash[:])
+			check(err)
+		}
 		if !valid && !c.wrongPin {
 			sig[len(sig)-1] ^= 1
 		}
@@ -1216,7 +1230,12 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	must(bytes.Equal(take(&reply, 39), join([]byte{4}, server.Raw)), "wrong server pin")
 	sig := take(&reply, next)
 	hash := sha256.Sum256(join(response, nonce, mac(keys[136:], idr)))
-	must(bytes.HasPrefix(sig, alg) && ecdsa.VerifyASN1(server.PublicKey.(*ecdsa.PublicKey), hash[:], sig[len(alg):]), "bad server signature")
+	must(bytes.HasPrefix(sig, alg), "unexpected signature method")
+	if c.fixedSignature {
+		must(len(sig) == 68 && ecdsa.Verify(server.PublicKey.(*ecdsa.PublicKey), hash[:], new(big.Int).SetBytes(sig[4:36]), new(big.Int).SetBytes(sig[36:])), "bad fixed-width server signature")
+	} else {
+		must(ecdsa.VerifyASN1(server.PublicKey.(*ecdsa.PublicKey), hash[:], sig[len(alg):]), "bad server signature")
+	}
 	if !eap {
 		must(bytes.Equal(take(&reply, 33), expected), "wrong assigned internal address")
 		return reply

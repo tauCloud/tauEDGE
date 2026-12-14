@@ -278,6 +278,7 @@ private:
     std::vector<std::byte> auth_response_;
     bool attempted_ = false;
     bool signature_negotiated_ = false;
+    bool fixed_signatures_ = false;
     std::shared_ptr<const certificate_auth> certificate_;
     eap_method eap_;
     std::optional<sk_message> first_auth_;
