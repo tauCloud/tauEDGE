@@ -395,13 +395,13 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 ## 8. IKEv2/IPsec（`tau_vpn`，自研）
 
-[IKEv2 节点服务](IPSEC.md)支持单端口 NAT-T 和可选初始握手端口。可配置 PSK、固定叶证书或 EAP-TLS 1.3，支持 KEY_ID 和 FQDN、虚拟地址请求、多提案选择、ESP AES-GCM、对端发起的 IKE 与 Child SA 在线换钥、加密保活和删除、空闲回收与硬期限。每台设备仅与同一账号的指定伙伴交换单主机地址间的 IP 包。与 WireGuard 分别维护转发表。以下系统客户端仍需逐项验证。
+[IKEv2 节点服务](IPSEC.md)支持单端口 NAT-T 和可选初始握手端口。可配置 PSK、固定叶证书、EAP-TLS 1.3 或 EAP-MSCHAPv2，支持 KEY_ID 和 FQDN、虚拟地址请求、多提案选择、ESP、双向发起的 IKE 与 Child SA 在线换钥、加密保活和删除、空闲回收与硬期限。每台设备仅与同一账号的指定伙伴交换单主机地址间的 IP 包。与 WireGuard 分别维护转发表。以下系统客户端仍需逐项验证。
 
 - **IKEv2**（RFC 7296）：先做服务端，覆盖各系统自带的客户端：
   - iOS/macOS：证书 + EAP-MSCHAPv2，或双向证书
   - Windows：EAP-MSCHAPv2 或机器证书
   - Android：系统 IKEv2，或 strongSwan App
-  - 还要支持更多配置属性、MOBIKE、主动 DPD 与主动换钥。
+  - 已支持单主机掩码和伙伴 DNS、MOBIKE 地址切换、主动 DPD 与主动换钥。
 - **算法**：AES-GCM、ChaCha20-Poly1305、AES-CBC+HMAC-SHA2；DH 组 14/19/20/31；全部基于 `pace::crypto`。
 - **ESP**：在用户态加解密。`tau_vpn` 只负责收发 IP 包，进入账号网由 `edge/services/vnet` 处理。
 - **测试**：与 strongSwan（只作测试对端）和各系统自带客户端做互通。
@@ -567,7 +567,7 @@ tauEDGE/
 | M6 ✅ | 增量策略、管理 API、账期、归档、恢复、离线换钥和上报 URL 迁移 | 换钥后在途批次按原文重试。36 个账期乱序恢复后账本逐字节相同。[管理写操作](MANAGEMENT.md#安全重试写操作)已通过换签、乱序、并发、崩溃重启及撤权测试 |
 | M7 ✅ | 原生反向 TCP/UDP、多标签动态注册、撤销、重连和 frp v1 双向互通 | 官方 frpc/frps 0.71.0、0.72.1 各 45 项。验证 128 流满载、背压隔离、重连、静默中断后恢复和共享端点注册隔离 |
 | M8 ✅ | 独立 WireGuard 服务、双栈地址池、租约、账号隔离、子网、指定设备出口、节点 TCP/UDP 出口和代理分流 | [Linux 内核测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289)验证双栈直连出网、未授权拒绝和代理离线时禁止回退直连。wireguard-go 核对 SOCKS5 回程、撤销、持久化流量和配额。 |
-| M9 进行中 | IKEv2 PSK、双向证书、EAP-TLS、地址分配、NAT-T、ESP、DPD、删除和对端发起的 IKE 与 Child SA 在线换钥 | 独立 Go 发起方验证双栈、跨族转发、密钥重叠、重传、硬期限和错误凭据。[strongSwan](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 已验证 PSK、NAT-T、内核 ESP 安装、IKE SA 换钥和删除。原生系统客户端待验收 |
+| M9 进行中 | IKEv2 PSK、双向证书、两种 EAP、地址分配、NAT-T、MOBIKE、ESP、主动 DPD 与双向换钥 | 独立 Go 发起方验证双栈、跨族转发、密钥重叠、重传、硬期限和错误凭据。[strongSwan](https://github.com/tauCloud/tauEDGE/actions/runs/49372291638) 已验证 PSK、证书、EAP-TLS、三类加密套件和重认证。原生系统客户端待验收 |
 
 **并行支线。** v3 的 M4 归入 TUN 客户端与 SDK，保留 §6 的设备、协议栈、桌面实现和移动端编译成果，补足 Android 与 iOS 真机验证及内存预算。v3 的 M5 已交付 VLESS REALITY 客户端，其他 uTLS 指纹预设仍为可选扩展。FreeBSD 整机、导入导出、P2 和多节点互联单独评估。拆仓不作为发布条件。
 
@@ -577,7 +577,7 @@ tauEDGE/
 
 | 阶段 | 剩余工作 | 通过条件 |
 |---|---|---|
-| M9 | 标准对端与系统认证 | 补充 strongSwan 证书和 EAP-TLS、重认证及 iOS、macOS、Windows 原生连接验证。额外算法、MOBIKE 与设备覆盖见 §8 |
+| M9 | 标准对端与系统认证 | 补充 iOS、macOS、Windows 和 Android 实机连接、重认证、路径切换与双向业务流量结果，逐项登记系统版本和配置。见 §8 |
 | 并行 | 客户端真机和长期回归 | 切网、休眠、重复挂接、内存峰值与公网长期运行另行记录 |
 
 ---

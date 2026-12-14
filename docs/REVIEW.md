@@ -46,7 +46,7 @@
 - [反向 TCP 和 UDP 隧道](TUNNEL.md)的服务端回环入口信任同机进程。隧道令牌认证内网客户端，访客权限需单独配置。UDP 来源端口重用可能使新流量进入尚未过期的映射，应用协议仍需认证会话。
 - [frp 兼容模式](FRP.md)每项服务独占 TLS 端点，固定回环目标。域名只用于核对注册，访客请求须配置 Gateway 的精确 Host 或 SNI 路由。已验证官方 0.71.0 与 0.72.1 的 v1 协议，覆盖独立 TLS 连接和 `tcp_mux = true` 的 yamux 复用。
 - Gateway 可以在不持有密钥的情况下转发加密 UDP。完整版的 [WireGuard 响应端](WIREGUARD.md)单独持有密钥，支持手动或自动分配双栈地址。可选离线租约清单保留现有分配，删除设备并刷新后会释放地址。子网路由要求显式授权。指定出口需双方互相授权，受信出口可从指定网段向该客户端发包。设备间转发不进入代理计量。配置 `egress_tag` 和 `node_routes` 可启用独立的用户态 TCP/UDP 出口，使用会话管理、代理分流与配额。热轮换密钥会清除受影响设备的握手、对端地址和旧会话，其他设备的回放窗保持不变。更改设备表或地址池须重启。
-- [IKEv2 和 ESP](IPSEC.md) 支持单端口 NAT-T 或可选初始握手端口、PSK、固定证书与 EAP-TLS。设备对必须显式互相指定、属于同一账号且内层主机地址同族。新握手成功后替换旧会话。对端可发起 IKE 和 Child SA 换钥。更改证书需重启。原生系统客户端、MOBIKE 和密码型 EAP 尚未验收。
+- [IKEv2 和 ESP](IPSEC.md) 支持单端口 NAT-T 或可选初始握手端口、PSK、固定证书与 EAP-TLS。设备对必须显式互相指定、属于同一账号且内层主机地址同族。新握手成功后替换旧会话。双方均可发起 IKE 和 Child SA 换钥。支持 MOBIKE、主动 DPD 及可选 EAP-MSCHAPv2。更改证书或 EAP 密码需重启。原生系统客户端尚未验收。
 
 ## 验证范围
 
@@ -55,7 +55,8 @@
 - [Linux 互通任务](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586) 通过 39 项，macOS Release 通过 35 项。新增 REALITY 客户端对接 Xray、sing-box 与错误公钥拒绝。该轮 Linux 内核 WireGuard 双栈 TCP/UDP 出口和未授权设备拒绝通过，同一工作流中的 strongSwan 测试环境首次加载配置失败。改用挂载命名空间内的 `/etc/swanctl` 并安装加密插件后，[Linux Release](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 的 strongSwan 发起方通过 PSK、NAT-T、ESP 安装、IKE SA 换钥和删除验证。
 - [Linux 内核 WireGuard 测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289) 进一步验证了 IPv4 和 IPv6 下代理离线时不向目标直发 UDP。ASan/UBSan 插桩的 PACE 和本项目通过 VPN 单测 37 项、节点定向测试 31 项及 Go 的 WireGuard、IKEv2 互通。
 - [双栈脚本](../scripts/e2e_dual_stack.py) 通过 10 种 TCP/UDP 绑定策略。完整 Debug 29 组和精简 Gateway 5 组通过。[wireguard-go](../scripts/wireguard-interop/egress_test.go) 两轮竞态检测通过，含代理回程、密钥轮换、用量持久化和配额耗尽。
-- [独立 Go 发起方](../scripts/ikev2-interop/main.go) 通过 PSK、双向 ECDSA、EAP-TLS 1.3、端口切换、FQDN、配置载荷、跨地址族 ESP、IKE 和 Child SA 换钥。错误签名、错误 MSK、使用其他登记设备的证书和会话建立后更换源端口均被拒绝。此项不能代替原生 VPN 客户端验证。
+- [strongSwan 五组互通](https://github.com/tauCloud/tauEDGE/actions/runs/49372291638)通过 PSK、证书、EAP-TLS 1.3、ChaCha20-Poly1305 和 AES-CBC-SHA256 的内核 ESP 安装、换钥、重新认证与删除。该工作流后续 frp 步骤失败，不能视为全量 CI 通过。
+- [独立 Go 发起方](../scripts/ikev2-interop/main.go) 通过 PSK、双向 ECDSA、EAP-TLS 1.3、端口切换、FQDN、配置载荷、跨地址族 ESP、IKE 和 Child SA 换钥。另验证 EAP-MSCHAPv2、主动换钥的角色反转、主动 DPD、COOKIE2 和 IPv4 到 IPv6 的路径迁移。错误签名、错误 MSK、其他设备的凭据和未经授权的源端口变更均被拒绝。此项不能代替原生 VPN 客户端验证。
 
 2026-12-13 本机回归新增以下场景。[上轮完整 CI](https://github.com/tauCloud/tauEDGE/actions/runs/49012508257) 对应 `600ae3a`，覆盖 Windows、macOS、Linux、FreeBSD 的 TUN、移动交叉编译、协议互通、分层和模糊测试。该次 Linux 验证了隔离卷写满、内核 WireGuard、精简版编译和 UDP 容量回收。后续提交的跨平台结果以各自的 CI 为准。
 
@@ -74,7 +75,7 @@
 |---|---|
 | Gateway 与代理 | [核心测试](../edge/README.md#tests)覆盖 UDP 超限恢复、证书轮换与回滚、上游失败恢复、账号改绑、封禁与过期、跨线程限速及旧代际回收。[互通脚本](../scripts/interop.sh)使用 sing-box、Xray 和官方 Hysteria 对端，执行项必须通过，按本机工具能力记录跳过项 |
 | 后端与账本 | [回环脚本](../scripts/e2e_backend.py)在后端提交但未返回确认时结束临时节点，重启后验证相同序号和内容重发、去重、确认落盘与再次离线启动。[账本单测](../edge/tests/backend_ledger_tests.cpp)覆盖跨账期重试、损坏、锁、容量预警和写入失败。[离线归档](../scripts/e2e_archive.py)另验证文件独占、当前账期保护、只读预检、一次性恢复、篡改拒绝和重启后数据。POSIX 子进程用文件大小上限触发实际短写，确认原账本和收据仍可用。Linux CI 在独立挂载命名空间使用 1 MiB tmpfs，分别在归档前、恢复时和归档已发布但账本未更新时触发 ENOSPC，检查临时文件清理、收据一致性与重试。未模拟断电 |
-| 本机管理 | [管理脚本](../scripts/e2e_management.py)覆盖签名、只读权限、非 GET 审计、同路径密钥轮换与失败回退、跨角色防重放、连接与设备取消、账期筛选、分页、指标和重载。接口定义见[本机管理契约](../api/management.yaml)，与[后端同步契约](../api/openapi.yaml)分开维护 |
+| 本机管理 | [管理脚本](../scripts/e2e_management.py)覆盖签名、只读权限、非 GET 审计、同路径密钥轮换与失败回退、跨角色防重放、操作 ID 换签重投、并发删除、重启与撤权后的旧指令拒绝、连接与设备取消、账期筛选、分页、指标和重载。接口定义见[本机管理契约](../api/management.yaml)，与[后端同步契约](../api/openapi.yaml)分开维护 |
 | 隧道 | [多进程回环脚本](../scripts/e2e_tunnel.py)比对并发 TCP 字节流，验证半关闭、UDP 独立来源映射、数据报边界、共享端点注册和跨标签拒绝、frp 令牌轮换与重连。[官方 frp 互通](../scripts/e2e_frp.py)在 0.71.0 和 0.72.1 上各验证 45 项，包括四类代理、复用流取消与重用、慢读背压隔离、共享连接中断后重新注册及负例。两版本另用 Release 构建通过了 95 秒空闲保活 |
 | WireGuard 与 VNet | [wireguard-go 互通测试](../scripts/wireguard-interop/wireguard_test.go)在回环 UDP 和内存 TUN 上验证握手、自动分配、子网路由、IPv4/IPv6 双向转发、MTU 边界、校验和、伪造源与跨账号隔离。[轮换测试](../scripts/wireguard-interop/reload_test.go)验证无效密钥回退、同路径轮换和设备公钥变更。[租约测试](../scripts/wireguard-interop/leases_test.go)核对清单锁、损坏处理和旧备份冲突。[设备转发表测试](../edge/tests/vnet_tests.cpp)另覆盖 IPv6、地址重叠、单向授权和分片拒绝。[内核对端脚本](../scripts/e2e_wireguard_kernel.py)在 [Linux CI](https://github.com/tauCloud/tauEDGE/actions/runs/49009856991/job/150746206391) 通过两个内核对端的 IPv4、IPv6 和 1420 字节 MTU 测试。租约刷新独占同目录的 `.lock` 文件，发布前关闭旧清单的句柄，避免 Windows 拒绝替换 |
 | IKEv2 与 ESP | [IKEv2 用例](../libs/tau_vpn/tests/ikev2_tests.cpp)核对完整 IKE 报文和 NAT-T 分类。[密钥派生用例](../libs/tau_vpn/tests/ike_keys_tests.cpp)对照 NIST 向量。[ESP 用例](../libs/tau_vpn/tests/esp_tests.cpp)使用独立 AES-GCM 向量核对认证、填充、回放和计数器边界。[响应端测试](../libs/tau_vpn/tests/ike_responder_tests.cpp)覆盖双向 PSK AUTH、选择器校验和重传。[独立 Go 发起方](../scripts/ikev2-interop/main.go)连接真实节点，核对 多提案选择、对应 SPI、IPv4/IPv6 双向 ESP、加密删除、空闲和硬过期、PSK 轮换及未改设备会话保留 |

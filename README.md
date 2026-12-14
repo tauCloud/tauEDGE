@@ -10,7 +10,8 @@ its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the fu
 supports [persistent address leases](docs/WIREGUARD.md#离线维护地址租约) and opt-in
 [userspace TCP/UDP egress and proxy routing](docs/WIREGUARD.md#由节点出网或接入代理链).
 The experimental [IKEv2 responder](docs/IPSEC.md) authenticates paired devices with PSK, pinned
-certificates or EAP-TLS 1.3 and supports peer-initiated IKE and Child SA rekeying. See the [two-device loopback example](examples/ikev2.toml).
+certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address updates, active
+DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
 
 ```sh
 xmake f -m debug -y
@@ -53,7 +54,7 @@ to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configur
 |---|---|
 | `libs/tau_tun` | TUN devices and a userspace IPv4/IPv6/ICMP/UDP/TCP stack with no dependencies |
 | `libs/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2, frp v1 framing and yamux |
-| `libs/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP AES-GCM](libs/tau_vpn/README.md) |
+| `libs/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](libs/tau_vpn/README.md) |
 | `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, HTTP/1.1 reverse proxy and SNI passthrough |
 | `edge/services/tunnel` | Native multi-service TLS endpoints and dedicated frp services with fixed loopback targets |
 | `edge/services/vpn`, `edge/services/vnet` | WireGuard and IKEv2 responders, device forwarding, address leases and authorized subnet routes |

@@ -9,7 +9,13 @@ listen = "127.0.0.1:14500/udp"
 # init_port = 15000
 auth = "psk"
 responder_id = "edge"
+cipher = "aes-gcm"
 aes_bits = 256
+# Optional, negotiate mobility before moving the ESP endpoint.
+# mobike = true
+# dpd_interval = "15s"
+# child_rekey_interval = "20m"
+# ike_rekey_interval = "45m"
 mtu = 1400
 idle_timeout = "5m"
 lifetime = "1h"
