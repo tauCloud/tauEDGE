@@ -1,4 +1,6 @@
 #include <pace/crypto/primitives.hpp>
+#include <pace/runtime/sync.hpp>
+#include <pace/runtime/task_group.hpp>
 #include <pace/runtime/this_context.hpp>
 
 #include <algorithm>
@@ -7,10 +9,140 @@
 #include <system_error>
 #include <utility>
 
+#include <edge/core/tun/tun_inbound.hpp>
 #include <edge/services/vpn/wireguard.hpp>
 
 namespace tau::edge::services::vpn
 {
+// One independent flow table per authenticated device, even when virtual addresses overlap.
+// Everything runs on the listener context. A key change detaches both queues synchronously,
+// then joins the old flows before a fresh stack accepts packets for that device.
+struct wireguard::egress final
+    : session_handler
+    , tun::packet_sink
+{
+    std::string tag, user;
+    filter permitted;
+    std::size_t index;
+    session_handler* router = nullptr;
+    tun::memory_packet_io* port = nullptr;
+    tun::tun_inbound* active = nullptr;
+    wg::packet pending;
+
+    void reset() noexcept
+    {
+        port = nullptr;
+        if (active)
+        {
+            active->stop();
+        }
+    }
+
+    void submit(std::span<const std::byte> packet)
+    {
+        if (port && permitted(index, packet, false))
+        {
+            (void)port->write_batch(std::span(&packet, 1));
+        }
+    }
+
+    pace::task<void> handle_stream(session_meta meta, std::unique_ptr<stream> client) override
+    {
+        meta.inbound_type = "wireguard";
+        meta.user = user;
+        meta.fixed_destination = true;
+        return router->handle_stream(std::move(meta), std::move(client));
+    }
+
+    pace::task<void> handle_datagram(session_meta meta, std::unique_ptr<datagram_session> client) override
+    {
+        meta.inbound_type = "wireguard";
+        meta.user = user;
+        return router->handle_datagram(std::move(meta), std::move(client));
+    }
+
+    void on_packet(std::span<const std::byte> packet) override
+    {
+        pending.assign(packet.begin(), packet.end());
+    }
+
+    pace::task<void> drain(wireguard& owner, pace::udp::socket& socket, pace::async_mutex& writing)
+    {
+        while (port)
+        {
+            co_await port->wait_readable();
+            const auto guard = co_await writing.scoped_lock();
+            if (!port || !port->read_batch(*this, 1).value() || !permitted(index, pending, true))
+            {
+                continue;
+            }
+            auto& peer = owner.peers_[index];
+            if (!peer.endpoint)
+            {
+                continue;
+            }
+            if (auto sealed = peer.session.encrypt(pending, owner.mtu_))
+            {
+                auto destination = *peer.endpoint;
+                (void)co_await socket.send_to(pace::as_result, *sealed, destination);
+            }
+        }
+    }
+
+    pace::task<void> run(wireguard& owner, pace::udp::socket& socket, pace::async_mutex& writing)
+    {
+        tau::tun::stack_config config;
+        config.mtu = static_cast<std::uint16_t>(owner.mtu_);
+        config.tcp.max_connections = 128;
+        config.tcp.receive_buffer = config.tcp.send_buffer = 65536;
+        config.udp.max_sessions = 128;
+        const auto cancelled = co_await pace::this_task::cancellation();
+        for (;;)
+        {
+            cancelled.throw_if_cancelled();
+            tun::memory_link link(socket.context(), config.mtu, 128);
+            tun::tun_inbound
+                engine(link.first(), tag, config, *this, {.defer_tcp_accept = true, .udp_queue_limit = 32});
+
+            struct detach
+            {
+                egress& exit;
+
+                ~detach()
+                {
+                    exit.active = nullptr;
+                    exit.port = nullptr;
+                }
+            } guard{*this};
+
+            port = &link.second();
+            active = &engine;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(drain(owner, socket, writing));
+                    co_await engine.run();
+                    group.cancel();
+                }
+            );
+        }
+    }
+};
+
+void wireguard::enable_egress(std::string tag, std::string user, filter permitted)
+{
+    if (peers_.empty() || !permitted || tag.empty() || user.empty())
+    {
+        throw std::invalid_argument("WireGuard egress requires a port, identity and route filter");
+    }
+    auto exit = std::make_unique<egress>();
+    exit->tag = std::move(tag);
+    exit->user = std::move(user);
+    exit->permitted = std::move(permitted);
+    exit->index = peers_.size() - 1;
+    exits_.emplace(peers_.size() - 1, std::move(exit));
+}
+
 wireguard::wireguard(const wg::key& private_key, std::size_t mtu, route forward)
     : private_key_(private_key)
     , mtu_(mtu)
@@ -46,6 +178,10 @@ std::size_t wireguard::rotate_keys(wireguard& prepared) noexcept
             {
                 prepared.peers_[i] = std::move(peers_[i]);
                 --replaced;
+            }
+            else if (auto found = exits_.find(i); found != exits_.end())
+            {
+                found->second->reset();
             }
         }
     }
@@ -114,7 +250,15 @@ std::optional<wireguard::output> wireguard::process(std::span<const std::byte> b
             return {};
         }
         const auto target = forward_(i, *plain);
-        if (!target || *target >= peers_.size())
+        if (!target)
+        {
+            if (auto found = exits_.find(i); found != exits_.end())
+            {
+                found->second->submit(*plain);
+            }
+            return {};
+        }
+        if (*target >= peers_.size())
         {
             return {};
         }
@@ -131,36 +275,52 @@ std::optional<wireguard::output> wireguard::process(std::span<const std::byte> b
     return {};
 }
 
-pace::task<void> wireguard::run(pace::udp::socket socket)
+pace::task<void> wireguard::run(pace::udp::socket socket, session_handler* handler)
 {
-    std::vector<std::byte> buffer(65536);
-    const auto cancelled = co_await pace::this_task::cancellation();
-    for (;;)
-    {
-        cancelled.throw_if_cancelled();
-        pace::udp::datagram incoming;
-        try
+    pace::async_mutex writing(socket.context());
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
         {
-            incoming = co_await socket.receive_from(buffer);
-        }
-        catch (const std::system_error& error)
-        {
-            if (error.code() == std::errc::connection_reset || error.code() == std::errc::connection_refused)
+            for (auto& [index, exit] : exits_)
             {
-                continue;
+                if (!handler)
+                {
+                    throw std::logic_error("missing WireGuard egress handler");
+                }
+                exit->router = handler;
+                (void)group.spawn(exit->run(*this, socket, writing));
             }
-            throw;
+            std::vector<std::byte> buffer(65536);
+            const auto cancelled = co_await pace::this_task::cancellation();
+            for (;;)
+            {
+                cancelled.throw_if_cancelled();
+                pace::udp::datagram incoming;
+                try
+                {
+                    incoming = co_await socket.receive_from(buffer);
+                }
+                catch (const std::system_error& error)
+                {
+                    if (error.code() == std::errc::connection_reset || error.code() == std::errc::connection_refused)
+                    {
+                        continue;
+                    }
+                    throw;
+                }
+                if (incoming.truncated || !incoming.sender.port)
+                {
+                    continue;
+                }
+                auto reply = process(std::span(buffer).first(incoming.size), incoming.sender);
+                if (reply)
+                {
+                    const auto guard = co_await writing.scoped_lock();
+                    // Unreachable or stale destinations affect only this packet.
+                    (void)co_await socket.send_to(pace::as_result, reply->payload, reply->destination);
+                }
+            }
         }
-        if (incoming.truncated || !incoming.sender.port)
-        {
-            continue;
-        }
-        auto reply = process(std::span(buffer).first(incoming.size), incoming.sender);
-        if (reply)
-        {
-            // Unreachable or stale destinations affect only this packet.
-            (void)co_await socket.send_to(pace::as_result, reply->payload, reply->destination);
-        }
-    }
+    );
 }
 } // namespace tau::edge::services::vpn

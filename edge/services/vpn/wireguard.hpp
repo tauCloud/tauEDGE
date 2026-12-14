@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include <edge/core/outbound.hpp>
 #include <tau/vpn/wireguard.hpp>
 
 namespace tau::edge::services::vpn
@@ -45,9 +46,15 @@ public:
     /// Swap a fully prepared responder into the running socket on its context, between packets.
     /// The caller validates that the same switch port still represents the same device.
     [[nodiscard]] std::size_t rotate_keys(wireguard& prepared) noexcept;
-    pace::task<void> run(pace::udp::socket socket);
+    using filter = std::function<bool(std::size_t, std::span<const std::byte>, bool)>;
+    /// Attach an isolated userspace stack to the last registered peer.
+    void enable_egress(std::string tag, std::string user, filter permitted);
+    pace::task<void> run(pace::udp::socket socket, session_handler* handler = nullptr);
 
 private:
+    struct egress;
+    std::map<std::size_t, std::unique_ptr<egress>> exits_;
+
     struct peer_state
     {
         wg::peer session;

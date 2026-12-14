@@ -214,8 +214,8 @@ func startNode(t *testing.T, binary, dir string) *runningNode {
 		}
 	})
 	node := &runningNode{process: cmd.Process, lines: lines}
-	const listening = "WireGuard listening on 127.0.0.1 port "
-	_, suffix, _ := strings.Cut(node.waitFor(t, listening), listening)
+	line := node.waitFor(t, "WireGuard listening on ")
+	_, suffix, _ := strings.Cut(line, " port ")
 	port, _, _ := strings.Cut(suffix, " ")
 	node.address = "127.0.0.1:" + port
 	return node

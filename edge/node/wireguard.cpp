@@ -115,6 +115,10 @@ std::vector<services::vnet::device> plan(const config::edge_config& config, leas
         automatic |= peer.auto_address;
         auto& port = ports.emplace_back(services::vnet::device{peer.account_id, peer.device_id, {}, peer.allow});
         port.exit_via = peer.exit_via;
+        for (const auto& text : peer.node_routes)
+        {
+            port.node_routes.push_back(tau::tun::ip_prefix::parse(text).value());
+        }
         for (const auto& text : peer.exit_routes)
         {
             const auto prefix = tau::tun::ip_prefix::parse(text);
@@ -277,15 +281,15 @@ std::shared_ptr<wireguard> prepare_wireguard(const config::edge_config& config, 
     {
         throw std::invalid_argument("restart required to change WireGuard address leases");
     }
-    services::vnet::switch_table table(devices);
+    auto table = std::make_shared<services::vnet::switch_table>(devices);
     key_material secret;
     secret.read(settings.private_key_file);
     auto service = std::make_shared<wireguard>(
         secret.bytes,
         settings.mtu,
         // Hold the shared lease lock for the switch's lifetime, including key-only reloads.
-        [table = std::move(table), leases = std::move(leases)](std::size_t sender, std::span<const std::byte> ip)
-        { return table.forward(sender, ip); },
+        [table, leases = std::move(leases)](std::size_t sender, std::span<const std::byte> ip)
+        { return table->forward(sender, ip); },
         std::move(addresses)
     );
     for (const auto& peer : settings.peers)
@@ -297,15 +301,24 @@ std::shared_ptr<wireguard> prepare_wireguard(const config::edge_config& config, 
             psk.read(*peer.preshared_key_file);
         }
         service->add_peer(public_key.bytes, psk.bytes);
+        if (peer.egress_tag)
+        {
+            service->enable_egress(
+                *peer.egress_tag,
+                peer.device_id,
+                [table](std::size_t i, std::span<const std::byte> ip, bool reverse)
+                { return table->node_egress(i, ip, reverse); }
+            );
+        }
     }
     return service;
 }
 
 namespace
 {
-pace::task<void> serve(std::shared_ptr<wireguard> service, pace::udp::socket socket)
+pace::task<void> serve(std::shared_ptr<wireguard> service, pace::udp::socket socket, session_handler& handler)
 {
-    co_await service->run(std::move(socket));
+    co_await service->run(std::move(socket), &handler);
 }
 } // namespace
 
@@ -325,7 +338,11 @@ void check_wireguard(const config::edge_config& config, std::vector<config::prob
     }
 }
 
-std::shared_ptr<wireguard> start_wireguard(const config::edge_config& config, pace::task_group& tasks)
+std::shared_ptr<wireguard> start_wireguard(
+    const config::edge_config& config,
+    pace::task_group& tasks,
+    session_handler& handler
+)
 {
     if (!config.wireguard)
     {
@@ -341,7 +358,7 @@ std::shared_ptr<wireguard> start_wireguard(const config::edge_config& config, pa
         socket.local_endpoint().port,
         config.wireguard->peers.size()
     );
-    (void)tasks.spawn(serve(service, std::move(socket)));
+    (void)tasks.spawn(serve(service, std::move(socket), handler));
     return service;
 }
 } // namespace tau::edge::node

@@ -563,6 +563,16 @@ tag_set inbound_tag_set(const edge_config& config)
     {
         tags.insert(inbound.tag);
     }
+    if (config.wireguard)
+    {
+        for (const auto& peer : config.wireguard->peers)
+        {
+            if (peer.egress_tag)
+            {
+                tags.insert(*peer.egress_tag);
+            }
+        }
+    }
     return tags;
 }
 

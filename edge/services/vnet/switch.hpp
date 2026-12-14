@@ -22,6 +22,7 @@ struct device
     std::vector<tau::tun::ip_prefix> subnets{};
     std::optional<std::string> exit_via{};
     std::vector<tau::tun::ip_prefix> exit_routes{};
+    std::vector<tau::tun::ip_prefix> node_routes{};
 };
 
 /// Static virtual networks. Port numbers are local to this immutable table and correspond to authenticated peers.
@@ -34,6 +35,10 @@ public:
     /// Verify an entire inner IP packet and look up the destination in the sender's account.
     [[nodiscard]] std::optional<std::size_t> forward(std::size_t sender, std::span<const std::byte> packet) const;
 
+    /// Match a verified direct source and an external TCP/UDP destination.
+    /// In reverse, check stack output against the same grant before encryption.
+    [[nodiscard]] bool node_egress(std::size_t sender, std::span<const std::byte> packet, bool reverse) const;
+
 private:
     struct port
     {
@@ -41,6 +46,7 @@ private:
         std::optional<std::set<std::size_t>> allowed;
         std::optional<std::size_t> exit_via{};
         std::vector<tau::tun::ip_prefix> exit_routes{};
+        std::vector<tau::tun::ip_prefix> node_routes{};
 
         [[nodiscard]] bool uses_exit_for(const tau::tun::ip_address& ip) const;
     };

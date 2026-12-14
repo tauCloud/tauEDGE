@@ -69,6 +69,21 @@ std::vector<session_limit> session_limits(const config::edge_config& config)
             }
         }
     }
+    if (config.wireguard)
+    {
+        for (const auto& peer : config.wireguard->peers)
+        {
+            if (peer.egress_tag)
+            {
+                limits.push_back(
+                    {.inbound_tag = *peer.egress_tag,
+                     .user = peer.device_id,
+                     .account_id = peer.account_id,
+                     .device_id = peer.device_id}
+                );
+            }
+        }
+    }
     return limits;
 }
 
@@ -527,7 +542,7 @@ pace::task<void> edge_node::run(pace::runtime& workers, config::config_source* s
                         }
 #ifndef TAUEDGE_GATEWAY_ONLY
                         auto tunnels = prepare_tunnels(generation->configuration(), {});
-                        wireguard_ = start_wireguard(generation->configuration(), group);
+                        wireguard_ = start_wireguard(generation->configuration(), group, *listener_handler_);
                         ikev2_ = start_ikev2(generation->configuration(), group);
 #endif
                         for (const auto& inbound : generation->configuration().inbound)

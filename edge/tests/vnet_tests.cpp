@@ -509,3 +509,31 @@ TEST_CASE("vnet rejects malformed inner IP, hidden suffixes, extension headers a
     REQUIRE_FALSE(ip->fragment);
     CHECK_FALSE(table.forward(0, atomic.front()));
 }
+
+TEST_CASE("node egress is explicit, external, bound to one device and subordinate to virtual routes")
+{
+    auto client = phone;
+    client.node_routes = {*ip_prefix::parse("0.0.0.0/0"), *ip_prefix::parse("2001:db8::/64")};
+    client.allow = std::vector<std::string>{"laptop"};
+    client.exit_via = "laptop";
+    client.exit_routes = {*ip_prefix::parse("192.0.2.128/25")};
+    auto peer = laptop;
+    peer.allow = std::vector<std::string>{"phone"};
+    const switch_table table({client, peer});
+    const auto remote = ip_address::v4(192, 0, 2, 7);
+    CHECK(table.node_egress(0, udp(phone4, remote), false));
+    CHECK(table.node_egress(0, udp(remote, phone4), true));
+    CHECK_FALSE(table.node_egress(1, udp(laptop4, remote), false));
+    CHECK_FALSE(table.node_egress(0, udp(laptop4, remote), false));
+    CHECK_FALSE(table.node_egress(0, udp(remote, laptop4), true));
+    CHECK_FALSE(table.node_egress(0, udp(phone4, remote, 0), false));
+    CHECK_FALSE(table.node_egress(0, udp(phone4, ip_address::v4(192, 0, 2, 129)), false));
+    CHECK(table.node_egress(0, udp(phone6, *ip_address::parse("2001:db8::1")), false));
+    CHECK_FALSE(table.node_egress(0, udp(phone6, *ip_address::parse("2001:db8:1::1")), false));
+    for (const auto* ip : {"10.20.0.2", "127.0.0.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "0.0.0.0"})
+    {
+        CHECK_FALSE(table.node_egress(0, udp(phone4, *ip_address::parse(ip)), false));
+    }
+    client.node_routes = {*ip_prefix::parse("127.0.0.0/8")};
+    CHECK_THROWS_AS(switch_table({client, peer}), std::invalid_argument);
+}

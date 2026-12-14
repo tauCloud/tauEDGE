@@ -610,6 +610,11 @@ std::vector<problem> validate(const edge_config& config)
         {
             out.push_back({"wireguard.peers", "expected 1 to 256 peers"});
         }
+        std::set<std::string_view> tags;
+        for (const auto& inbound : config.inbound)
+        {
+            tags.insert(inbound.tag);
+        }
         for (std::size_t i = 0; i < vpn.peers.size(); ++i)
         {
             const auto& peer = vpn.peers[i];
@@ -648,6 +653,22 @@ std::vector<problem> validate(const edge_config& config)
                             {std::format("{}.exit_routes[{}]", path, j), "expected a non-default network CIDR"}
                         );
                     }
+                }
+            }
+            if (peer.egress_tag.has_value() != !peer.node_routes.empty() || peer.node_routes.size() > 32)
+            {
+                out.push_back({path + ".node_routes", "egress_tag requires 1 to 32 destination CIDRs"});
+            }
+            if (peer.egress_tag && (peer.egress_tag->empty() || !tags.insert(*peer.egress_tag).second))
+            {
+                out.push_back({path + ".egress_tag", "expected a unique inbound tag"});
+            }
+            for (const auto& text : peer.node_routes)
+            {
+                const auto prefix = tau::tun::ip_prefix::parse(text);
+                if (!prefix || !text.contains('/') || *prefix != prefix->network())
+                {
+                    out.push_back({path + ".node_routes", "expected a network CIDR"});
                 }
             }
             if (peer.subnets.size() > 32)

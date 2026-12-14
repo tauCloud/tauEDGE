@@ -44,6 +44,8 @@ struct address_entry
     std::vector<std::string> subnets;
     std::optional<std::string> exit_via;
     std::vector<std::string> exit_routes;
+    std::optional<std::string> egress_tag{};
+    std::vector<std::string> node_routes{};
 };
 } // namespace tau::edge::cli
 #endif
@@ -316,6 +318,11 @@ int check(const options& opts)
         for (const auto& device : node::wireguard_devices(*loaded))
         {
             auto& row = entries.emplace_back(address_entry{device.account, device.id, {}, {}, device.exit_via, {}});
+            row.egress_tag = loaded->wireguard->peers[entries.size() - 1].egress_tag;
+            for (const auto& route : device.node_routes)
+            {
+                row.node_routes.push_back(route.to_string());
+            }
             for (const auto& route : device.exit_routes)
             {
                 row.exit_routes.push_back(route.to_string());

@@ -95,7 +95,19 @@ switch_table::switch_table(const std::vector<device>& devices)
             }
             add_subnet(account, subnet, index);
         }
-        ports_.push_back({account, std::nullopt});
+        auto& port = ports_.emplace_back(account, std::nullopt);
+        for (const auto& network : device.node_routes)
+        {
+            if (port.node_routes.size() >= 32 || !families.contains(network.address.version)
+                || network != network.network() || (network.length && !external_prefix(network))
+                || std::ranges::any_of(port.node_routes, [&](const auto& prior) { return overlaps(network, prior); }))
+            {
+                throw std::invalid_argument(
+                    "vnet: node routes require disjoint external or default prefixes matching a device address family"
+                );
+            }
+            port.node_routes.push_back(network);
+        }
     }
     for (std::size_t i = 0; i < devices.size(); ++i)
     {
@@ -217,6 +229,32 @@ std::optional<switch_table::match> switch_table::lookup(std::size_t account, con
         return {};
     }
     return match{*owner, true};
+}
+
+bool switch_table::node_egress(std::size_t sender, std::span<const std::byte> packet, bool reverse) const
+{
+    if (sender >= ports_.size() || ports_[sender].node_routes.empty())
+    {
+        return false;
+    }
+    const auto ip = tau::tun::parse_ip(packet);
+    if (!ip || !ip->hop_limit || ip->fragment
+        || tau::tun::ip_header_size(ip->version) + ip->payload.size() != packet.size()
+        || (ip->protocol != ip_protocol::tcp && ip->protocol != ip_protocol::udp))
+    {
+        return false;
+    }
+    const auto& port = ports_[sender];
+    const auto& local = reverse ? ip->destination : ip->source;
+    const auto& remote = reverse ? ip->source : ip->destination;
+    const auto owner = lookup(port.account, local);
+    // A denied virtual peer, LAN or selected exit must never fall through to a host socket.
+    if (!owner || owner->owner != sender || owner->routed || lookup(port.account, remote) || port.uses_exit_for(remote)
+        || !external_prefix({remote, static_cast<std::uint8_t>(remote.size() * 8)}))
+    {
+        return false;
+    }
+    return std::ranges::any_of(port.node_routes, [&](const auto& grant) { return grant.contains(remote); });
 }
 
 std::optional<std::size_t> switch_table::forward(std::size_t sender, std::span<const std::byte> packet) const

@@ -15,6 +15,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 
+INTERNET = ("192.0.2.7", "2001:db8::7")
 MTU = 1420
 ENDPOINT = "127.0.0.1:51820"
 ADDRESSES = {"phone": ("10.23.0.1", "fd23::1"), "laptop": ("10.23.0.2", "fd23::2")}
@@ -50,6 +51,8 @@ address = ["{v4}", "{v6}"]
 public_key = "{keypair(name)}"
 preshared_key_file = "{name}.psk"
 """
+        if name == "phone":
+            config += 'egress_tag = "phone-router"\nnode_routes = ["0.0.0.0/0", "::/0"]\n'
     (root / "node.toml").write_text(config, encoding="ascii")
     run(binary, "check", "-c", root / "node.toml")
     return public
@@ -109,13 +112,15 @@ def peer(root, public, name, other):
         dst4, dst6 = ADDRESSES[other]
         inside("wg", "set", name, "private-key", root / name, "peer", public,
                "preshared-key", root / f"{name}.psk", "endpoint", ENDPOINT,
-               "allowed-ips", f"{dst4}/32,{dst6}/128", "persistent-keepalive", "1")
+               "allowed-ips", f"{dst4}/32,{dst6}/128,{INTERNET[0]}/32,{INTERNET[1]}/128", "persistent-keepalive", "1")
         inside("ip", "link", "set", name, "mtu", str(MTU), "up")
         src4, src6 = ADDRESSES[name]
         inside("ip", "-4", "addr", "add", f"{src4}/32", "dev", name)
         inside("ip", "-6", "addr", "add", f"{src6}/128", "dev", name, "nodad")
         inside("ip", "-4", "route", "add", f"{dst4}/32", "dev", name, "src", src4)
         inside("ip", "-6", "route", "add", f"{dst6}/128", "dev", name, "src", src6)
+        for ip in INTERNET:
+            inside("ip", "route", "add", ip, "dev", name)
         yield inside
 
 
@@ -134,6 +139,56 @@ def verify(inside, name, other):
             inside("ping", family, "-n", "-M", "do", "-c", "2", "-i", "0.2", "-W", "2",
                    "-s", str(size), destination)
     print(f"PASS kernel WireGuard {name} -> tauedge -> {other} (IPv4, IPv6, MTU {MTU})")
+
+
+def verify_exit(phone, laptop):
+    # Both endpoints are in the disposable outer namespace. No host routes or external traffic.
+    probe = """
+import socket, sys
+with socket.socket(int(sys.argv[1]), int(sys.argv[2])) as sock:
+    sock.settimeout(2)
+    sock.connect((sys.argv[3], int(sys.argv[4])))
+    sock.sendall(b'userspace')
+    if len(sys.argv) == 5 and sock.recv(32) != b'userspace':
+        raise RuntimeError("wrong reply")
+"""
+    for family, ip in zip((socket.AF_INET, socket.AF_INET6), INTERNET):
+        for kind in (socket.SOCK_STREAM, socket.SOCK_DGRAM):
+            with socket.socket(family, kind) as target:
+                target.settimeout(3)
+                target.bind((ip, 0))
+                if kind == socket.SOCK_STREAM:
+                    target.listen()
+                args = (sys.executable, "-I", "-c", probe, str(int(family)), str(int(kind)),
+                        ip, str(target.getsockname()[1]))
+                # Serve a single request in a child with the already bound socket.
+                code = """
+import socket, sys
+with socket.socket(fileno=int(sys.argv[1])) as sock:
+    sock.settimeout(4)
+    if sock.type == socket.SOCK_STREAM:
+        with sock.accept()[0] as conn:
+            conn.settimeout(2)
+            conn.sendall(conn.recv(32))
+    else:
+        data, peer = sock.recvfrom(32)
+        sock.sendto(data, peer)
+"""
+                with subprocess.Popen([sys.executable, "-I", "-c", code, str(target.fileno())],
+                                      pass_fds=(target.fileno(),)) as echo:
+                    phone(*args)
+                    if echo.wait(timeout=5):
+                        raise RuntimeError("echo failed")
+                if kind == socket.SOCK_DGRAM:
+                    laptop(*args, "send-only")
+                    target.settimeout(0.3)
+                    try:
+                        target.recvfrom(32)
+                    except TimeoutError:
+                        pass
+                    else:
+                        raise RuntimeError("unauthorized peer used node egress")
+    print("PASS WireGuard node egress: IPv4/IPv6 TCP and UDP with unauthorized peer denied")
 
 
 def interrupted(signum, _frame):
@@ -155,6 +210,8 @@ def main():
     if os.path.samestat(original, os.stat("/proc/self/ns/net")) or socket.if_nameindex() != [(1, "lo")]:
         raise RuntimeError("expected a fresh loopback-only network namespace")
     run("ip", "link", "set", "lo", "up")
+    run("ip", "addr", "add", INTERNET[0] + "/32", "dev", "lo")
+    run("ip", "-6", "addr", "add", INTERNET[1] + "/128", "dev", "lo", "nodad")
     with tempfile.TemporaryDirectory(prefix="tauedge-kernel-wg-") as directory:
         root = Path(directory)
         public = configure(binary, root)
@@ -165,6 +222,7 @@ def main():
             wait_for_handshake(node, public, laptop, "laptop")
             verify(phone, "phone", "laptop")
             verify(laptop, "laptop", "phone")
+            verify_exit(phone, laptop)
     signal.alarm(0)
     print("PASS kernel WireGuard clean shutdown")
 

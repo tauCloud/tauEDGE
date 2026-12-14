@@ -24,6 +24,7 @@ void check_wireguard(const config::edge_config& config, std::vector<config::prob
 );
 [[nodiscard]] std::shared_ptr<services::vpn::wireguard> start_wireguard(
     const config::edge_config& config,
-    pace::task_group& tasks
+    pace::task_group& tasks,
+    session_handler& handler
 );
 } // namespace tau::edge::node

@@ -121,6 +121,9 @@ struct wireguard_peer
     /// Optional routed prefixes reached via a mutually authorized peer in this account.
     std::optional<std::string> exit_via{};
     std::vector<std::string> exit_routes{};
+    /// Opt-in TCP/UDP egress via this node's session router.
+    std::optional<std::string> egress_tag{};
+    std::vector<std::string> node_routes{};
 
     friend bool operator==(const wireguard_peer&, const wireguard_peer&) = default;
 };
