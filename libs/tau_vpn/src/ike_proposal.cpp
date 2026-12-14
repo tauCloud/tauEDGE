@@ -188,6 +188,12 @@ std::vector<std::byte> encode_choice(
 }
 } // namespace
 
+std::vector<std::byte> child_offer(cipher_suite cipher, std::uint32_t spi)
+{
+    candidate proposal{std::byte{1}};
+    return encode_choice(proposal, cipher, esp_spis{0, spi}, 0);
+}
+
 std::optional<std::uint16_t> exchange_group(bytes ke)
 {
     if (ke.size() < 4)

@@ -178,6 +178,7 @@ struct ikev2_config
     std::optional<std::string> dpd_interval{};
     bool mobike = false;
     bool partner_dns = false;
+    std::optional<std::string> child_rekey_interval{};
     friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
 };
 

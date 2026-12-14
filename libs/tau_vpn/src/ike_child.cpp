@@ -208,6 +208,11 @@ std::uint8_t next_header(const first_child_policy& policy)
 }
 } // namespace
 
+std::vector<std::byte> wire::host_selector(bytes ip)
+{
+    return selector(ip);
+}
+
 void wire::validate(const first_child_policy& policy)
 {
     if ((policy.cipher != cipher_suite::aes_128 && policy.cipher != cipher_suite::aes_256

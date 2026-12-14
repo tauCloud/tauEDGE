@@ -89,6 +89,9 @@ struct session
     std::uint32_t previous_spi = 0;
     time_point previous_until{};
     time_point rekey_after{};
+    time_point child_due{}, retry_after{};
+    unsigned attempts = 0;
+    std::uint32_t reserved_spi = 0;
     time_point probe_after{};
     time_point last_seen{};
     std::optional<endpoint> candidate;
@@ -120,6 +123,8 @@ struct ikev2_server::state
     {
         if (!config.forward || config.peers.empty() || config.peers.size() > 256 || config.id.empty()
             || config.id.size() > 256 || config.idle < 1s || config.lifetime < config.idle || config.lifetime > 24h
+            || (config.child_rekey_interval != 0ms
+                && (config.child_rekey_interval < 1s || config.child_rekey_interval >= config.lifetime))
             || (config.dpd_interval != 0ms && (config.dpd_interval < 1s || config.dpd_interval >= config.idle))
             || config.mtu < 1280 || config.mtu > (ike::is_cbc(config.cipher) ? 65450U : 65467U))
         {
@@ -175,6 +180,11 @@ struct ikev2_server::state
         {
             retire_previous(entry);
             inbound.erase(entry.inbound_spi);
+            if (entry.reserved_spi)
+            {
+                inbound.erase(entry.reserved_spi);
+                entry.reserved_spi = 0;
+            }
             current[entry.device] = 0;
         }
     }
@@ -332,6 +342,7 @@ struct ikev2_server::state
         entry.status = phase::active;
         entry.device = index;
         entry.inbound_spi = esp_spi;
+        entry.child_due = now + config.child_rekey_interval;
         entry.hard_expiry = now + config.lifetime;
         entry.last_seen = now;
         entry.expires = now + config.idle;
@@ -386,6 +397,35 @@ struct ikev2_server::state
         }
         if (header.response)
         {
+            if (!changed && entry.status == phase::active && !entry.responder.pending_local_request().empty())
+            {
+                const auto event = entry.responder.accept_child_rekey(packet);
+                if (!event)
+                {
+                    return {};
+                }
+                entry.last_seen = now;
+                entry.expires = std::min(entry.hard_expiry, now + config.idle);
+                entry.child_due = now + config.child_rekey_interval;
+                entry.attempts = 0;
+                if (*event == ike::handshake_event::child_rekeyed)
+                {
+                    entry.previous_spi = entry.inbound_spi;
+                    entry.previous_until = now + rekey_overlap;
+                    entry.inbound_spi = std::exchange(entry.reserved_spi, 0);
+                    entry.retry_after = now + 1s;
+                    return entry.reply({entry.responder.pending_local_request(), false});
+                }
+                if (*event == ike::handshake_event::previous_child_deleted)
+                {
+                    retire_previous(entry);
+                }
+                else if (entry.reserved_spi)
+                {
+                    inbound.erase(std::exchange(entry.reserved_spi, 0));
+                }
+                return {};
+            }
             if (entry.status == phase::active && header.exchange == ike::exchange_type::informational
                 && (entry.candidate ? candidate : !changed) && entry.responder.accept_dpd(packet))
             {
@@ -438,6 +478,7 @@ struct ikev2_server::state
                     next.previous_spi = std::exchange(entry.previous_spi, 0);
                     next.previous_until = entry.previous_until;
                     next.rekey_after = now + reply_retention;
+                    next.child_due = entry.child_due;
                     current[next.device] = fresh_spi;
                     inbound.at(next.inbound_spi) = fresh_spi;
                     if (next.previous_spi)
@@ -453,6 +494,7 @@ struct ikev2_server::state
                     entry.previous_spi = entry.inbound_spi;
                     entry.previous_until = now + rekey_overlap;
                     entry.inbound_spi = spi;
+                    entry.child_due = now + config.child_rekey_interval;
                     inbound.emplace(spi, header.responder_spi);
                     entry.last_seen = now;
                     entry.expires = std::min(entry.hard_expiry, now + config.idle);
@@ -611,7 +653,42 @@ std::vector<ikev2_server::output> ikev2_server::poll(clock::time_point now)
     const auto interval = state_->config.dpd_interval;
     for (auto& [spi, entry] : state_->sessions)
     {
-        if (entry.status != phase::active || now < entry.probe_after
+        if (entry.status != phase::active)
+        {
+            continue;
+        }
+        auto pending = entry.responder.pending_local_request();
+        if (pending.empty() && !entry.candidate && state_->config.child_rekey_interval > 0ms && now >= entry.child_due)
+        {
+            const auto next_spi = allocate_spi(state_->inbound, std::uint32_t{256});
+            pending = entry.responder.request_child_rekey(next_spi);
+            if (!pending.empty())
+            {
+                entry.reserved_spi = next_spi;
+                state_->inbound.emplace(next_spi, spi);
+                entry.attempts = 0;
+                entry.retry_after = now;
+            }
+        }
+        if (!pending.empty())
+        {
+            if (entry.retry_after <= now)
+            {
+                if (entry.attempts >= 5)
+                {
+                    // A lost response makes the local request sequence ambiguous.
+                    // Require fresh authentication rather than reusing an ID.
+                    state_->unlink(entry);
+                    entry.status = phase::retired;
+                    entry.expires = now;
+                    continue;
+                }
+                packets.push_back(entry.reply({pending, entry.attempts != 0}));
+                entry.retry_after = now + std::chrono::seconds(1U << entry.attempts++);
+            }
+            continue;
+        }
+        if (now < entry.probe_after
             || (entry.candidate ? entry.challenges >= 4 : interval == 0ms || now < entry.last_seen + interval))
         {
             continue;

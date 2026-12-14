@@ -623,6 +623,58 @@ func childDeadline(port int, psk []byte) {
 	c.info(2, nil, nil)
 }
 
+func activeRekey(port int, alice, bob []byte) {
+	a := dial("127.0.0.1", port, 1, 2)
+	defer a.conn.Close()
+	a.handshake("alice", alice, true)
+	read := func(wire []byte, kind byte, id uint32, first byte) []byte {
+		size := len(wire) - 32
+		must(bytes.HasPrefix(wire, join(u32(0), header(a.spis, 46, kind, 0, id, size), []byte{first, 0}, u16(size))), "wrong local request")
+		clear := decrypt(a.rx, wire[4:], 32)
+		must(clear[len(clear)-1] == 0, "unexpected padding")
+		return clear[:len(clear)-1]
+	}
+	answer := func(kind byte, id uint32, first byte, body []byte, iv uint32) []byte {
+		size := 29 + len(body)
+		aad := join(header(a.spis, 46, kind, 0x28, id, size), []byte{first, 0}, u16(size))
+		return join(u32(0), protect(a.tx, aad, join(body, []byte{0}), iv))
+	}
+	packet := a.read()
+	req := read(packet, 36, 0, 41)
+	must(bytes.Equal(take(&req, 33), join(unhex("03044009"), a.txSPI)), "wrong REKEY_SA SPI")
+	sa := take(&req, 40)
+	local := bytes.Clone(sa[8:12])
+	must(!bytes.Equal(local, a.txSPI) && be.Uint32(local) >= 256, "reserved replacement SPI")
+	ni := take(&req, 44)
+	selectors := join(payload(45, selector(a.target)), payload(0, selector(a.ip)))
+	must(bytes.Equal(req, selectors), "wrong rekey selector direction")
+	remote, nr := random(4), random(32)
+	remote[0] |= 128
+	copy(sa[8:12], remote)
+	prefix := join(payload(40, sa), payload(44, nr))
+	a.write(answer(36, 0, 33, join(prefix, payload(45, selector(a.ip)), payload(0, selector(a.target))), 0x80000000))
+	must(bytes.Equal(packet, a.read()), "bad selectors consumed the request or changed retry bytes")
+	response := answer(36, 0, 33, join(prefix, selectors), 0x80000001)
+	a.write(response)
+	del := read(a.read(), 37, 1, 42)
+	must(bytes.Equal(del, payload(0, join(unhex("03040001"), a.txSPI))), "wrong retiring SPI")
+	a.write(answer(37, 1, 42, payload(0, join(unhex("03040001"), a.rxSPI)), 0x80000002))
+	keys := expand(a.skD, join(ni, nr), 72)
+	old := *a
+	a.txSPI, a.rxSPI = local, remote
+	a.rxKey, a.txKey = keys[:36], keys[36:]
+	b := dial("127.0.0.1", port, 2, 1)
+	defer b.conn.Close()
+	b.handshake("bob", bob, true)
+	forward(a, b, 1)
+	forward(b, a, 2)
+	a.write(response)
+	old.write(old.esp(ping(old.ip, b.ip, 3)))
+	b.expectSilence()
+	forward(b, a, 4)
+	a.info(2, unhex("01000000"), nil)
+}
+
 func activeDPD(port int, key []byte) {
 	c := dial("127.0.0.1", port, 1, 2)
 	defer c.conn.Close()
@@ -702,6 +754,7 @@ const (
 	hardDeadline
 	overlapDeadline
 	probeMode
+	activeRekeyMode
 	mobilityMode
 	certificateMode
 	eapMode
@@ -743,6 +796,8 @@ key_path="edge.key"
 `, method)
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
+	case activeRekeyMode:
+		config += "child_rekey_interval=\"1s\"\n"
 	case mobilityMode:
 		config += "mobike=true\n"
 	case probeMode:
@@ -886,6 +941,8 @@ address=%q
 			reload(cmd.Process, events, false, false)
 			forward(a, b, 3)
 			forward(b, a, 4)
+		case activeRekeyMode:
+			activeRekey(port, alice, bob)
 		case mobilityMode:
 			mobility(port, alice, bob)
 		case probeMode:
@@ -917,6 +974,8 @@ func main() {
 		}
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", activeRekeyMode)
+	fmt.Println("IKEv2 active Child rekey, selector checks, retransmission and deletion passed")
 	run(os.Args[1], "127.0.0.1", mobilityMode)
 	fmt.Println("IKEv2 MOBIKE cross-family path validation and stale ESP rejection passed")
 	run(os.Args[1], "127.0.0.1", probeMode)

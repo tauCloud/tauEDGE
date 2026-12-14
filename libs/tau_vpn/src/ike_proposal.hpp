@@ -34,6 +34,8 @@ struct proposal_choice
     std::vector<std::byte> response;
 };
 
+std::vector<std::byte> child_offer(cipher_suite cipher, std::uint32_t spi);
+
 /// Select one complete proposal. A missing SPI pair requests IKE, otherwise ESP.
 std::optional<proposal_choice> select_proposal(
     std::span<const std::byte> offers,

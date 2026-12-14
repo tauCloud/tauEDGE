@@ -25,6 +25,7 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 - `cipher` 默认 `"aes-gcm"`，另支持 `"chacha20-poly1305"` 和 `"aes-cbc-sha256"`。AES 使用 `aes_bits` 选择 128 或 256 位，ChaCha20 使用 256 位，省略 `aes_bits`。节点为 IKE 和 ESP 配置同一套件，不自动降级。`mtu` 为内层包上限，范围 1280 至 65467，CBC 上限为 65450。示例使用 256 位和 1400 字节。待认证握手保留 15 秒，每个源 IP 最多 8 个，节点共 64 个。初始交换按每秒 16 次补充、突发 64 次限流。IKE 数据最多 8192 字节，不含零标记。
 - `mobike = true` 启用 [RFC 4555](https://www.rfc-editor.org/rfc/rfc4555.html) 的对端地址更新，默认关闭。双方在认证阶段协商后，节点只接受已认证的 `UPDATE_SA_ADDRESSES`。切换前通过候选地址发送独立的 `COOKIE2` 探测，最多发送四次，收到来自该路径的正确应答才切换。验证期间原路径继续转发。支持 IPv4 与 IPv6 间切换，仍使用 UDP 封装。一次只处理一条候选路径，不主动发布其他地址。
 - 客户端请求内部地址和掩码时，IPv4 返回 /32，IPv6 返回 /128。若指定伙伴确实提供 DNS，可设置 `partner_dns = true`，客户端请求同族 DNS 时会收到伙伴的隧道地址。默认关闭。此选项不启动解析器，也不放宽流量选择器。
+- `child_rekey_interval = "30m"` 可选。启用后节点主动发起 Child SA 换钥，间隔至少 1 秒且短于 `lifetime`。一次只发起一项交换。节点验证响应中的 SPI、套件和方向相反的选择器，成功后请求删除旧 SA。超时以同一密文退避重试，五次发送后仍无应答则需要重新认证。换钥不会延长身份认证期限。
 - `dpd_interval = "15s"` 可选，启用节点主动探测。间隔至少 1 秒且短于空闲期限，建议留出多次重试时间。无新流量时节点按间隔发送加密探测，丢包时原样重传。只有通过验证的当前应答才刷新空闲期限，硬期限保持不变。
 - `idle_timeout` 和 `lifetime` 均为 1 秒至 24 小时，后者不得更短。新通过校验的 ESP 和非重传保活请求刷新空闲期限。硬期限或 ESP 出站序号耗尽后须重新握手。支持对端发起的 IKE 和 ESP Child SA 在线换钥。替换 PSK 文件仍会撤销受影响的会话。删除 Child SA 后不能继续转发，删除 IKE SA 后仅为完全相同的删除重传短暂保留响应。
 
@@ -101,7 +102,7 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 ```
 
 - 只支持隧道模式。地址为网络字节序的 4 或 16 字节，必须同族且不同。拒绝未指定地址、回环、组播和映射的 IPv4 地址等。ESP SPI 各为 256 至 0xffffffff，调用方保证本端入站 SPI 在有效期内唯一。请求携带发起方的入站 SPI，响应填写响应方的入站 SPI。`initiator_spi` 为 0 时，从已验证身份的请求中读取该值，仍会拒绝报文中小于 256 的 SPI。非零时必须精确匹配。两方向分别使用独立密钥。
-- ESP 选择首个包含以下变换且 SPI 符合策略的提案，要求 策略指定的套件和 `NO_ESN`。使用所选提案的发起方 SPI，回复本端分配的 SPI。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 在没有地址请求时各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。带 CFG_REQUEST 时可以提交多个候选范围，最终仍仅允许这两个主机。选择器不匹配返回 `TS_UNACCEPTABLE`。
+- ESP 选择首个包含以下变换且 SPI 符合策略的提案，要求策略指定的套件和 `NO_ESN`。使用所选提案的发起方 SPI，回复本端分配的 SPI。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 在没有地址请求时各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。带 CFG_REQUEST 时可以提交多个候选范围，最终仍仅允许这两个主机。选择器不匹配返回 `TS_UNACCEPTABLE`。
 - 身份和策略均通过时，响应中附带选中的 `SA, TSi, TSr`。首次安装后，逐字节重传只取回缓存，不重置序号或回放窗。`seal_ip(packet)` 检查响应方到发起方的地址后封装 ESP，`open_ip(packet)` 验证 ESP 和回放窗，再核对内层协议及发起方到响应方的地址。收发均只接受直接承载 TCP、UDP 或 ICMP 的未分片 IP 报文，拒绝 IPv4 选项和 IPv6 扩展头。检查 IP 长度、IPv4 头校验和及基本传输层长度，传输层校验和留给协议栈。
 - `open_ip` 遇到无效输入返回空值。`seal_ip` 返回 `not_established`、`invalid_packet`、`packet_too_large` 或 `rekey_required` 时不得发送。调用方控制实际路径 MTU、有效期和流量上限。对端应在出站序号耗尽前主动发起换钥。
 
@@ -112,7 +113,7 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 - 节点为新入站方向分配未使用的 SPI，生成 32 字节随机数，使用本次交换的两份新随机数和原 IKE SA 的 `SK_d` 派生两方向密钥。消息 ID 与 `INFORMATIONAL` 共用，重传返回原响应，不重装密钥或重置回放窗。
 - 按 [RFC 7296 §2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8) 保留新旧两对 ESP 状态。收到通过验证的新版 ESP、收到旧 Child 删除请求或节点等待 30 秒后，出站使用新密钥。切换后迟到的旧包不能让出站回退。每个方向的旧状态在旧 Child 删除或 30 秒期限到达时释放。
 - 直接使用库时，调用方应在 `child_rekeyed` 时登记新 SPI，收到 `previous_child_deleted` 时移除旧映射。若旧 SA 未被删除，调用方需在宽限期结束时调用 `retire_previous()` 并移除映射。旧状态未退役时再次请求换钥会收到 `TEMPORARY_FAILURE`。
-- Child 换钥只替换 ESP，原 IKE SA 的硬期限保持不变。暂不支持 Child 换钥额外 DH、主动发起换钥或并行建立多对独立 Child SA。
+- Child 换钥只替换 ESP，原 IKE SA 的硬期限保持不变。暂不支持 Child 换钥额外 DH 或并行建立多对独立 Child SA。
 
 ## IKE SA 在线换钥
 
@@ -156,4 +157,4 @@ go run scripts/ikev2-interop/main.go /path/to/tauedge
 
 [联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD、在线 Child 换钥和两类删除。IPv4 另检查 2 秒空闲过期、换钥后丢失删除请求时的 30 秒退役、删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。需要 IPv4、IPv6 回环。证书和 EAP-TLS 场景使用临时 P-256 密钥，检查独立签名、分片、MSK 证明、端口切换、虚拟地址、双栈跨族 ESP 和拒绝更换证书时的原会话保留。Linux 和 macOS 无需 TUN 或管理员权限。
 
-[Linux strongSwan 用例](../scripts/e2e_strongswan.sh) 在隔离的网络与挂载命名空间运行，仅用于一次性测试机。[Linux CI 验收](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 已验证 strongSwan 发起 PSK 握手、NAT-T、内核 ESP 隧道安装、IKE SA 换钥和删除。该测试未覆盖内核 ESP 数据收发或 strongSwan 的证书和 EAP 认证。仍需单独验证 iOS、macOS、Windows 原生客户端。未提供密码型 EAP-MSCHAPv2、主动换钥、扩展序号或通用 IKEv2 客户端。
+[Linux strongSwan 用例](../scripts/e2e_strongswan.sh) 在隔离的网络与挂载命名空间运行，仅用于一次性测试机。[Linux CI 验收](https://github.com/tauCloud/tauEDGE/actions/runs/49372291638) 已通过 strongSwan 的 PSK、双向证书、EAP-TLS 1.3、ChaCha20-Poly1305 和 AES-CBC-SHA256 五组测试。每组验证 NAT-T、内核 ESP 隧道安装、IKE SA 换钥、完整重认证和删除。内核 ESP 业务报文收发不在该测试范围内。仍需单独验证 iOS、macOS、Windows 原生客户端。未提供密码型 EAP-MSCHAPv2、主动 IKE SA 换钥、扩展序号或通用 IKEv2 客户端。

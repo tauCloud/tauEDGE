@@ -42,6 +42,7 @@ public:
         std::chrono::milliseconds dpd_interval{};
         bool mobike = false;
         bool partner_dns = false;
+        std::chrono::milliseconds child_rekey_interval{};
     };
 
     struct output

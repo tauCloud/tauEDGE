@@ -173,6 +173,16 @@ public:
     [[nodiscard]] std::span<const std::byte> request_dpd();
     [[nodiscard]] bool accept_dpd(std::span<const std::byte> packet);
 
+    /// Start or retransmit a local Child rekey. On success, the next local
+    /// exchange deletes the old pair. Only one local exchange may be outstanding.
+    [[nodiscard]] std::span<const std::byte> request_child_rekey(std::uint32_t inbound_spi);
+    [[nodiscard]] std::optional<handshake_event> accept_child_rekey(std::span<const std::byte> packet);
+
+    [[nodiscard]] std::span<const std::byte> pending_local_request() const noexcept
+    {
+        return local_request_;
+    }
+
     /// Peer-initiated ESP replacement or IKE rekey with fresh DH keys.
     /// Supply an unbound responder with a fresh SPI for an IKE rekey. On ike_rekeyed it
     /// inherits both Child SAs, including sequence numbers and replay windows.
@@ -264,6 +274,10 @@ private:
     std::vector<std::byte> probe_;
     bool mobility_ = false;
     std::vector<std::byte> cookie_;
+    std::vector<std::byte> local_request_;
+    std::array<std::byte, 32> rekey_nonce_{};
+    std::uint32_t offered_spi_ = 0;
+    std::uint32_t deleting_spi_ = 0;
     exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;
     std::vector<std::byte> info_response_;
