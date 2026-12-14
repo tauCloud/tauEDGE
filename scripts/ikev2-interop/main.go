@@ -619,6 +619,35 @@ func childDeadline(port int, psk []byte) {
 	c.info(2, nil, nil)
 }
 
+func activeDPD(port int, key []byte) {
+	c := dial("127.0.0.1", port, 1, 2)
+	defer c.conn.Close()
+	c.handshake("alice", key, true)
+	probe := func(id uint32) []byte {
+		wire := c.read()
+		expected := join(u32(0), header(c.spis, 46, 37, 0, id, 29), u32(29))
+		must(bytes.HasPrefix(wire, expected), "wrong active DPD message ID")
+		must(bytes.Equal(decrypt(c.rx, wire[4:], 32), []byte{0}), "nonempty DPD")
+		return wire
+	}
+	answer := func(id uint32) []byte {
+		aad := join(header(c.spis, 46, 37, 0x28, id, 29), u32(29))
+		return join(u32(0), protect(c.tx, aad, []byte{0}, 0x80000000+id))
+	}
+	first := probe(0)
+	damaged := answer(0)
+	damaged[len(damaged)-1] ^= 1
+	c.write(damaged)
+	must(bytes.Equal(first, probe(0)), "forged response consumed probe")
+	c.write(answer(0))
+	second := probe(1)
+	c.write(answer(0))
+	must(bytes.Equal(second, probe(1)), "stale response consumed new probe")
+	c.write(answer(1))
+	c.info(2, nil, nil)
+	c.info(3, unhex("01000000"), nil)
+}
+
 type scenario int
 
 const (
@@ -626,6 +655,7 @@ const (
 	rotatePSKs
 	hardDeadline
 	overlapDeadline
+	probeMode
 	certificateMode
 	eapMode
 )
@@ -665,6 +695,8 @@ key_path="edge.key"
 `, method)
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
+	case probeMode:
+		config += "dpd_interval=\"1s\"\nidle_timeout=\"8s\"\n"
 	case overlapDeadline:
 		config += "idle_timeout=\"90s\"\n"
 	case hardDeadline:
@@ -804,6 +836,8 @@ address=%q
 			reload(cmd.Process, events, false, false)
 			forward(a, b, 3)
 			forward(b, a, 4)
+		case probeMode:
+			activeDPD(port, alice)
 		case forwarding:
 			exercise(loopback, port, alice, bob)
 			if loopback == "127.0.0.1" {
@@ -831,6 +865,8 @@ func main() {
 		}
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", probeMode)
+	fmt.Println("IKEv2 active DPD, forged and stale responses and independent counters passed")
 	run(os.Args[1], "127.0.0.1", certificateMode)
 	fmt.Println("IKEv2 ECDSA mutual pins, invalid signature and cross-family ESP passed")
 	run(os.Args[1], "::1", eapMode)

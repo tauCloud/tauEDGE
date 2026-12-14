@@ -31,6 +31,51 @@ handshake_reply psk_responder::finish_control(
     return handshake_reply{info_response_, false, event};
 }
 
+std::span<const std::byte> psk_responder::request_dpd()
+{
+    if (!sender_ || !child_ || superseded_ || local_message_id_ > UINT32_MAX)
+    {
+        return {};
+    }
+    if (probe_.empty())
+    {
+        probe_ = sender_
+                     ->seal(
+                         {spi_i_,
+                          spi_r_,
+                          exchange_type::informational,
+                          false,
+                          false,
+                          static_cast<std::uint32_t>(local_message_id_)},
+                         {}
+                     )
+                     .value();
+    }
+    return probe_;
+}
+
+bool psk_responder::accept_dpd(std::span<const std::byte> packet)
+{
+    if (probe_.empty() || !child_ || superseded_)
+    {
+        return false;
+    }
+    const auto message = open_sk(keys_.sk_ei, packet, cipher_);
+    if (!message || !message->view().payloads.empty())
+    {
+        return false;
+    }
+    const auto& fields = message->view().header;
+    if (!fields.initiator || !fields.response || fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_
+        || fields.message_id != local_message_id_ || fields.exchange != exchange_type::informational)
+    {
+        return false;
+    }
+    ++local_message_id_;
+    probe_.clear();
+    return true;
+}
+
 void psk_responder::retire_previous() noexcept
 {
     previous_.reset();

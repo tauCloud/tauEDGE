@@ -114,6 +114,8 @@ TEST_CASE("IKEv2 node: service inference, fragment-local paths and path-specific
         },
         "ikev2.peers[0].certificate_path"
     );
+    reject([](auto& x) { x.dpd_interval = "0s"; }, "ikev2.dpd_interval");
+    reject([](auto& x) { x.dpd_interval = x.idle_timeout; }, "ikev2.dpd_interval");
     reject([](auto& x) { x.cipher = "unknown"; }, "ikev2.cipher");
     reject(
         [](auto& x)

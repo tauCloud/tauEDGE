@@ -23,6 +23,7 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 - `responder_id` 和各设备的 `key_id` 必须互不相同，默认使用 `ID_KEY_ID`。每个 `[[ikev2.peers]]` 只配置一个单播主机地址，`partner` 填同账号另一设备的 `device_id`，双方必须互相指定且地址族相同。允许 1 至 128 对设备。只转发通过身份、源地址和目标地址校验的包。与 WireGuard 使用独立转发表，不接系统 TUN、Gateway 或互联网出口。
 - `psk_file` 相对声明它的配置文件解析。去掉一处行尾换行后，按原始 32 至 256 字节使用，不解码十六进制文本，不允许内嵌换行或 NUL。原路径更新后，用 `SIGHUP` 或已签名的本机管理重载请求生效。任一密钥无效、重复或占用另一设备当前的密钥，整次更新失败。成功轮换会清理未完成的握手和换钥设备的旧会话，其余设备保留会话和回放窗。修改路径、监听、身份、设备表或其他 IKE 配置均须重启。
 - `cipher` 默认 `"aes-gcm"`，另支持 `"chacha20-poly1305"` 和 `"aes-cbc-sha256"`。AES 使用 `aes_bits` 选择 128 或 256 位，ChaCha20 使用 256 位，省略 `aes_bits`。节点为 IKE 和 ESP 配置同一套件，不自动降级。`mtu` 为内层包上限，范围 1280 至 65467，CBC 上限为 65450。示例使用 256 位和 1400 字节。待认证握手保留 15 秒，每个源 IP 最多 8 个，节点共 64 个。初始交换按每秒 16 次补充、突发 64 次限流。IKE 数据最多 8192 字节，不含零标记。
+- `dpd_interval = "15s"` 可选，启用节点主动探测。间隔至少 1 秒且短于空闲期限，建议留出多次重试时间。无新流量时节点按间隔发送加密探测，丢包时原样重传。只有通过验证的当前应答才刷新空闲期限，硬期限保持不变。
 - `idle_timeout` 和 `lifetime` 均为 1 秒至 24 小时，后者不得更短。新通过校验的 ESP 和非重传保活请求刷新空闲期限。硬期限或 ESP 出站序号耗尽后须重新握手。支持对端发起的 IKE 和 ESP Child SA 在线换钥。替换 PSK 文件仍会撤销受影响的会话。删除 Child SA 后不能继续转发，删除 IKE SA 后仅为完全相同的删除重传短暂保留响应。
 
 ## 端口、身份与认证
@@ -119,7 +120,7 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 
 `respond_informational(request)` 只接受已完成身份认证、由发起方发出的加密 `INFORMATIONAL` 请求。消息 ID 从最后一轮 AUTH 的下一号开始连续递增，IKE 换钥后重新从 0 开始，同时只处理一个请求，重传复用最近一次响应。与 IKE_AUTH 共享同一方向的 IV 计数器。
 
-- 空 SK 请求返回空 SK 响应，用于[对端存活探测](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)（DPD）。库不主动定时探测。
+- 空 SK 请求返回空 SK 响应，用于[对端存活探测](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.4)（DPD）。服务通过 `poll()` 调度主动探测，发起方和响应方分别计数，同一方向共用加密 IV 序列。
 - 按 [RFC 7296 §3.11](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.11)，单个 ESP Delete 请求携带发起方的入站 SPI。命中时，响应携带配对的响应方入站 SPI，并返回 `handshake_event::child_deleted`。未知 SPI 返回空 SK，不改变现有 Child SA。
 - IKE Delete 不携带 SPI。返回空 SK，清除 IKE 密钥及配对的 ESP 状态，事件为 `ike_deleted`。收到删除事件后调用方应注销相关映射，并短暂保留响应缓存。相同请求重传时事件为 `none`，不会重复触发删除。摘要或标签损坏、消息 ID 错误、格式不支持的请求没有响应。
 

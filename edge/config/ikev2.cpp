@@ -99,6 +99,14 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
     {
         out.push_back({"ikev2.idle_timeout", "expected a duration between 1s and 24h"});
     }
+    if (settings.dpd_interval)
+    {
+        const auto dpd = parse_duration(*settings.dpd_interval);
+        if (!dpd || *dpd < 1s || !idle || *dpd >= *idle)
+        {
+            out.push_back({"ikev2.dpd_interval", "expected at least 1s and less than idle_timeout"});
+        }
+    }
     if (!lifetime || *lifetime < 1s || *lifetime > 24h || (idle && *lifetime < *idle))
     {
         out.push_back({"ikev2.lifetime", "expected 1s to 24h, at least as long as idle_timeout"});

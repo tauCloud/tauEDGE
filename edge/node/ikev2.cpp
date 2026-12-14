@@ -102,6 +102,10 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
         { return table.forward(sender, ip); }
     };
     options.fqdn = settings.id_type == "fqdn";
+    if (settings.dpd_interval)
+    {
+        options.dpd_interval = config::parse_duration(*settings.dpd_interval).value();
+    }
     std::shared_ptr<const pace::crypto::credentials> identity;
     std::set<std::array<std::byte, 32>> pins;
     if (settings.auth != "psk")

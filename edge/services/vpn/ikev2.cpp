@@ -89,6 +89,8 @@ struct session
     std::uint32_t previous_spi = 0;
     time_point previous_until{};
     time_point rekey_after{};
+    time_point probe_after{};
+    time_point last_seen{};
     bool authenticating = false;
     bool bare_init = false;
 
@@ -115,6 +117,7 @@ struct ikev2_server::state
     {
         if (!config.forward || config.peers.empty() || config.peers.size() > 256 || config.id.empty()
             || config.id.size() > 256 || config.idle < 1s || config.lifetime < config.idle || config.lifetime > 24h
+            || (config.dpd_interval != 0ms && (config.dpd_interval < 1s || config.dpd_interval >= config.idle))
             || config.mtu < 1280 || config.mtu > (ike::is_cbc(config.cipher) ? 65450U : 65467U))
         {
             throw std::invalid_argument("invalid IKEv2 settings");
@@ -319,6 +322,7 @@ struct ikev2_server::state
         entry.device = index;
         entry.inbound_spi = esp_spi;
         entry.hard_expiry = now + config.lifetime;
+        entry.last_seen = now;
         entry.expires = now + config.idle;
         inbound.emplace(esp_spi, spi);
         current[index] = spi;
@@ -333,13 +337,17 @@ struct ikev2_server::state
             return {};
         }
         const auto message = ike::decode(packet);
-        if (!message || message->header.response || !message->header.initiator)
+        if (!message || !message->header.initiator)
         {
             return {};
         }
         const auto& header = message->header;
         if (header.exchange == ike::exchange_type::ike_sa_init)
         {
+            if (header.response)
+            {
+                return {};
+            }
             return initial(header, packet, local, from, now, bare);
         }
         if (bare)
@@ -358,6 +366,16 @@ struct ikev2_server::state
         if (entry.expires <= now || entry.initiator_spi != header.initiator_spi
             || (!floating && !same_peer(entry.remote, from)) || entry.local_ip != local.address)
         {
+            return {};
+        }
+        if (header.response)
+        {
+            if (entry.status == phase::active && header.exchange == ike::exchange_type::informational
+                && entry.responder.accept_dpd(packet))
+            {
+                entry.last_seen = now;
+                entry.expires = std::min(entry.hard_expiry, now + config.idle);
+            }
             return {};
         }
         if (header.exchange == ike::exchange_type::ike_auth)
@@ -391,6 +409,7 @@ struct ikev2_server::state
                     next.device = entry.device;
                     next.status = phase::active;
                     next.hard_expiry = entry.hard_expiry;
+                    next.last_seen = now;
                     next.expires = std::min(next.hard_expiry, now + config.idle);
                     next.inbound_spi = std::exchange(entry.inbound_spi, 0);
                     next.previous_spi = std::exchange(entry.previous_spi, 0);
@@ -412,6 +431,7 @@ struct ikev2_server::state
                     entry.previous_until = now + rekey_overlap;
                     entry.inbound_spi = spi;
                     inbound.emplace(spi, header.responder_spi);
+                    entry.last_seen = now;
                     entry.expires = std::min(entry.hard_expiry, now + config.idle);
                 }
                 return entry.reply(*response);
@@ -425,6 +445,7 @@ struct ikev2_server::state
                 if (response->event == ike::handshake_event::previous_child_deleted)
                 {
                     retire_previous(entry);
+                    entry.last_seen = now;
                     entry.expires = std::min(entry.hard_expiry, now + config.idle);
                 }
                 else if (response->event != ike::handshake_event::none)
@@ -439,6 +460,7 @@ struct ikev2_server::state
                 }
                 else if (entry.status == phase::active && !response->retransmission)
                 {
+                    entry.last_seen = now;
                     entry.expires = std::min(entry.hard_expiry, now + config.idle);
                 }
                 return entry.reply(*response);
@@ -473,6 +495,7 @@ struct ikev2_server::state
         {
             return {};
         }
+        source.last_seen = now;
         source.expires = std::min(source.hard_expiry, now + config.idle);
         const auto dest = sessions.find(current[*destination]);
         if (dest == sessions.end() || dest->second.expires <= now)
@@ -530,6 +553,30 @@ std::size_t ikev2_server::active_count() const noexcept
 void ikev2_server::expire(clock::time_point now)
 {
     state_->expire(now);
+}
+
+std::vector<ikev2_server::output> ikev2_server::poll(clock::time_point now)
+{
+    state_->expire(now);
+    std::vector<output> packets;
+    const auto interval = state_->config.dpd_interval;
+    if (interval == 0ms)
+    {
+        return packets;
+    }
+    for (auto& [spi, entry] : state_->sessions)
+    {
+        if (entry.status != phase::active || now < entry.probe_after || now < entry.last_seen + interval)
+        {
+            continue;
+        }
+        if (const auto request = entry.responder.request_dpd(); !request.empty())
+        {
+            packets.push_back(entry.reply({request, false}));
+            entry.probe_after = now + interval;
+        }
+    }
+    return packets;
 }
 
 bool ikev2_server::same_certificates(const ikev2_server& other) const
@@ -635,13 +682,36 @@ pace::task<void> listen_ike(
     const bool wildcard = bound.address == "0.0.0.0" || bound.address == "::";
     const auto cancelled = co_await pace::this_task::cancellation();
     std::vector<std::byte> buffer(std::max(max_ike + 4, mtu + 57));
+    auto send = [&](const ikev2_server::output& reply) -> pace::task<void>
+    {
+        pace::udp::packet_info source;
+        if (wildcard)
+        {
+            source.local_address = reply.local_address;
+        }
+        // The receiving device may have a different outer address family.
+        auto& target = other && (reply.local_address.contains(':') != bound.address.contains(':')) ? *other : socket;
+        const auto guard = co_await writer.scoped_lock();
+        (void)co_await target.send_to(pace::as_result, reply.payload, reply.destination, std::move(source));
+    };
     auto sweep = pace::deadline::after(1s);
     for (;;)
     {
         cancelled.throw_if_cancelled();
         if (sweep.expired())
         {
-            server.expire(ikev2_server::clock::now());
+            if (!init_only)
+            {
+                const auto pending = server.poll(ikev2_server::clock::now());
+                for (const auto& packet : pending)
+                {
+                    co_await send(packet);
+                }
+            }
+            else
+            {
+                server.expire(ikev2_server::clock::now());
+            }
             sweep = pace::deadline::after(1s);
         }
         pace::udp::packet_info info;
@@ -673,16 +743,7 @@ pace::task<void> listen_ike(
         );
         if (reply)
         {
-            pace::udp::packet_info source;
-            if (wildcard)
-            {
-                source.local_address = reply->local_address;
-            }
-            // The receiving device may have a different outer address family.
-            auto& target =
-                other && (reply->local_address.contains(':') != bound.address.contains(':')) ? *other : socket;
-            const auto guard = co_await writer.scoped_lock();
-            (void)co_await target.send_to(pace::as_result, reply->payload, reply->destination, std::move(source));
+            co_await send(*reply);
         }
     }
 }

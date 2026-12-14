@@ -39,6 +39,7 @@ public:
         std::vector<peer> peers;
         route forward;
         bool fqdn = false;
+        std::chrono::milliseconds dpd_interval{};
     };
 
     struct output
@@ -62,6 +63,7 @@ public:
         bool init_only = false
     );
     void expire(clock::time_point now);
+    [[nodiscard]] std::vector<output> poll(clock::time_point now);
     /// Stage a same-topology PSK update on the owning loop. Invoke the returned
     /// callback once after the rest of the reload succeeds, while the server is live.
     [[nodiscard]] std::function<void()> prepare_rotation(std::vector<pace::crypto::secret_buffer> keys);

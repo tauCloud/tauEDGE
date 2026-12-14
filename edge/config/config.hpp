@@ -175,6 +175,7 @@ struct ikev2_config
     std::string certificate_path{};
     std::string key_path{};
     std::string cipher = "aes-gcm";
+    std::optional<std::string> dpd_interval{};
     friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
 };
 

@@ -156,6 +156,11 @@ public:
     /// on a rekeyed SA. Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
     [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
 
+    /// Locally initiated informational exchanges use an independent message ID
+    /// space. Retransmit the exact same ciphertext until a verified response.
+    [[nodiscard]] std::span<const std::byte> request_dpd();
+    [[nodiscard]] bool accept_dpd(std::span<const std::byte> packet);
+
     /// Peer-initiated ESP replacement or IKE rekey with fresh DH keys.
     /// Supply an unbound responder with a fresh SPI for an IKE rekey. On ike_rekeyed it
     /// inherits both Child SAs, including sequence numbers and replay windows.
@@ -243,6 +248,8 @@ private:
     std::optional<sk_sender> sender_;
     std::uint64_t next_message_id_ = UINT64_MAX; // No control exchanges before the final AUTH.
     bool superseded_ = false;
+    std::uint64_t local_message_id_ = 0;
+    std::vector<std::byte> probe_;
     exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;
     std::vector<std::byte> info_response_;
