@@ -6,8 +6,10 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
+#include <system_error>
 
 #include <doctest/doctest.h>
 #include <edge/core/dns_hijack.hpp>
@@ -166,13 +168,38 @@ pace::task<void> silent_server(pace::udp::socket socket)
 }
 
 /// A fake upstream on 127.0.0.1: UDP and TCP on one port.
-std::uint16_t start_upstream(pace::io_context& io, std::shared_ptr<counters> seen, bool truncate_udp)
+std::uint16_t start_upstream(
+    pace::io_context& io,
+    std::shared_ptr<counters> seen,
+    bool truncate_udp,
+    std::uint16_t preferred = 0
+)
 {
-    pace::udp::socket udp(io, {"127.0.0.1", 0});
-    const auto port = udp.local_endpoint().port;
-    io.spawn(dns_udp_server(std::move(udp), seen, truncate_udp));
-    io.spawn(dns_tcp_server(pace::tcp::listen(io, {"127.0.0.1", port}), seen));
-    return port;
+    // UDP and TCP use independent port spaces. Start neither task until both
+    // binds succeed, so a collision leaves no listener behind.
+    for (unsigned attempt = 0;; ++attempt)
+    {
+        std::optional<pace::udp::socket> udp;
+        std::optional<pace::tcp::listener> tcp;
+        std::uint16_t port = attempt ? 0 : preferred;
+        try
+        {
+            udp.emplace(io, pace::udp::endpoint{"127.0.0.1", port});
+            port = udp->local_endpoint().port;
+            tcp.emplace(pace::tcp::listen(io, {"127.0.0.1", port}));
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::address_in_use || attempt == 15)
+            {
+                throw;
+            }
+            continue;
+        }
+        io.spawn(dns_udp_server(std::move(*udp), seen, truncate_udp));
+        io.spawn(dns_tcp_server(std::move(*tcp), seen));
+        return port;
+    }
 }
 
 session_meta dns_session(tau::edge::network transport)
@@ -282,7 +309,10 @@ TEST_CASE("dns hijack: a truncated UDP reply is retried over TCP")
         [](pace::io_context& io) -> pace::task<void>
         {
             auto seen = std::make_shared<counters>();
-            const auto port = start_upstream(io, seen, true);
+            auto occupied = pace::tcp::listen(io, {"127.0.0.1", 0});
+            const auto reserved = occupied.local_endpoint().port;
+            const auto port = start_upstream(io, seen, true, reserved);
+            REQUIRE(port != reserved);
 
             tau::edge::direct_outbound direct;
             tau::edge::dns_forwarder forwarder(direct, {.upstreams = {{"127.0.0.1", port}}});
