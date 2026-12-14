@@ -38,8 +38,9 @@ add_requires("pace 1.2.0", {configs = {
 }})
 add_requires("glaze v9.1.0")
 if not has_config("gateway_only") then
-    -- TLS exporter for the EAP-TLS responder, using PACE's crypto provider.
-    add_requires("openssl3 3.5.7")
+    -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
+    -- A second top-level require races the private dependency on clean installs.
+    add_requireconfs("pace.openssl3", {override = true, private = false})
 end
 if has_config("tests") then
     add_requires("doctest")
