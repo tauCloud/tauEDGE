@@ -530,6 +530,52 @@ void check_rejection(bytes proposal, bytes source, bytes destination, bytes expe
     CHECK_FALSE(server.has_child());
 }
 
+TEST_CASE("IKEv2 configuration: an address request cannot expand a host pair or accept a malformed range")
+{
+    const auto request = hex("0100000000010000");
+    const auto no_address = hex("00000024");
+    const auto bad_range = hex("00000026");
+    const auto reject = [&](bytes cp, bytes source, bytes expected)
+    {
+        psk_responder server(aes_gcm_16::aes_128, spi_r, peer, ipv4_policy);
+        const auto client = start_exchange(server);
+        const auto proof = make_psk_auth(psk, {client.request, client.nr(), client.keys.sk_pi, idi});
+        const std::array inner{
+            payload_view{payload_type::idi, idi},
+            payload_view{payload_type::auth, proof},
+            payload_view{payload_type::configuration, cp},
+            payload_view{payload_type::sa, child},
+            payload_view{payload_type::tsi, source},
+            payload_view{payload_type::tsr, tsr}
+        };
+        const auto response = server.respond_auth(sk_sender(client.keys.sk_ei).seal(request_fields, inner).value());
+        REQUIRE(response);
+        const auto clear = open_sk(client.keys.sk_er, response->packet);
+        REQUIRE(clear);
+        const auto& p = clear->view().payloads;
+        REQUIRE(p.size() == 3);
+        CHECK(p[2].type == payload_type::notify);
+        CHECK(std::ranges::equal(p[2].body, expected));
+        CHECK_FALSE(server.has_child());
+    };
+    for (const auto& malformed :
+         {hex(""),
+          hex("0200000000010000"),
+          hex("0100000000080000"),
+          hex("0100000000010001ff"),
+          hex("01000000000100000003ffff")})
+    {
+        reject(malformed, tsi, no_address);
+    }
+    reject(request, tsr, bad_range);
+    auto extra = tsi;
+    extra[0] = std::byte{2};
+    reject(request, extra, bad_range);
+    extra.insert(extra.end(), tsr.begin() + 4, tsr.end());
+    extra[23] = std::byte{15};
+    reject(request, extra, bad_range);
+}
+
 TEST_CASE("IKEv2 Child SA: reject a different SPI, transform, ESN, range, port or address family")
 {
     const auto no_proposal = hex("0000000e");

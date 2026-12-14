@@ -257,7 +257,7 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	selectors := join(payload(45, selector(c.ip)), payload(0, selector(c.target)))
 	var reply, prefix []byte
 	if c.certs != nil {
-		reply = c.certAuth(id, valid, init, response, nonce, nr, material, idi, idr, espOffer, selectors)
+		reply = c.certAuth(id, valid, init, response, nonce, nr, material, idi, idr, espOffer)
 		if !valid {
 			return
 		}
@@ -754,7 +754,7 @@ address=%q
 			defer bad.conn.Close()
 			bad.certs = pins
 			bad.handshake("alice", nil, false)
-			a, b := dial(loopback, port, 1, 2), dial("::1", port, 2, 1)
+			a, b := dial(loopback, port, 1, 2), dial(map[string]string{"::1": "127.0.0.1", "127.0.0.1": "::1"}[loopback], port, 2, 1)
 			defer a.conn.Close()
 			defer b.conn.Close()
 			a.certs, b.certs = pins, pins
@@ -806,7 +806,7 @@ func main() {
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
 	run(os.Args[1], "127.0.0.1", certificateMode)
 	fmt.Println("IKEv2 ECDSA mutual pins, invalid signature and cross-family ESP passed")
-	run(os.Args[1], "127.0.0.1", eapMode)
+	run(os.Args[1], "::1", eapMode)
 	fmt.Println("IKEv2 EAP-TLS 1.3, fragmented records, invalid MSK and cross-family ESP passed")
 	run(os.Args[1], "127.0.0.1", forwarding)
 	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD, Delete and idle expiry)")
@@ -880,24 +880,35 @@ func (c *client) authRound(first byte, body []byte, want byte, valid bool) []byt
 	return out
 }
 
-func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys, idi, idr, offer, selectors []byte) []byte {
+func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys, idi, idr, offer []byte) []byte {
 	me, server := c.certs.identities[id], c.certs.identities["edge"].Leaf
 	alg := unhex("0e0000000c300a06082a8648ce3d040302")
 	eap := c.certs.mode == eapMode
 	c.nextID = 1
-	first := payload(33, idi)
+	// Request both address families, with a different IPv4 hint and broad selectors.
+	// Verify only the configured host pair is installed, even after many EAP rounds.
+	cp := unhex("0100000000010004c00002010008000000030000")
+	all4 := unhex("070000100000ffff00000000ffffffff")
+	all6 := join(unhex("080000280000ffff"), make([]byte, 16), bytes.Repeat([]byte{255}, 16))
+	anyIP := join(u32(2<<24), all4, all6)
+	selectors := join(payload(45, anyIP), payload(0, anyIP))
+	expected := join(unhex("0200000000010004"), c.ip)
+	if len(c.ip) == 16 {
+		expected = join(unhex("0200000000080011"), c.ip, []byte{128})
+	}
+	first := payload(47, idi)
 	next := byte(48)
 	if !eap {
-		next = 33
+		next = 47
 		hash := sha256.Sum256(join(init, nr, mac(keys[104:136], idi)))
 		sig, err := ecdsa.SignASN1(rand.Reader, me.PrivateKey.(*ecdsa.PrivateKey), hash[:])
 		check(err)
 		if !valid {
 			sig[len(sig)-1] ^= 1
 		}
-		first = join(payload(37, idi), payload(39, join([]byte{4}, me.Leaf.Raw)), payload(33, join(alg, sig)))
+		first = join(payload(37, idi), payload(39, join([]byte{4}, me.Leaf.Raw)), payload(47, join(alg, sig)))
 	}
-	reply := c.authRound(35, join(first, payload(44, offer), selectors), 36, valid || eap)
+	reply := c.authRound(35, join(first, payload(33, cp), payload(44, offer), selectors), 36, valid || eap)
 	if !valid && !eap {
 		return nil
 	}
@@ -907,6 +918,7 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	hash := sha256.Sum256(join(response, nonce, mac(keys[136:], idr)))
 	must(bytes.HasPrefix(sig, alg) && ecdsa.VerifyASN1(server.PublicKey.(*ecdsa.PublicKey), hash[:], sig[len(alg):]), "bad server signature")
 	if !eap {
+		must(bytes.Equal(take(&reply, 33), expected), "wrong assigned internal address")
 		return reply
 	}
 	start := take(&reply, 0)
@@ -919,7 +931,8 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	if !valid {
 		return nil
 	}
-	must(hmac.Equal(take(&reply, 33), proof(key, response, nonce, keys[136:], idr)), "bad responder MSK proof")
+	must(hmac.Equal(take(&reply, 47), proof(key, response, nonce, keys[136:], idr)), "bad responder MSK proof")
+	must(bytes.Equal(take(&reply, 33), expected), "wrong EAP internal address")
 	return reply
 }
 

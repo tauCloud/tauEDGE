@@ -442,6 +442,12 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         }
         fields = fields.subspan(1);
     }
+    std::optional<bytes> configuration;
+    if (!fields.empty() && fields.front().type == payload_type::configuration)
+    {
+        configuration = fields.front().body;
+        fields = fields.subspan(1);
+    }
     if (fields.size() != 3 || fields[0].type != payload_type::sa || fields[1].type != payload_type::tsi
         || fields[2].type != payload_type::tsr)
     {
@@ -514,12 +520,16 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         }
     }
     // Never install a Child SA until the final AUTH has been verified.
-    const auto selected = wire::select_child(policy_, fields[0].body, fields[1].body, fields[2].body);
+    const auto selected = wire::select_child(policy_, fields[0].body, fields[1].body, fields[2].body, configuration);
     auto keys = std::move(keys_);
     std::array<std::byte, 4> notify{};
     std::optional<child_pair> next;
     if (selected)
     {
+        if (configuration)
+        {
+            reply.push_back({payload_type::configuration, selected->configuration});
+        }
         reply.push_back({payload_type::sa, selected->proposal});
         reply.push_back({payload_type::tsi, selected->tsi});
         reply.push_back({payload_type::tsr, selected->tsr});

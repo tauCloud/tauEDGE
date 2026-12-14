@@ -50,6 +50,89 @@ bool matches_selector(bytes offer, bytes expected)
            && std::ranges::equal(offer.subspan(4), expected.subspan(4));
 }
 
+// RFC 7296 sections 2.9 and 3.13. When a client requests an address,
+// narrow its ranges to the same two hosts the static policy would allow.
+// Validate the entire list, including selectors after the matching one.
+bool includes_host(bytes offer, bytes host)
+{
+    if (offer.size() < 4)
+    {
+        return false;
+    }
+    const auto count = std::to_integer<unsigned>(offer.front());
+    offer = offer.subspan(4);
+    bool matched = false;
+    for (unsigned i = 0; i < count; ++i)
+    {
+        if (offer.size() < 8)
+        {
+            return false;
+        }
+        const std::size_t n = offer[0] == std::byte{7} ? 4 : offer[0] == std::byte{8} ? 16 : 0;
+        if (!n || detail::load_be<std::uint16_t>(offer, 2) != 8 + 2 * n || offer.size() < 8 + 2 * n)
+        {
+            return false;
+        }
+        const auto first = offer.subspan(8, n), last = offer.subspan(8 + n, n);
+        if (std::ranges::lexicographical_compare(last, first))
+        {
+            return false;
+        }
+        if (n == host.size() && offer[1] == std::byte{} && detail::load_be<std::uint32_t>(offer, 4) == 65535
+            && !std::ranges::lexicographical_compare(host, first) && !std::ranges::lexicographical_compare(last, host))
+        {
+            matched = true;
+        }
+        offer = offer.subspan(8 + 2 * n);
+    }
+    return matched && offer.empty();
+}
+
+// RFC 7296 section 3.15. Requested addresses are hints only. Allocate exactly
+// the local policy's initiator address, never an address supplied by the peer.
+std::vector<std::byte> configuration_reply(bytes request, bytes host)
+{
+    if (request.size() < 4 || request[0] != std::byte{1})
+    {
+        return {};
+    }
+    request = request.subspan(4);
+    const std::uint16_t type = host.size() == 4 ? 1 : 8;
+    const std::uint16_t width = host.size() == 4 ? 4 : 17;
+    bool requested = false;
+    while (!request.empty())
+    {
+        if (request.size() < 4)
+        {
+            return {};
+        }
+        const auto kind = detail::load_be<std::uint16_t>(request, 0) & 0x7fff;
+        const auto n = detail::load_be<std::uint16_t>(request, 2);
+        request = request.subspan(4);
+        if (n > request.size() || (kind == 1 && n && n != 4)
+            || (kind == 8 && n && (n != 17 || request[16] > std::byte{128})))
+        {
+            return {};
+        }
+        requested |= kind == type;
+        request = request.subspan(n);
+    }
+    if (!requested)
+    {
+        return {};
+    }
+    std::vector<std::byte> reply(8 + width);
+    reply[0] = std::byte{2};
+    detail::store_be(reply, 4, type);
+    detail::store_be(reply, 6, width);
+    std::ranges::copy(host, reply.begin() + 8);
+    if (type == 8)
+    {
+        reply.back() = std::byte{128};
+    }
+    return reply;
+}
+
 bool ipv4_checksum(bytes header)
 {
     std::uint32_t sum = 0;
@@ -121,7 +204,8 @@ std::expected<wire::child_selection, wire::child_notify> wire::select_child(
     const std::optional<first_child_policy>& policy,
     bytes offer,
     bytes tsi,
-    bytes tsr
+    bytes tsr,
+    std::optional<bytes> configuration
 )
 {
     if (!policy)
@@ -139,7 +223,19 @@ std::expected<wire::child_selection, wire::child_notify> wire::select_child(
         selector(policy->initiator_ip),
         selector(policy->responder_ip)
     };
-    if (!matches_selector(tsi, result.tsi) || !matches_selector(tsr, result.tsr))
+    if (configuration)
+    {
+        result.configuration = configuration_reply(*configuration, policy->initiator_ip);
+        if (result.configuration.empty())
+        {
+            return std::unexpected(child_notify::internal_address_failure);
+        }
+        if (!includes_host(tsi, policy->initiator_ip) || !includes_host(tsr, policy->responder_ip))
+        {
+            return std::unexpected(child_notify::ts_unacceptable);
+        }
+    }
+    else if (!matches_selector(tsi, result.tsi) || !matches_selector(tsr, result.tsr))
     {
         return std::unexpected(child_notify::ts_unacceptable);
     }

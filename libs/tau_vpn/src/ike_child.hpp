@@ -15,11 +15,13 @@ struct child_selection
     std::vector<std::byte> proposal;
     std::vector<std::byte> tsi;
     std::vector<std::byte> tsr;
+    std::vector<std::byte> configuration{};
 };
 
 enum class child_notify : std::uint16_t
 {
     no_proposal_chosen = 14,
+    internal_address_failure = 36,
     ts_unacceptable = 38,
 };
 
@@ -29,6 +31,7 @@ std::expected<child_selection, child_notify> select_child(
     const std::optional<first_child_policy>& policy,
     std::span<const std::byte> offer,
     std::span<const std::byte> tsi,
-    std::span<const std::byte> tsr
+    std::span<const std::byte> tsr,
+    std::optional<std::span<const std::byte>> configuration = {}
 );
 } // namespace tau::vpn::ikev2::wire
