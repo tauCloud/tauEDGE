@@ -52,7 +52,7 @@
 
 2026-12-14 新增以下验证。
 
-- [Linux 互通任务](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586) 通过 39 项，macOS Release 通过 35 项。新增 REALITY 客户端对接 Xray、sing-box 与错误公钥拒绝。该轮 Linux 内核 WireGuard 双栈 TCP/UDP 出口和未授权设备拒绝通过，同一工作流中的 strongSwan 测试环境首次加载配置失败。
+- [Linux 互通任务](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586) 通过 39 项，macOS Release 通过 35 项。新增 REALITY 客户端对接 Xray、sing-box 与错误公钥拒绝。该轮 Linux 内核 WireGuard 双栈 TCP/UDP 出口和未授权设备拒绝通过，同一工作流中的 strongSwan 测试环境首次加载配置失败。改用挂载命名空间内的 `/etc/swanctl` 并安装加密插件后，[Linux Release](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 的 strongSwan 发起方通过 PSK、NAT-T、ESP 安装、IKE SA 换钥和删除验证。
 - [Linux 内核 WireGuard 测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289) 进一步验证了 IPv4 和 IPv6 下代理离线时不向目标直发 UDP。ASan/UBSan 插桩的 PACE 和本项目通过 VPN 单测 37 项、节点定向测试 31 项及 Go 的 WireGuard、IKEv2 互通。
 - [双栈脚本](../scripts/e2e_dual_stack.py) 通过 10 种 TCP/UDP 绑定策略。完整 Debug 29 组和精简 Gateway 5 组通过。[wireguard-go](../scripts/wireguard-interop/egress_test.go) 两轮竞态检测通过，含代理回程、密钥轮换、用量持久化和配额耗尽。
 - [独立 Go 发起方](../scripts/ikev2-interop/main.go) 通过 PSK、双向 ECDSA、EAP-TLS 1.3、端口切换、FQDN、配置载荷、跨地址族 ESP、IKE 和 Child SA 换钥。错误签名、错误 MSK、使用其他登记设备的证书和会话建立后更换源端口均被拒绝。此项不能代替原生 VPN 客户端验证。

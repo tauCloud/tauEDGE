@@ -153,4 +153,4 @@ go run scripts/ikev2-interop/main.go /path/to/tauedge
 
 [联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD、在线 Child 换钥和两类删除。IPv4 另检查 2 秒空闲过期、换钥后丢失删除请求时的 30 秒退役、删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。需要 IPv4、IPv6 回环。证书和 EAP-TLS 场景使用临时 P-256 密钥，检查独立签名、分片、MSK 证明、端口切换、虚拟地址、双栈跨族 ESP 和拒绝更换证书时的原会话保留。Linux 和 macOS 无需 TUN 或管理员权限。
 
-[Linux strongSwan 用例](../scripts/e2e_strongswan.sh) 在隔离的网络与挂载命名空间运行，仅用于一次性测试机。仍需单独验证 iOS、macOS、Windows 原生客户端。未提供密码型 EAP-MSCHAPv2、MOBIKE、主动换钥、扩展序号或通用 IKEv2 客户端。
+[Linux strongSwan 用例](../scripts/e2e_strongswan.sh) 在隔离的网络与挂载命名空间运行，仅用于一次性测试机。[Linux CI 验收](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 已验证 strongSwan 发起 PSK 握手、NAT-T、内核 ESP 隧道安装、IKE SA 换钥和删除。该测试未覆盖内核 ESP 数据收发或 strongSwan 的证书和 EAP 认证。仍需单独验证 iOS、macOS、Windows 原生客户端。未提供密码型 EAP-MSCHAPv2、MOBIKE、主动换钥、扩展序号或通用 IKEv2 客户端。
