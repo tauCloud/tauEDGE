@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Helpers for scripts/interop.sh: local targets and test clients on 127.0.0.1, nothing on the Internet.
 
+  interop_tool.py delayed-hops PORT PORT_FILE
+      forward each client UDP socket separately and delay replies after the first hop.
   interop_tool.py free-port tcp|udp
       prints a port nobody listens on (bound to 127.0.0.1 and released).
   interop_tool.py http-server DIR PORT_FILE
@@ -16,8 +18,10 @@
       when every answer came back intact (nothing is lost on loopback).
 """
 
+from collections import deque
 import http.server
 import os
+import selectors
 import socket
 import socketserver
 import ssl
@@ -36,6 +40,51 @@ def write_port(path, port):
     with open(tmp, "w") as f:
         f.write(f"{port}\n")
     os.replace(tmp, path)
+
+
+def delayed_hops(port, port_file):
+    # Keep the original destination for every reply, even when a newer route becomes active.
+    # A single backend socket would hide the client's port changes from sing-box.
+    routes = {}
+    route_count = 0
+    pending = deque()
+    with selectors.DefaultSelector() as selector, socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as front:
+        front.bind(("127.0.0.1", 0))
+        selector.register(front, selectors.EVENT_READ)
+        write_port(port_file, front.getsockname()[1])
+        while True:
+            now = time.monotonic()
+            while pending and pending[0][0] <= now:
+                _, client, data = pending.popleft()
+                front.sendto(data, client)
+            timeout = max(0, pending[0][0] - now) if pending else None
+            for key, _ in selector.select(timeout):
+                if key.fileobj.fileno() < 0:
+                    continue  # retired while processing this batch
+                data, source = key.fileobj.recvfrom(65536)
+                if key.fileobj is front:
+                    if source not in routes:
+                        # Retain over three seconds of paths at 100 ms per hop. Delayed packets
+                        # already read from these sockets still go to their original destinations.
+                        if len(routes) >= 32:
+                            oldest = routes.pop(next(iter(routes)))
+                            selector.unregister(oldest)
+                            oldest.close()
+                        upstream = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        upstream.connect(("127.0.0.1", port))
+                        routes[source] = upstream
+                        selector.register(upstream, selectors.EVENT_READ, source)
+                        route_count += 1
+                        print("route", route_count, source[1], flush=True)
+                    # Hopping only starts after authentication. Further QUIC long headers indicate a reconnect.
+                    if len(routes) > 1 and data and data[0] & 0x80:
+                        print("new handshake", flush=True)
+                    routes[source].send(data)
+                elif len(routes) == 1:
+                    front.sendto(data, key.data)
+                else:
+                    # Exceed the 100 ms hop interval, including for retransmissions.
+                    pending.append((time.monotonic() + 0.185, key.data, data))
 
 
 def free_port(kind):
@@ -204,7 +253,9 @@ def socks_udp(proxy_port, target_host, target_port, reply_size):
 def main(argv):
     command = argv[1] if len(argv) > 1 else ""
     try:
-        if command == "free-port":
+        if command == "delayed-hops":
+            delayed_hops(int(argv[2]), argv[3])
+        elif command == "free-port":
             free_port(argv[2])
         elif command == "http-server":
             http_server(argv[2], argv[3])

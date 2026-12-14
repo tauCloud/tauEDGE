@@ -48,7 +48,8 @@ struct client_options
     /// connect() returns before the server's TCP response; the response is read before the first payload byte.
     bool fast_open = false;
     /// Port hopping: every `hop_interval` (to `hop_interval_max` when larger, uniformly) the connection moves to a
-    /// new local socket and a random port of this list. Empty disables hopping.
+    /// new local socket and a random port of this list. Unacknowledged packets can defer a hop by up to 500 ms.
+    /// Empty disables hopping.
     std::vector<std::uint16_t> hop_ports{};
     std::chrono::milliseconds hop_interval = std::chrono::seconds(30);
     std::chrono::milliseconds hop_interval_max{};

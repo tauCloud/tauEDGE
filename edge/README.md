@@ -234,6 +234,8 @@ sing-box, Xray, mihomo and the official clients, and speaks them as `[[outbound]
 | `vless` | `uuid`, `flow` (`""` or `"xtls-rprx-vision"` over TLS 1.3), `packet_encoding` (`"xudp"`, the default, or `"none"`), `tls.enabled` |
 | `hysteria2` | `password` (or `user:password`), `up_mbps`, `down_mbps` (unset: BBR), `obfs`, `server_ports` (`"443"`, `"20000:30000"`), `hop_interval` |
 
+- With `server_ports`, Hysteria 2 waits up to 500 ms beyond `hop_interval` for outstanding QUIC packets to be
+  acknowledged before changing sockets. It continues hopping even if the peer goes silent.
 - Bandwidths are Mbps, converted to bytes per second as sing-box does (x 125000).
 - anytls and vless reach their server through `detour` (default: the node's direct outbound, so the TUN client's
   egress binding applies). hysteria2 without `detour` uses its own UDP socket (port hopping, path MTU); with one, its

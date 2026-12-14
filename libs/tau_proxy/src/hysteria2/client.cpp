@@ -298,14 +298,26 @@ struct client::impl : std::enable_shared_from_this<impl>
                 co_return;
             }
             auto& transport = state->transport();
+            // A peer following the most recent source port can still be replying to an older socket.
+            // Repeatedly switching faster than the RTT then strands both replies and retransmissions.
+            // Give outstanding packets time to drain. Keep hopping even under load or on a silent path.
+            using namespace std::chrono_literals;
+            constexpr auto step = 50ms;
+            for (auto waited = 0ms; waited < 500ms && transport.statistics().bytes_in_flight != 0; waited += step)
+            {
+                co_await pace::sleep_for(step);
+                if (!transport.is_open())
+                {
+                    co_return;
+                }
+            }
             auto local = transport.local_endpoint();
             local.port = 0;
             auto remote = transport.remote_endpoint();
             remote.port = pick_port();
             try
             {
-                // quic-go peers may ignore PATH_CHALLENGE. Switch sockets immediately and accept replies
-                // still in flight on the previous socket for one minimum hop interval.
+                // quic-go peers may ignore PATH_CHALLENGE. Keep receiving on the previous socket for one interval.
                 co_await transport.switch_route(std::move(local), std::move(remote), options.hop_interval);
             }
             catch (const std::system_error& error)

@@ -86,6 +86,7 @@ kill_pids() { # pids...
 }
 
 finish() {
+    local status=$?
     kill_pids ${case_pids[@]+"${case_pids[@]}"}
     kill_pids ${global_pids[@]+"${global_pids[@]}"}
     if [ -n "${hop_cleanup:-}" ]; then
@@ -97,6 +98,10 @@ finish() {
         printf '  failed: %s\n' "${failed_names[@]}"
         echo "logs: $work"
         exit 1
+    fi
+    if [ "$status" -ne 0 ]; then
+        echo "interop interrupted (exit $status), logs: $work" >&2
+        exit "$status"
     fi
     if [ "${INTEROP_KEEP:-0}" = 1 ]; then
         echo "work directory: $work"
@@ -390,7 +395,7 @@ hysteria_run() { # name, mode client|server, YAML; sets $spawned_pid
 
 # ---- traffic checks through a local SOCKS5 port
 
-check_tcp() { # SOCKS5 port: a small file, then the big one, through it
+check_small() { # SOCKS5 port: one short request
     local body
     body=$(curl -sS --max-time 15 --socks5-hostname "127.0.0.1:$1" "http://127.0.0.1:$http_port/hello.txt" \
         2>"$case_dir/curl.err")
@@ -398,6 +403,10 @@ check_tcp() { # SOCKS5 port: a small file, then the big one, through it
         fail_kind tcp "small file: $(tr '\n' ' ' <"$case_dir/curl.err")"
         return 1
     fi
+}
+
+check_tcp() { # SOCKS5 port: a small file, then the big one, through it
+    check_small "$1" || return 1
     rm -f "$case_dir/big.bin"
     if ! curl -sS --max-time 60 --socks5-hostname "127.0.0.1:$1" -o "$case_dir/big.bin" \
         "http://127.0.0.1:$http_port/big.bin" 2>"$case_dir/curl.err"; then
@@ -936,7 +945,7 @@ udp_ports_of() { # pid: the local UDP ports the process has open, one per line
     lsof -nP -a -p "$1" -iUDP 2>/dev/null | sed -n 's/.* UDP \([^ ]*\).*/\1/p' | sed -e 's/->.*//' -e 's/.*://' | sort -u
 }
 
-case_hy2_hop_tauedge_client() { # name, server tauedge|hysteria|sing-box, mode loopback|dnat
+case_hy2_hop_tauedge_client() { # name, server tauedge|hysteria|sing-box, mode loopback|dnat|delayed
     begin "$1"
     if ! hop_usable "$3"; then
         end
@@ -964,6 +973,31 @@ auth:
     elif ! sing_box_server server "{ \"type\": \"hysteria2\", \"tag\": \"hy2-in\", \"listen\": \"127.0.0.1\",
             \"listen_port\": $server_port, \"users\": [ { \"name\": \"interop\", \"password\": \"$password\" } ],
             $sb_tls_in }" udp; then
+        end
+        return
+    fi
+    if [ "$3" = delayed ]; then
+        spawn relay "$python" -I "$tool" delayed-hops "$server_port" "$case_dir/relay.port"
+        local relay_port relay_pid=$spawned_pid
+        if ! relay_port=$(wait_file "$case_dir/relay.port" "$spawned_pid"); then
+            fail "the delayed UDP relay did not start"
+        elif tauedge_client client "$(hy2_client_toml "$relay_port" "$password" no "" "server_ports = [\"$relay_port\"]
+hop_interval = \"100ms\"")"; then
+            # Keep the original curl deadlines. Each request opens a fresh stream on the same connection.
+            local request
+            for request in 1 2 3 4 5 6; do
+                check_small "$socks_port" || break
+                sleep 0.15
+            done
+            if ! kill -0 "$relay_pid" 2>/dev/null; then
+                fail_kind hop "the delayed UDP relay exited during the test"
+            elif ! grep -q '^route 3 ' "$case_dir/relay.log"; then
+                fail_kind hop "fewer than two socket changes through the delayed relay"
+            fi
+            if grep -q '^new handshake' "$case_dir/relay.log"; then
+                fail_kind hop "the client reconnected during the delayed hops"
+            fi
+        fi
         end
         return
     fi
@@ -1120,6 +1154,8 @@ run "hysteria2: tauedge client hopping (new socket every second) -> hysteria ser
     hysteria loopback
 run "hysteria2: tauedge client hopping (new socket every second) -> sing-box server" case_hy2_hop_tauedge_client \
     sing-box loopback
+run "hysteria2: tauedge client hopping with delayed replies -> sing-box server" case_hy2_hop_tauedge_client \
+    sing-box delayed
 run "hysteria2: hysteria client hopping (new socket every 5 s) -> tauedge server" case_hy2_hop_hysteria_client loopback
 if [ "${INTEROP_PORT_HOPPING:-0}" = 1 ]; then
     run "hysteria2: tauedge client hopping over a DNAT'ed port range -> tauedge server (control)" \
