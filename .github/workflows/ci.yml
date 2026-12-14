@@ -329,7 +329,7 @@ jobs:
           xmake f -m release --tests=n -y --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
           xmake build -y tauedge
       - name: Install strongSwan and its cryptographic providers
-        run: sudo apt-get install -y --no-install-recommends strongswan-charon strongswan-swanctl libcharon-extra-plugins libstrongswan-standard-plugins libstrongswan-extra-plugins
+        run: sudo apt-get install -y --no-install-recommends strongswan-charon strongswan-swanctl libcharon-extauth-plugins libcharon-extra-plugins libstrongswan-standard-plugins libstrongswan-extra-plugins
       - name: strongSwan initiator (isolated Linux network namespace)
         timeout-minutes: 2
         run: |
