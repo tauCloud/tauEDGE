@@ -427,7 +427,8 @@ hop_interval = "5s"
     CHECK(message_at(problems, "outbound[0].username") == "not used by anytls outbounds");
     CHECK(has_problem(problems, "outbound[0].idle_session_timeout"));
     CHECK(message_at(problems, "outbound[0].tls.enabled") == "anytls always runs over TLS");
-    CHECK(message_at(problems, "outbound[0].tls.reality") == "the REALITY client is not available yet");
+    CHECK(has_problem(problems, "outbound[0].tls.reality"));
+    CHECK(has_problem(problems, "outbound[0].tls.reality.public_key"));
     CHECK(message_at(problems, "outbound[1].flow").find("tls.enabled = true") != std::string::npos);
     CHECK(message_at(problems, "outbound[1].packet_encoding").starts_with("unknown packet encoding"));
     CHECK(message_at(problems, "outbound[1].obfs") == "not used by vless outbounds");
@@ -507,4 +508,35 @@ TEST_CASE("protocol config: server_ports")
     CHECK_FALSE(config::parse_server_ports({":30"}));
     CHECK_FALSE(config::parse_server_ports({"0"}));
     CHECK_FALSE(config::parse_server_ports({"65536"}));
+}
+
+TEST_CASE("VLESS REALITY clients require authenticated TLS with an explicit server name")
+{
+    auto parsed = config::parse(with_header(R"(
+[[outbound]]
+tag = "client"
+type = "vless"
+server = "192.0.2.1:443"
+uuid = "b831381d-6324-4d53-ad4f-8cda48b30811"
+flow = "xtls-rprx-vision"
+[outbound.tls]
+enabled = true
+server_name = "example.org"
+[outbound.tls.reality]
+public_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
+short_id = "0123"
+)"));
+    REQUIRE(parsed);
+    REQUIRE(config::validate(*parsed).empty());
+    auto& client = parsed->outbound->front();
+    auto options = node::make_vless_options(client);
+    REQUIRE(options.reality);
+    CHECK(options.reality->short_id[1] == std::byte{0x23});
+    client.tls->insecure = true;
+    client.tls->server_name = "127.0.0.1";
+    client.tls->reality->short_id = "f";
+    const auto errors = config::validate(*parsed);
+    CHECK(has_problem(errors, "outbound[0].tls.reality"));
+    CHECK(has_problem(errors, "outbound[0].tls.server_name"));
+    CHECK(has_problem(errors, "outbound[0].tls.reality.short_id"));
 }

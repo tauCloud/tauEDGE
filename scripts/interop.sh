@@ -603,6 +603,37 @@ check_vision_tls() { # SOCKS5 port: the inner TLS 1.3 exchange exercises Vision'
     echo "  inner TLS 1.3 verified and answered"
 }
 
+case_reality_client() {
+    local flow=$2 peer=$3 config
+    begin "$1"
+    server_port=$(free_port tcp)
+    if [ "$peer" = xray ]; then
+        xray_server server "{ \"tag\":\"vless-in\", \"listen\":\"127.0.0.1\", \"port\":$server_port, \"protocol\":\"vless\",
+          \"settings\":{\"clients\":[{\"id\":\"$uuid\",\"flow\":\"$flow\"}],\"decryption\":\"none\"},
+          \"streamSettings\":{\"network\":\"raw\",\"security\":\"reality\",
+          \"realitySettings\":{\"target\":\"127.0.0.1:$dest_port\",\"serverNames\":[\"localhost\"],
+          \"privateKey\":\"$reality_private\",\"shortIds\":[\"$short_id\"]}}}" || { end; return; }
+    else
+        sing_box_server server "{ \"type\":\"vless\", \"listen\":\"127.0.0.1\", \"listen_port\":$server_port,
+          \"users\":[{\"uuid\":\"$uuid\",\"flow\":\"$flow\"}], \"tls\":{\"enabled\":true, \"server_name\":\"localhost\",
+          \"reality\":{\"enabled\":true,\"handshake\":{\"server\":\"127.0.0.1\",\"server_port\":$dest_port},
+          \"private_key\":\"$reality_private\",\"short_id\":[\"$short_id\"]}}}" tcp || { end; return; }
+    fi
+    config=$(printf '[[outbound]]\ntag="proxy"\ntype="vless"\nserver="127.0.0.1:%s"\nuuid="%s"\nflow="%s"\n[outbound.tls]\nenabled=true\nserver_name="localhost"\n[outbound.tls.reality]\nenabled=true\npublic_key="%s"\nshort_id="%s"\n' \
+        "$server_port" "$uuid" "$flow" "$reality_public" "$short_id")
+    if tauedge_client client "$config"; then
+        check_tcp "$socks_port"
+        if [ -n "$flow" ]; then check_vision_tls "$socks_port"; fi
+        check_udp "$socks_port"
+    fi
+    local wrong
+    wrong=$("$tauedge" generate reality-keypair | sed -n 's/^PublicKey: //p')
+    if tauedge_client wrong-key "${config/$reality_public/$wrong}"; then
+        check_tcp_fails "$socks_port"
+    fi
+    end
+}
+
 case_vless_tauedge_client_xray() {
     local flow=${2:-}
     begin "$1"
@@ -1057,6 +1088,9 @@ run "vless: sing-box client (REALITY, utls chrome, vision, xudp) -> tauedge serv
 run "vless: sing-box client (REALITY, utls chrome, vision, no packet encoding) -> tauedge server" \
     case_vless_sing_box_reality xtls-rprx-vision ""
 run "vless: REALITY probes (no REALITY auth, wrong SNI) reach the dest" case_vless_reality_probe
+run "vless: REALITY client -> Xray server (Vision)" case_reality_client xtls-rprx-vision xray
+run "vless: REALITY client -> Xray server (no flow)" case_reality_client "" xray
+run "vless: REALITY client -> sing-box server (Vision)" case_reality_client xtls-rprx-vision sing-box
 run "vless: tauedge client -> Xray server (TLS, xudp and none)" case_vless_tauedge_client_xray
 run "vless: tauedge client -> sing-box server (TLS, xudp and none)" case_vless_tauedge_client_sing_box
 run "vless: Xray client (TLS, no flow) -> tauedge server" case_vless_xray_tls_client

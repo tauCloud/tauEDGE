@@ -21,6 +21,13 @@ tau::proxy::vless::client_options client_options_of(const vless_options& options
     {
         throw std::invalid_argument("vless outbound: the xtls-rprx-vision flow needs TLS 1.3");
     }
+    if (options.reality
+        && (!options.tls.enabled || options.tls.server_name.empty() || options.tls.insecure
+            || !options.tls.certificate_path.empty() || !options.tls.certificate_pem.empty()
+            || !options.tls.alpn.empty()))
+    {
+        throw std::invalid_argument("vless outbound: invalid REALITY TLS settings");
+    }
     tau::proxy::vless::client_options settings;
     settings.id = options.id;
     settings.flow = options.flow;
@@ -94,7 +101,7 @@ pace::task<std::unique_ptr<stream>> vless_outbound::transport(const session_meta
     );
 }
 
-pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> vless_outbound::vision_transport(
+pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> vless_outbound::tls13_transport(
     const session_meta& session
 )
 {
@@ -105,11 +112,20 @@ pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> vless_outbound::
         {
             auto connection = co_await detour_->connect(hop);
             const auto& tls = options_.tls;
+            auto config = options_.reality ? tau::proxy::reality::client_tls(*options_.reality)
+                                           : detail::make_client_tls_config(tls);
+            auto name = tls.server_name.empty() ? options_.server.host : tls.server_name;
+            if (options_.reality)
+            {
+                // Send SNI, but authenticate the nameless certificate by its proof alone.
+                config.server_name = name;
+                name.clear();
+            }
             co_return co_await tau::proxy::vless::start_tls13(
                 detail::owned_stream(std::move(connection)),
-                detail::make_client_tls_config(tls),
+                std::move(config),
                 pace::tls::role::client,
-                tls.server_name.empty() ? options_.server.host : tls.server_name
+                std::move(name)
             );
         }
     );
@@ -118,9 +134,9 @@ pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> vless_outbound::
 pace::task<std::unique_ptr<stream>> vless_outbound::connect(const session_meta& session)
 {
     auto destination = destination_of(session);
-    if (options_.flow == tau::proxy::vless::flow_vision)
+    if (options_.reality || options_.flow == tau::proxy::vless::flow_vision)
     {
-        auto opened = co_await client_.connect(co_await vision_transport(session), std::move(destination));
+        auto opened = co_await client_.connect(co_await tls13_transport(session), std::move(destination));
         co_return std::make_unique<detail::from_proxy_stream>(std::move(opened));
     }
     auto connection = co_await transport(session);
@@ -132,9 +148,9 @@ pace::task<std::unique_ptr<stream>> vless_outbound::connect(const session_meta& 
 pace::task<std::unique_ptr<datagram_session>> vless_outbound::open_datagram(const session_meta& session)
 {
     auto destination = destination_of(session);
-    if (options_.flow == tau::proxy::vless::flow_vision)
+    if (options_.reality || options_.flow == tau::proxy::vless::flow_vision)
     {
-        auto opened = co_await client_.open_datagram(co_await vision_transport(session), std::move(destination));
+        auto opened = co_await client_.open_datagram(co_await tls13_transport(session), std::move(destination));
         co_return std::make_unique<detail::from_proxy_datagram>(std::move(opened));
     }
     auto connection = co_await transport(session);

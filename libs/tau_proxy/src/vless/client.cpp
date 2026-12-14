@@ -22,6 +22,7 @@ public:
     client_connection(std::unique_ptr<tau::proxy::stream> transport, std::vector<std::byte> request)
         : transport_(std::move(transport))
         , rx_(1024)
+        , response_(request.empty()) // Vision consumes the response itself.
         , request_(std::move(request))
         , request_done_(transport_->context())
     {
@@ -414,7 +415,13 @@ pace::task<std::unique_ptr<datagram_session>> client::open_datagram(
     {
         throw std::invalid_argument("VLESS client: xtls-rprx-vision needs TLS 1.3");
     }
-    // Xray permits a Vision account to send the UDP command or an XUDP New frame without a flow.
+    if (options_.flow == flow_vision && options_.packet_encoding == packet_encoding::xudp)
+    {
+        auto request = request_bytes(options_, command::mux, {});
+        auto vision = detail::make_vision_client_stream(std::move(transport), std::move(request), options_.id);
+        co_return std::make_unique<client_xudp_session>(std::move(vision), std::vector<std::byte>{}, std::move(target));
+    }
+    // The UDP command itself never carries Vision.
     const client udp({.id = options_.id, .flow = {}, .packet_encoding = options_.packet_encoding});
     co_return co_await udp.open_datagram(std::unique_ptr<tau::proxy::stream>(std::move(transport)), std::move(target));
 }

@@ -9,6 +9,7 @@
 
 #include <edge/core/outbound.hpp>
 #include <edge/core/outbound/tls.hpp>
+#include <tau/proxy/reality/client.hpp>
 #include <tau/proxy/uuid.hpp>
 #include <tau/proxy/vless/client.hpp>
 
@@ -27,6 +28,7 @@ struct vless_options
     tau::proxy::vless::packet_encoding packet_encoding = tau::proxy::vless::packet_encoding::xudp;
     /// TLS to the server when tls.enabled; otherwise plain TCP.
     outbound_tls_options tls;
+    std::optional<tau::proxy::reality::client_options> reality{};
     /// Bounds reaching the server through the detour plus TLS.
     std::chrono::milliseconds connect_timeout{10000};
 };
@@ -64,7 +66,7 @@ public:
 
 private:
     pace::task<std::unique_ptr<stream>> transport(const session_meta& session);
-    pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> vision_transport(const session_meta& session);
+    pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> tls13_transport(const session_meta& session);
 
     std::string tag_;
     vless_options options_;

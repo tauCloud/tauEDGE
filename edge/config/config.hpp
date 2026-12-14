@@ -423,8 +423,7 @@ struct upstream_config
     friend bool operator==(const upstream_config&, const upstream_config&) = default;
 };
 
-/// REALITY client settings of an outbound's TLS (sing-box `tls.reality`). The schema accepts them so that a sing-box
-/// style configuration gets a clear answer that the REALITY client is not available yet.
+/// REALITY client settings of an outbound's TLS (sing-box `tls.reality`).
 struct outbound_reality_config
 {
     std::optional<bool> enabled;
@@ -449,7 +448,7 @@ struct outbound_tls_config
     /// CA certificates to trust instead of the system roots: PEM text, or a file relative to the configuration file.
     std::optional<std::string> certificate;
     std::optional<std::string> certificate_path;
-    /// Not supported yet.
+    /// VLESS over REALITY with authenticated TLS 1.3.
     std::optional<outbound_reality_config> reality;
 
     friend bool operator==(const outbound_tls_config&, const outbound_tls_config&) = default;

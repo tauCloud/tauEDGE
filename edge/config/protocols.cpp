@@ -13,6 +13,7 @@
 
 #include <edge/config/config.hpp>
 #include <edge/config/detail/checks.hpp>
+#include <edge/core/detail/publishing.hpp>
 #include <tau/proxy/anytls/padding.hpp>
 #include <tau/proxy/reality/reality.hpp>
 #include <tau/proxy/uuid.hpp>
@@ -220,7 +221,29 @@ void check_client_tls(std::vector<problem>& out, const std::string& path, const 
     }
     if (tls.reality)
     {
-        out.push_back({tls_path + ".reality", "the REALITY client is not available yet"});
+        const auto& auth = *tls.reality;
+        const auto field = tls_path + ".reality";
+        if (outbound.type != "vless" || !tls.enabled.value_or(false) || !auth.enabled.value_or(true))
+        {
+            out.push_back({field, "requires a VLESS outbound with TLS and REALITY enabled"});
+        }
+        if (!tls.server_name || !edge::detail::canonical_route_host(*tls.server_name, true))
+        {
+            out.push_back({tls_path + ".server_name", "REALITY requires a DNS server name"});
+        }
+        if (tls.insecure.value_or(false) || tls.certificate || tls.certificate_path || tls.alpn)
+        {
+            out.push_back({field, "REALITY controls peer verification and ALPN"});
+        }
+        const auto key = tau::proxy::reality::parse_key(auth.public_key.value_or(""));
+        if (!key || *key == tau::proxy::reality::x25519_key{})
+        {
+            out.push_back({field + ".public_key", "expected a nonzero X25519 public key in base64url"});
+        }
+        if (!tau::proxy::reality::parse_short_id(auth.short_id.value_or("")))
+        {
+            out.push_back({field + ".short_id", "expected 0 to 8 bytes in hexadecimal"});
+        }
     }
 }
 } // namespace

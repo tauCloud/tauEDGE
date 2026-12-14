@@ -1,3 +1,4 @@
+#include <pace/crypto/certificates.hpp>
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/crypto/primitives.hpp>
 
@@ -292,6 +293,22 @@ bool verify_certificate(std::span<const std::byte> certificate, std::span<const 
     const auto pattern = std::as_bytes(std::span(spki));
     const auto found = std::search(certificate.begin(), certificate.end() - 64, pattern.begin(), pattern.end());
     if (found == certificate.end() - 64 || std::distance(found, certificate.end() - 64) < 12 + 32)
+    {
+        return false;
+    }
+    // An SPKI-shaped byte string in another field must never authenticate a
+    // different signing key. Bind the MAC input to the key used by TLS.
+    try
+    {
+        if (!crypto::constant_time_equal(
+                crypto::spki_sha256(certificate),
+                crypto::digest(crypto::hash::sha256, std::span(found, 44))
+            ))
+        {
+            return false;
+        }
+    }
+    catch (const std::invalid_argument&)
     {
         return false;
     }
