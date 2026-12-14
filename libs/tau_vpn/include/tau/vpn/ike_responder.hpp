@@ -1,7 +1,9 @@
 #pragma once
 
 #include <pace/crypto/certificates.hpp>
+#include <pace/crypto/key_exchange.hpp>
 
+#include <array>
 #include <cstdint>
 #include <expected>
 #include <functional>
@@ -173,6 +175,24 @@ public:
     [[nodiscard]] std::span<const std::byte> request_dpd();
     [[nodiscard]] bool accept_dpd(std::span<const std::byte> packet);
 
+    /// The requester becomes the initiator of the next IKE SA (RFC 7296 §2.18).
+    [[nodiscard]] std::span<const std::byte> request_ike_rekey(std::uint64_t local_spi);
+    [[nodiscard]] std::optional<handshake_event> accept_ike_rekey(
+        std::span<const std::byte> packet,
+        psk_responder& replacement
+    );
+    [[nodiscard]] bool accept_ike_delete(std::span<const std::byte> packet);
+
+    [[nodiscard]] bool local_initiator() const noexcept
+    {
+        return initiator_;
+    }
+
+    [[nodiscard]] std::uint64_t peer_spi() const noexcept
+    {
+        return initiator_ ? spi_r_ : spi_i_;
+    }
+
     /// Start or retransmit a local Child rekey. On success, the next local
     /// exchange deletes the old pair. Only one local exchange may be outstanding.
     [[nodiscard]] std::span<const std::byte> request_child_rekey(std::uint32_t inbound_spi);
@@ -278,6 +298,9 @@ private:
     std::array<std::byte, 32> rekey_nonce_{};
     std::uint32_t offered_spi_ = 0;
     std::uint32_t deleting_spi_ = 0;
+    std::uint64_t offered_ike_spi_ = 0;
+    bool initiator_ = false;
+    std::optional<pace::crypto::ike_key_exchange> local_dh_;
     exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;
     std::vector<std::byte> info_response_;

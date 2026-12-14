@@ -69,7 +69,7 @@ struct session
         std::uint64_t sequence
     )
         : responder(cipher, spi_r)
-        , initiator_spi(spi_i)
+        , peer_spi(spi_i)
         , remote(from)
         , local_ip(local)
         , expires(now + handshake_timeout)
@@ -78,7 +78,7 @@ struct session
     }
 
     ike::psk_responder responder;
-    std::uint64_t initiator_spi;
+    std::uint64_t peer_spi;
     endpoint remote;
     std::string local_ip;
     time_point expires, hard_expiry{};
@@ -89,7 +89,8 @@ struct session
     std::uint32_t previous_spi = 0;
     time_point previous_until{};
     time_point rekey_after{};
-    time_point child_due{}, retry_after{};
+    time_point child_due{}, ike_due{}, retry_after{};
+    std::uint64_t reserved_ike_spi = 0;
     unsigned attempts = 0;
     std::uint32_t reserved_spi = 0;
     time_point probe_after{};
@@ -123,6 +124,8 @@ struct ikev2_server::state
     {
         if (!config.forward || config.peers.empty() || config.peers.size() > 256 || config.id.empty()
             || config.id.size() > 256 || config.idle < 1s || config.lifetime < config.idle || config.lifetime > 24h
+            || (config.ike_rekey_interval != 0ms
+                && (config.ike_rekey_interval < 1s || config.ike_rekey_interval >= config.lifetime))
             || (config.child_rekey_interval != 0ms
                 && (config.child_rekey_interval < 1s || config.child_rekey_interval >= config.lifetime))
             || (config.dpd_interval != 0ms && (config.dpd_interval < 1s || config.dpd_interval >= config.idle))
@@ -228,7 +231,7 @@ struct ikev2_server::state
         std::size_t pending = 0, from_host = 0;
         for (auto& [_, entry] : sessions)
         {
-            if (entry.bare_init == bare && entry.initiator_spi == header.initiator_spi && same_peer(entry.remote, from)
+            if (entry.bare_init == bare && entry.peer_spi == header.initiator_spi && same_peer(entry.remote, from)
                 && entry.local_ip == local.address)
             {
                 if (auto cached = entry.responder.respond_init(packet))
@@ -342,6 +345,7 @@ struct ikev2_server::state
         entry.status = phase::active;
         entry.device = index;
         entry.inbound_spi = esp_spi;
+        entry.ike_due = now + config.ike_rekey_interval;
         entry.child_due = now + config.child_rekey_interval;
         entry.hard_expiry = now + config.lifetime;
         entry.last_seen = now;
@@ -352,6 +356,32 @@ struct ikev2_server::state
         return entry.reply(*response);
     }
 
+    void replace_ike(session& entry, std::map<std::uint64_t, session>& staged, std::uint64_t fresh_spi, time_point now)
+    {
+        auto& next = staged.begin()->second;
+        next.peer_spi = next.responder.peer_spi();
+        next.device = entry.device;
+        next.status = phase::active;
+        next.hard_expiry = entry.hard_expiry;
+        next.last_seen = now;
+        next.expires = std::min(next.hard_expiry, now + config.idle);
+        next.inbound_spi = std::exchange(entry.inbound_spi, 0);
+        next.previous_spi = std::exchange(entry.previous_spi, 0);
+        next.previous_until = entry.previous_until;
+        next.rekey_after = now + reply_retention;
+        next.child_due = entry.child_due;
+        next.ike_due = now + config.ike_rekey_interval;
+        current[next.device] = fresh_spi;
+        inbound.at(next.inbound_spi) = fresh_spi;
+        if (next.previous_spi)
+        {
+            inbound.at(next.previous_spi) = fresh_spi;
+        }
+        entry.status = phase::superseded;
+        entry.expires = std::min(entry.hard_expiry, now + reply_retention);
+        sessions.merge(staged);
+    }
+
     result control(bytes packet, const endpoint& local, const endpoint& from, time_point now, bool bare = false)
     {
         if (packet.size() > max_ike)
@@ -359,7 +389,7 @@ struct ikev2_server::state
             return {};
         }
         const auto message = ike::decode(packet);
-        if (!message || !message->header.initiator)
+        if (!message)
         {
             return {};
         }
@@ -376,7 +406,9 @@ struct ikev2_server::state
         {
             return {};
         }
-        const auto it = sessions.find(header.responder_spi);
+        const auto local_spi = header.initiator ? header.responder_spi : header.initiator_spi;
+        const auto peer_spi = header.initiator ? header.initiator_spi : header.responder_spi;
+        const auto it = sessions.find(local_spi);
         if (it == sessions.end())
         {
             return {};
@@ -390,13 +422,43 @@ struct ikev2_server::state
         const bool changed = !same_peer(entry.remote, from) || entry.local_ip != local.address;
         const bool candidate =
             entry.candidate && same_peer(*entry.candidate, from) && entry.candidate_local == local.address;
-        if (entry.expires <= now || entry.initiator_spi != header.initiator_spi
+        if (entry.expires <= now || entry.peer_spi != peer_spi || header.initiator == entry.responder.local_initiator()
             || (!moving && (entry.local_ip != local.address || (!floating && changed))))
         {
             return {};
         }
         if (header.response)
         {
+            if (!changed && entry.status == phase::superseded && entry.responder.accept_ike_delete(packet))
+            {
+                sessions.erase(it);
+                return {};
+            }
+            if (!changed && entry.status == phase::active && entry.reserved_ike_spi)
+            {
+                const auto fresh_spi = entry.reserved_ike_spi;
+                if (sessions.contains(fresh_spi))
+                {
+                    return {};
+                }
+                std::map<std::uint64_t, session> staged;
+                staged.try_emplace(fresh_spi, config.cipher, fresh_spi, 0, from, local.address, now, entry.sequence);
+                const auto event = entry.responder.accept_ike_rekey(packet, staged.begin()->second.responder);
+                if (!event)
+                {
+                    return {};
+                }
+                entry.reserved_ike_spi = 0;
+                entry.attempts = 0;
+                if (*event == ike::handshake_event::ike_rekeyed)
+                {
+                    replace_ike(entry, staged, fresh_spi, now);
+                    entry.retry_after = now + 1s;
+                    return entry.reply({entry.responder.pending_local_request(), false});
+                }
+                entry.ike_due = now + config.ike_rekey_interval;
+                return {};
+            }
             if (!changed && entry.status == phase::active && !entry.responder.pending_local_request().empty())
             {
                 const auto event = entry.responder.accept_child_rekey(packet);
@@ -467,27 +529,7 @@ struct ikev2_server::state
             {
                 if (response->event == ike::handshake_event::ike_rekeyed)
                 {
-                    auto& next = staged.begin()->second;
-                    next.initiator_spi = next.responder.initiator_spi();
-                    next.device = entry.device;
-                    next.status = phase::active;
-                    next.hard_expiry = entry.hard_expiry;
-                    next.last_seen = now;
-                    next.expires = std::min(next.hard_expiry, now + config.idle);
-                    next.inbound_spi = std::exchange(entry.inbound_spi, 0);
-                    next.previous_spi = std::exchange(entry.previous_spi, 0);
-                    next.previous_until = entry.previous_until;
-                    next.rekey_after = now + reply_retention;
-                    next.child_due = entry.child_due;
-                    current[next.device] = fresh_spi;
-                    inbound.at(next.inbound_spi) = fresh_spi;
-                    if (next.previous_spi)
-                    {
-                        inbound.at(next.previous_spi) = fresh_spi;
-                    }
-                    entry.status = phase::superseded;
-                    entry.expires = std::min(entry.hard_expiry, now + reply_retention);
-                    sessions.merge(staged);
+                    replace_ike(entry, staged, fresh_spi, now);
                 }
                 else if (response->event == ike::handshake_event::child_rekeyed)
                 {
@@ -495,7 +537,7 @@ struct ikev2_server::state
                     entry.previous_until = now + rekey_overlap;
                     entry.inbound_spi = spi;
                     entry.child_due = now + config.child_rekey_interval;
-                    inbound.emplace(spi, header.responder_spi);
+                    inbound.emplace(spi, local_spi);
                     entry.last_seen = now;
                     entry.expires = std::min(entry.hard_expiry, now + config.idle);
                 }
@@ -653,11 +695,23 @@ std::vector<ikev2_server::output> ikev2_server::poll(clock::time_point now)
     const auto interval = state_->config.dpd_interval;
     for (auto& [spi, entry] : state_->sessions)
     {
-        if (entry.status != phase::active)
+        auto pending = entry.responder.pending_local_request();
+        if (entry.status != phase::active && (entry.status != phase::superseded || pending.empty()))
         {
             continue;
         }
-        auto pending = entry.responder.pending_local_request();
+        if (pending.empty() && !entry.candidate && state_->config.ike_rekey_interval > 0ms && now >= entry.ike_due
+            && now >= entry.rekey_after && state_->sessions.size() < 2 * state_->config.peers.size() + 2 * max_pending)
+        {
+            const auto next_spi = allocate_spi(state_->sessions, std::uint64_t{1});
+            pending = entry.responder.request_ike_rekey(next_spi);
+            if (!pending.empty())
+            {
+                entry.reserved_ike_spi = next_spi;
+                entry.attempts = 0;
+                entry.retry_after = now;
+            }
+        }
         if (pending.empty() && !entry.candidate && state_->config.child_rekey_interval > 0ms && now >= entry.child_due)
         {
             const auto next_spi = allocate_spi(state_->inbound, std::uint32_t{256});

@@ -43,6 +43,7 @@ public:
         bool mobike = false;
         bool partner_dns = false;
         std::chrono::milliseconds child_rekey_interval{};
+        std::chrono::milliseconds ike_rekey_interval{};
     };
 
     struct output

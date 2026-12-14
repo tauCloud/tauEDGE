@@ -115,6 +115,14 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
             out.push_back({"ikev2.child_rekey_interval", "expected at least 1s and less than lifetime"});
         }
     }
+    if (settings.ike_rekey_interval)
+    {
+        const auto interval = parse_duration(*settings.ike_rekey_interval);
+        if (!interval || *interval < 1s || !lifetime || *interval >= *lifetime)
+        {
+            out.push_back({"ikev2.ike_rekey_interval", "expected at least 1s and less than lifetime"});
+        }
+    }
     if (!lifetime || *lifetime < 1s || *lifetime > 24h || (idle && *lifetime < *idle))
     {
         out.push_back({"ikev2.lifetime", "expected 1s to 24h, at least as long as idle_timeout"});

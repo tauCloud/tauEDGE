@@ -65,6 +65,11 @@ if [[ $mode == psk ]]; then
     alice=alice
     bob=bob
     settings=''
+    if [[ $cipher == aes-gcm ]]; then
+        settings='child_rekey_interval="4s"
+ike_rekey_interval="7s"
+dpd_interval="2s"'
+    fi
     alice_key='psk_file="alice.psk"'
     bob_key='psk_file="bob.psk"'
     local_auth=psk
@@ -214,5 +219,23 @@ for stage in rekey reauth; do
     cat sas.log
     test "$i" -lt 100
 done
+if [[ $mode == psk && $cipher == aes-gcm ]]; then
+    # A fresh authentication reset both timers. Wait for the responder to
+    # replace the Child and then initiate an IKE rekey (local role becomes R).
+    child=$(awk '/^  net: .*INSTALLED/ {print $2; exit}' sas.log)
+    test -n "$child"
+    for i in {1..70}; do
+        swanctl --list-sas >sas.log
+        if awk -v old="$child" '
+            /^edge:/ { locally_rekeyed = ($3 == "ESTABLISHED," && $0 ~ /_r\*/) }
+            locally_rekeyed && /^  net: .*INSTALLED, TUNNEL-in-UDP/ && $2 != old { ok=1 }
+            END { exit !ok }
+        ' sas.log; then break; fi
+        sleep 0.2
+    done
+    cat sas.log
+    test "$i" -lt 70
+    echo "PASS tauEDGE-initiated ESP and IKE rekey with strongSwan role reversal"
+fi
 swanctl --terminate --ike edge --timeout 8
 echo "PASS strongSwan NAT-T, $mode, $cipher, ESP installation, IKE SA rekey, reauthentication and Delete"

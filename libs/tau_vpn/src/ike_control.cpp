@@ -23,7 +23,7 @@ handshake_reply psk_responder::finish_control(
     // All protected exchanges share the IKE message ID and the sender's IV counter.
     std::vector<std::byte> original(request.begin(), request.end());
     auto response =
-        sender_->seal({spi_i_, spi_r_, exchange, false, true, static_cast<std::uint32_t>(next_message_id_)}, reply)
+        sender_->seal({spi_i_, spi_r_, exchange, initiator_, true, static_cast<std::uint32_t>(next_message_id_)}, reply)
             .value();
     info_request_ = std::move(original);
     info_response_ = std::move(response);
@@ -50,7 +50,7 @@ std::span<const std::byte> psk_responder::request_dpd()
                          {spi_i_,
                           spi_r_,
                           exchange_type::informational,
-                          false,
+                          initiator_,
                           false,
                           static_cast<std::uint32_t>(local_message_id_)},
                          payloads
@@ -79,8 +79,9 @@ bool psk_responder::accept_dpd(std::span<const std::byte> packet)
         return false;
     }
     const auto& fields = message->view().header;
-    if (!fields.initiator || !fields.response || fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_
-        || fields.message_id != local_message_id_ || fields.exchange != exchange_type::informational)
+    if (fields.initiator == initiator_ || !fields.response || fields.initiator_spi != spi_i_
+        || fields.responder_spi != spi_r_ || fields.message_id != local_message_id_
+        || fields.exchange != exchange_type::informational)
     {
         return false;
     }
@@ -88,6 +89,153 @@ bool psk_responder::accept_dpd(std::span<const std::byte> packet)
     probe_.clear();
     cookie_.clear();
     return true;
+}
+
+std::span<const std::byte> psk_responder::request_ike_rekey(std::uint64_t local_spi)
+{
+    if (!local_request_.empty())
+    {
+        return local_dh_ ? std::span<const std::byte>(local_request_) : std::span<const std::byte>{};
+    }
+    if (!child_ || previous_ || !sender_ || !probe_.empty() || !cookie_.empty() || superseded_
+        || local_message_id_ >= UINT32_MAX || !local_spi || local_spi == spi_i_ || local_spi == spi_r_)
+    {
+        return {};
+    }
+    pace::crypto::ike_key_exchange exchange(pace::crypto::ike_group::ecp256);
+    auto ke = exchange.offer();
+    ke.insert(ke.begin(), 4, std::byte{});
+    ke[1] = std::byte{19};
+    auto proposal = wire::ike_offer(cipher_, local_spi);
+    pace::crypto::random_bytes(rekey_nonce_);
+    const std::array payloads{
+        payload_view{payload_type::sa, proposal},
+        payload_view{payload_type::nonce, rekey_nonce_},
+        payload_view{payload_type::ke, ke}
+    };
+    local_request_ = sender_
+                         ->seal(
+                             {spi_i_,
+                              spi_r_,
+                              exchange_type::create_child_sa,
+                              initiator_,
+                              false,
+                              static_cast<std::uint32_t>(local_message_id_)},
+                             payloads
+                         )
+                         .value();
+    offered_ike_spi_ = local_spi;
+    local_dh_.emplace(std::move(exchange));
+    return local_request_;
+}
+
+std::optional<handshake_event> psk_responder::accept_ike_rekey(std::span<const std::byte> packet, psk_responder& fresh)
+{
+    if (!local_dh_ || !child_ || superseded_ || fresh.spi_i_ || fresh.spi_r_ != offered_ike_spi_
+        || fresh.cipher_ != cipher_ || fresh.psk_.size() || fresh.certificate_)
+    {
+        return {};
+    }
+    const auto decoded = open_sk(keys_.sk_ei, packet, cipher_);
+    if (!decoded)
+    {
+        return {};
+    }
+    const auto& h = decoded->view().header;
+    const auto& p = decoded->view().payloads;
+    if (h.initiator == initiator_ || !h.response || h.initiator_spi != spi_i_ || h.responder_spi != spi_r_
+        || h.message_id != local_message_id_ || h.exchange != exchange_type::create_child_sa)
+    {
+        return {};
+    }
+    if (p.size() == 1 && p[0].type == payload_type::notify && p[0].body.size() >= 4
+        && detail::load_be<std::uint16_t>(p[0].body, 2) < 16384)
+    {
+        local_request_.clear();
+        local_dh_.reset();
+        offered_ike_spi_ = 0;
+        ++local_message_id_;
+        return handshake_event::none;
+    }
+    if (p.size() != 3 || p[0].type != payload_type::sa || p[1].type != payload_type::nonce
+        || p[2].type != payload_type::ke || p[1].body.size() < 16 || p[1].body.size() > 256
+        || wire::exchange_group(p[2].body) != 19)
+    {
+        return {};
+    }
+    const auto selected = wire::select_proposal(p[0].body, cipher_, std::nullopt, offered_ike_spi_, 19);
+    if (!selected || selected->ike_spi == peer_spi() || selected->ike_spi == offered_ike_spi_
+        || !std::ranges::equal(p[0].body, wire::ike_offer(cipher_, selected->ike_spi)))
+    {
+        return {};
+    }
+    pace::crypto::secret_buffer shared;
+    try
+    {
+        shared = local_dh_->finish(p[2].body.subspan(4));
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::errc::protocol_error)
+        {
+            return {};
+        }
+        throw;
+    }
+    auto keys = derive_rekeyed_ike_keys(
+        cipher_,
+        {rekey_nonce_, p[1].body, offered_ike_spi_, selected->ike_spi, shared},
+        keys_.sk_d
+    );
+    fresh.sender_.emplace(keys.sk_ei, cipher_);
+    fresh.keys_.sk_d = std::move(keys.sk_d);
+    // The control parser keeps the inbound bundle here irrespective of role.
+    fresh.keys_.sk_ei = std::move(keys.sk_er);
+    const std::array body{std::byte{1}, std::byte{}, std::byte{}, std::byte{}};
+    const std::array deletion{payload_view{payload_type::delete_sa, body}};
+    local_request_ = sender_
+                         ->seal(
+                             {spi_i_,
+                              spi_r_,
+                              exchange_type::informational,
+                              initiator_,
+                              false,
+                              static_cast<std::uint32_t>(local_message_id_ + 1)},
+                             deletion
+                         )
+                         .value();
+    ++local_message_id_;
+    fresh.initiator_ = true;
+    fresh.spi_i_ = offered_ike_spi_;
+    fresh.spi_r_ = selected->ike_spi;
+    fresh.next_message_id_ = 0;
+    fresh.attempted_ = true;
+    fresh.nat_detected_ = nat_detected_;
+    fresh.mobility_ = mobility_;
+    fresh.policy_ = std::move(policy_);
+    fresh.child_ = std::move(child_);
+    child_.reset();
+    keys_.sk_d.clear();
+    local_dh_.reset();
+    offered_ike_spi_ = 0;
+    superseded_ = true;
+    return handshake_event::ike_rekeyed;
+}
+
+bool psk_responder::accept_ike_delete(std::span<const std::byte> packet)
+{
+    if (!superseded_ || local_request_.empty())
+    {
+        return false;
+    }
+    const auto decoded = open_sk(keys_.sk_ei, packet, cipher_);
+    if (!decoded || !decoded->view().payloads.empty())
+    {
+        return false;
+    }
+    const auto& h = decoded->view().header;
+    return h.initiator != initiator_ && h.response && h.initiator_spi == spi_i_ && h.responder_spi == spi_r_
+           && h.message_id == local_message_id_ && h.exchange == exchange_type::informational;
 }
 
 std::span<const std::byte> psk_responder::request_child_rekey(std::uint32_t inbound_spi)
@@ -121,7 +269,7 @@ std::span<const std::byte> psk_responder::request_child_rekey(std::uint32_t inbo
                              {spi_i_,
                               spi_r_,
                               exchange_type::create_child_sa,
-                              false,
+                              initiator_,
                               false,
                               static_cast<std::uint32_t>(local_message_id_)},
                              fields
@@ -133,7 +281,7 @@ std::span<const std::byte> psk_responder::request_child_rekey(std::uint32_t inbo
 
 std::optional<handshake_event> psk_responder::accept_child_rekey(std::span<const std::byte> packet)
 {
-    if (local_request_.empty() || !child_ || superseded_)
+    if (local_request_.empty() || local_dh_ || !child_ || superseded_)
     {
         return {};
     }
@@ -145,7 +293,7 @@ std::optional<handshake_event> psk_responder::accept_child_rekey(std::span<const
     const auto& message = decoded->view();
     const auto& h = message.header;
     const auto& p = message.payloads;
-    if (!h.initiator || !h.response || h.initiator_spi != spi_i_ || h.responder_spi != spi_r_
+    if (h.initiator == initiator_ || !h.response || h.initiator_spi != spi_i_ || h.responder_spi != spi_r_
         || h.message_id != local_message_id_)
     {
         return {};
@@ -206,7 +354,7 @@ std::optional<handshake_event> psk_responder::accept_child_rekey(std::span<const
                            {spi_i_,
                             spi_r_,
                             exchange_type::informational,
-                            false,
+                            initiator_,
                             false,
                             static_cast<std::uint32_t>(local_message_id_ + 1)},
                            deletion
@@ -251,8 +399,8 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     const auto& message = decoded->view();
     const auto& fields = message.header;
     const auto& p = message.payloads;
-    if (fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_ || !fields.initiator || fields.response
-        || fields.exchange != exchange || fields.message_id != next_message_id_)
+    if (fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_ || fields.initiator == initiator_
+        || fields.response || fields.exchange != exchange || fields.message_id != next_message_id_)
     {
         return {};
     }
@@ -398,8 +546,8 @@ std::optional<handshake_reply> psk_responder::respond_informational(
     }
     const auto& message = decoded->view();
     const auto& fields = message.header;
-    if (fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_ || !fields.initiator || fields.response
-        || fields.exchange != exchange_type::informational || fields.message_id != next_message_id_)
+    if (fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_ || fields.initiator == initiator_
+        || fields.response || fields.exchange != exchange_type::informational || fields.message_id != next_message_id_)
     {
         return std::nullopt;
     }

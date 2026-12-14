@@ -104,6 +104,10 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
     options.fqdn = settings.id_type == "fqdn";
     options.mobike = settings.mobike;
     options.partner_dns = settings.partner_dns;
+    if (settings.ike_rekey_interval)
+    {
+        options.ike_rekey_interval = config::parse_duration(*settings.ike_rekey_interval).value();
+    }
     if (settings.child_rekey_interval)
     {
         options.child_rekey_interval = config::parse_duration(*settings.child_rekey_interval).value();

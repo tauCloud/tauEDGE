@@ -623,6 +623,55 @@ func childDeadline(port int, psk []byte) {
 	c.info(2, nil, nil)
 }
 
+func activeIKE(port int, alice, bob []byte) {
+	a := dial("127.0.0.1", port, 1, 2)
+	defer a.conn.Close()
+	a.handshake("alice", alice, true)
+	replay := a.esp(ping(a.ip, a.target, 1))
+	a.write(replay)
+	request := a.read()
+	must(bytes.HasPrefix(request, join(u32(0), header(a.spis, 46, 36, 0, 0, 185), unhex("210000b9"))), "wrong IKE rekey header")
+	clear := decrypt(a.rx, request[4:], 32)
+	must(len(clear) == 157 && clear[156] == 0, "wrong rekey payload length")
+	spi, ni := clear[12:20], clear[52:84]
+	proposal := func(s []byte) []byte {
+		return join(unhex("0000002c01010803"), s, unhex("0300000c01000014800e010003000008020000050000000804000013"))
+	}
+	must(bytes.Equal(clear[:156], join(payload(40, proposal(spi)), payload(34, ni), payload(0, join(u32(19<<16), clear[92:156])))), "bad IKE offer")
+	key, err := ecdh.P256().GenerateKey(rand.Reader)
+	check(err)
+	remote, err := ecdh.P256().NewPublicKey(join([]byte{4}, clear[92:156]))
+	check(err)
+	shared, err := key.ECDH(remote)
+	check(err)
+	responder, nr := random(8), random(32)
+	reply := join(payload(40, proposal(responder)), payload(34, nr), payload(0, join(u32(19<<16), key.PublicKey().Bytes()[1:])), []byte{0})
+	answer := join(u32(0), protect(a.tx, join(header(a.spis, 46, 36, 0x28, 0, 185), unhex("210000b9")), reply, 0x80000000))
+	bad := bytes.Clone(answer)
+	bad[len(bad)-1] ^= 1
+	a.write(bad)
+	must(bytes.Equal(a.read(), request), "forged IKE response consumed local request")
+	a.write(answer)
+	del := a.read()
+	must(bytes.HasPrefix(del, join(u32(0), header(a.spis, 46, 37, 0, 1, 37), unhex("2a000025"))), "wrong old IKE Delete header")
+	must(bytes.Equal(decrypt(a.rx, del[4:], 32), unhex("000000080100000000")), "wrong IKE Delete")
+	a.write(join(u32(0), protect(a.tx, join(header(a.spis, 46, 37, 0x28, 1, 29), u32(29)), []byte{0}, 0x80000001)))
+	a.spis = join(spi, responder)
+	keys := expand(mac(a.skD, shared, ni, nr), join(ni, nr, a.spis), 168)
+	a.skD, a.rx, a.tx = keys[:32], keys[32:68], keys[68:104]
+	// The original initiator is now the responder, including on its own requests.
+	dpd := protect(a.tx, join(header(a.spis, 46, 37, 0, 0, 29), u32(29)), []byte{0}, 1)
+	response := a.ike(dpd)
+	must(bytes.HasPrefix(response, join(header(a.spis, 46, 37, 0x28, 0, 29), u32(29))) && bytes.Equal(decrypt(a.rx, response, 32), []byte{0}), "IKE roles did not reverse")
+	b := dial("127.0.0.1", port, 2, 1)
+	defer b.conn.Close()
+	b.handshake("bob", bob, true)
+	a.write(replay)
+	b.expectSilence()
+	forward(a, b, 2)
+	forward(b, a, 3)
+}
+
 func activeRekey(port int, alice, bob []byte) {
 	a := dial("127.0.0.1", port, 1, 2)
 	defer a.conn.Close()
@@ -755,6 +804,7 @@ const (
 	overlapDeadline
 	probeMode
 	activeRekeyMode
+	activeIKEMode
 	mobilityMode
 	certificateMode
 	eapMode
@@ -796,6 +846,8 @@ key_path="edge.key"
 `, method)
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
+	case activeIKEMode:
+		config += "ike_rekey_interval=\"1s\"\n"
 	case activeRekeyMode:
 		config += "child_rekey_interval=\"1s\"\n"
 	case mobilityMode:
@@ -941,6 +993,8 @@ address=%q
 			reload(cmd.Process, events, false, false)
 			forward(a, b, 3)
 			forward(b, a, 4)
+		case activeIKEMode:
+			activeIKE(port, alice, bob)
 		case activeRekeyMode:
 			activeRekey(port, alice, bob)
 		case mobilityMode:
@@ -974,6 +1028,8 @@ func main() {
 		}
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", activeIKEMode)
+	fmt.Println("IKEv2 active IKE rekey, role reversal, DPD, ESP replay window and replacement SA passed")
 	run(os.Args[1], "127.0.0.1", activeRekeyMode)
 	fmt.Println("IKEv2 active Child rekey, selector checks, retransmission and deletion passed")
 	run(os.Args[1], "127.0.0.1", mobilityMode)

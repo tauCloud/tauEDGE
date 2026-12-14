@@ -188,6 +188,13 @@ std::vector<std::byte> encode_choice(
 }
 } // namespace
 
+std::vector<std::byte> ike_offer(cipher_suite cipher, std::uint64_t spi)
+{
+    candidate proposal{std::byte{1}};
+    proposal.group = 19;
+    return encode_choice(proposal, cipher, {}, spi);
+}
+
 std::vector<std::byte> child_offer(cipher_suite cipher, std::uint32_t spi)
 {
     candidate proposal{std::byte{1}};
