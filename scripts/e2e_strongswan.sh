@@ -7,7 +7,11 @@ if [[ $# != 1 || $EUID != 0 ]]; then
 fi
 if [[ -z "${TAUEDGE_SWAN_NS:-}" ]]; then
     export TAUEDGE_SWAN_NS=$(readlink /proc/self/ns/net)
-    exec unshare --mount --net --pid --fork --mount-proc --kill-child bash "$0" "$(realpath "$1")"
+    for mode in psk certificate eap-tls; do
+        echo "Testing strongSwan $mode"
+        TAUEDGE_SWAN_AUTH=$mode unshare --mount --net --pid --fork --mount-proc --kill-child bash "$0" "$(realpath "$1")"
+    done
+    exit 0
 fi
 [[ $$ == 1 && $(readlink /proc/self/ns/net) != "$TAUEDGE_SWAN_NS" ]]
 mount -t tmpfs tmpfs /run
@@ -20,27 +24,74 @@ ip link set lo up
 ip addr add 10.23.0.1/32 dev lo
 umask 077
 cd /run
-openssl rand -hex 32 > alice.psk
-openssl rand -hex 32 > bob.psk
-cat > node.toml <<'TOML'
+mode=$TAUEDGE_SWAN_AUTH
+if [[ $mode == psk ]]; then
+    openssl rand -hex 32 > alice.psk
+    openssl rand -hex 32 > bob.psk
+    server=edge
+    alice=alice
+    bob=bob
+    settings=''
+    alice_key='psk_file="alice.psk"'
+    bob_key='psk_file="bob.psk"'
+    local_auth=psk
+    remote_auth=psk
+    local_id='@#616c696365'
+    remote_id='@#65646765'
+    credentials=''
+else
+    openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 1 -sha256 \
+        -subj /CN=TestCA -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+        -keyout ca.key -out /etc/swanctl/x509ca/ca.pem
+    serial=10
+    for name in edge alice bob; do
+        openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -subj "/CN=$name.test" \
+            -keyout "$name.key" -out "$name.csr"
+        printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nsubjectAltName=DNS:%s.test\n' "$name" >leaf.ext
+        openssl x509 -req -in "$name.csr" -CA /etc/swanctl/x509ca/ca.pem -CAkey ca.key \
+            -set_serial "$((++serial))" -days 1 -sha256 -extfile leaf.ext -out "$name.pem"
+    done
+    cp alice.pem /etc/swanctl/x509/
+    cp alice.key /etc/swanctl/pkcs8/
+    server=edge.test
+    alice=alice.test
+    bob=bob.test
+    settings='id_type="fqdn"
+certificate_path="edge.pem"
+key_path="edge.key"'
+    alice_key='certificate_path="alice.pem"'
+    bob_key='certificate_path="bob.pem"'
+    local_auth=pubkey
+    remote_auth=pubkey
+    local_id=@alice.test
+    remote_id=@edge.test
+    credentials='certs = alice.pem'
+    if [[ $mode == eap-tls ]]; then
+        local_auth=eap-tls
+        credentials='eap_id = @alice.test'
+    fi
+fi
+cat > node.toml <<TOML
 [node]
 id="strongswan-test"
 services=["vpn","vnet"]
 [ikev2]
 listen="127.0.0.1:14500/udp"
-responder_id="edge"
+auth="$mode"
+responder_id="$server"
+$settings
 [[ikev2.peers]]
 device_id="phone"
 account_id="test"
-key_id="alice"
-psk_file="alice.psk"
+key_id="$alice"
+$alice_key
 address="10.23.0.1"
 partner="laptop"
 [[ikev2.peers]]
 device_id="laptop"
 account_id="test"
-key_id="bob"
-psk_file="bob.psk"
+key_id="$bob"
+$bob_key
 address="10.23.0.2"
 partner="phone"
 TOML
@@ -56,13 +107,15 @@ connections {
         mobike = no
         encap = yes
         send_certreq = no
+        send_cert = always
         local {
-            auth = psk
-            id = "@#616c696365"
+            auth = $local_auth
+            id = "$local_id"
+            $credentials
         }
         remote {
-            auth = psk
-            id = "@#65646765"
+            auth = $remote_auth
+            id = "$remote_id"
         }
         children {
             net {
@@ -73,6 +126,9 @@ connections {
         }
     }
 }
+CONF
+if [[ $mode == psk ]]; then
+    cat >> /etc/swanctl/swanctl.conf <<CONF
 secrets {
     ike-test {
         id = "@#616c696365"
@@ -80,6 +136,7 @@ secrets {
     }
 }
 CONF
+fi
 "$1" run -c node.toml &
 node=$!
 /usr/lib/ipsec/charon --debug-ike 2 --debug-enc 1 >charon.log 2>&1 &
@@ -101,14 +158,27 @@ grep -q '^edge: IKEv2' conns.log
 swanctl --initiate --child net --timeout 12
 swanctl --list-sas | tee sas.log
 grep -q 'INSTALLED, TUNNEL-in-UDP' sas.log
-swanctl --rekey --ike edge
-for i in {1..60}; do
-    swanctl --list-sas >sas.log
-    if grep -q 'edge: #2, ESTABLISHED' sas.log && grep -q 'INSTALLED, TUNNEL' sas.log; then break; fi
-    sleep 0.1
+# A rekey inherits authentication. A reauthentication has to rebuild
+# the IKE and Child SAs and verify the peer's credentials again.
+for stage in rekey reauth; do
+    if [[ $stage == rekey ]]; then
+        swanctl --rekey --ike edge
+    else
+        swanctl --rekey --ike edge --reauth
+    fi
+    previous=$(awk '/^edge: .*ESTABLISHED/ {print $2; exit}' sas.log)
+    test -n "$previous"
+    for i in {1..100}; do
+        swanctl --list-sas >sas.log
+        if awk -v old="$previous" '
+            /^edge:/ { fresh = ($2 != old && $3 == "ESTABLISHED,") }
+            fresh && /INSTALLED, TUNNEL-in-UDP/ { ok=1 }
+            END { exit !ok }
+        ' sas.log; then break; fi
+        sleep 0.1
+    done
+    cat sas.log
+    test "$i" -lt 100
 done
-cat sas.log
-grep -q 'edge: #2, ESTABLISHED' sas.log
-grep -q 'INSTALLED, TUNNEL' sas.log
 swanctl --terminate --ike edge --timeout 8
-echo 'PASS strongSwan NAT-T, PSK, ESP installation, IKE SA rekey and Delete'
+echo "PASS strongSwan NAT-T, $mode, ESP installation, IKE SA rekey, reauthentication and Delete"
