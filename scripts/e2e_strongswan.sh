@@ -11,6 +11,11 @@ if [[ -z "${TAUEDGE_SWAN_NS:-}" ]]; then
 fi
 [[ $$ == 1 && $(readlink /proc/self/ns/net) != "$TAUEDGE_SWAN_NS" ]]
 mount -t tmpfs tmpfs /run
+# Ubuntu confines swanctl to its normal configuration directory. Bind a
+# private tree there inside our mount namespace without changing host files.
+mkdir -m 700 /run/swanctl
+mkdir /run/swanctl/{x509,x509ca,x509ocsp,x509aa,x509ac,x509crl,pubkey,private,rsa,ecdsa,bliss,pkcs8,pkcs12}
+mount --bind /run/swanctl /etc/swanctl
 ip link set lo up
 ip addr add 10.23.0.1/32 dev lo
 umask 077
@@ -39,7 +44,7 @@ psk_file="bob.psk"
 address="10.23.0.2"
 partner="phone"
 TOML
-cat > swanctl.conf <<CONF
+cat > /etc/swanctl/swanctl.conf <<CONF
 connections {
     edge {
         version = 2
@@ -90,10 +95,9 @@ for i in {1..100}; do
     if [[ -S /run/charon.vici ]]; then break; fi
     sleep 0.05
 done
-test -s /run/swanctl.conf
-swanctl --load-creds --noprompt --file /run/swanctl.conf
-swanctl --load-conns --file /run/swanctl.conf
-swanctl --list-conns | grep -F 'edge: IKEv2'
+swanctl --load-all --noprompt
+swanctl --list-conns | tee conns.log
+grep -q '^edge: IKEv2' conns.log
 swanctl --initiate --child net --timeout 12
 swanctl --list-sas | tee sas.log
 grep -q 'INSTALLED, TUNNEL-in-UDP' sas.log
