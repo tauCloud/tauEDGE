@@ -57,7 +57,8 @@ public:
         std::span<const std::byte> datagram,
         const pace::udp::endpoint& local,
         const pace::udp::endpoint& remote,
-        clock::time_point now
+        clock::time_point now,
+        bool init_only = false
     );
     void expire(clock::time_point now);
     /// Stage a same-topology PSK update on the owning loop. Invoke the returned
@@ -66,7 +67,7 @@ public:
     [[nodiscard]] std::size_t session_count() const noexcept;
     [[nodiscard]] std::size_t active_count() const noexcept;
     [[nodiscard]] bool same_certificates(const ikev2_server& other) const;
-    pace::task<void> run(pace::udp::socket socket, std::optional<pace::udp::socket> other = {});
+    pace::task<void> run(pace::udp::socket socket, std::optional<pace::udp::socket> other = {}, bool init_only = false);
 
 private:
     struct state;

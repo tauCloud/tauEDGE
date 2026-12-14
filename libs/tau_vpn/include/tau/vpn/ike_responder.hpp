@@ -85,6 +85,7 @@ struct nat_endpoints
     std::uint16_t local_port;
     std::span<const std::byte> peer_ip;
     std::uint16_t peer_port;
+    bool require_udp_encapsulation = false;
 };
 
 enum class handshake_event

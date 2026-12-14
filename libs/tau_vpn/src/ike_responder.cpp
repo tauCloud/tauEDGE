@@ -213,7 +213,7 @@ std::optional<handshake_reply> psk_responder::respond_init(
     }
     const auto nat =
         wire::detect_nat(std::span(message->payloads).subspan(3), endpoints, message->header.initiator_spi, spi_r_);
-    if (!nat)
+    if (!nat || (endpoints && endpoints->require_udp_encapsulation && !nat->translated.has_value()))
     {
         return std::nullopt;
     }

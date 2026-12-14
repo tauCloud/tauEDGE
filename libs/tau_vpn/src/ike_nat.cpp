@@ -108,7 +108,9 @@ std::optional<nat_detection> detect_nat(
         result.translated = !(source_match && destination_match);
         detail::store_be(result.source, 2, source_ip);
         detail::store_be(result.destination, 2, destination_ip);
-        std::ranges::copy(digest(spi_i, spi_r, endpoints->local_ip, endpoints->local_port), result.source.begin() + 4);
+        std::ranges::copy(// A UDP-only responder needs the peer to float even on a path without
+            // address translation. Signal this via a mismatched NAT-D source hash.
+            digest(spi_i, spi_r, endpoints->local_ip, endpoints->require_udp_encapsulation ? 0 : endpoints->local_port), result.source.begin() + 4);
         std::ranges::copy(
             digest(spi_i, spi_r, endpoints->peer_ip, endpoints->peer_port),
             result.destination.begin() + 4

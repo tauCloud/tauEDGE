@@ -143,10 +143,11 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
 pace::task<void> serve(
     std::shared_ptr<ikev2_server> server,
     pace::udp::socket socket,
-    std::optional<pace::udp::socket> other
+    std::optional<pace::udp::socket> other,
+    bool init_only
 )
 {
-    co_await server->run(std::move(socket), std::move(other));
+    co_await server->run(std::move(socket), std::move(other), init_only);
 }
 } // namespace
 
@@ -195,27 +196,36 @@ std::shared_ptr<ikev2_server> start_ikev2(const config::edge_config& config, pac
     auto service = prepare(settings);
     const auto bind = config::parse_listen(settings.listen).value();
     const bool wildcard = bind.wildcard();
-    pace::udp::socket socket(pace::this_context(), {bind.host, bind.port}, {.packet_info = wildcard});
-    const bool dual = wildcard && settings.dual_stack.value_or(config.node.dual_stack);
-    std::optional<pace::udp::socket> other;
-    if (dual)
+    const auto open = [&](std::uint16_t port, bool init_only)
     {
-        // Keep packet_info and NAT detection hashes in the actual address family.
-        other.emplace(
-            pace::udp::socket(
-                pace::this_context(),
-                {bind.host == "::" ? "0.0.0.0" : "::", socket.local_endpoint().port},
-                {.packet_info = true}
-            )
+        pace::udp::socket socket(pace::this_context(), {bind.host, port}, {.packet_info = wildcard});
+        const bool dual = wildcard && settings.dual_stack.value_or(config.node.dual_stack);
+        std::optional<pace::udp::socket> other;
+        if (dual)
+        {
+            // Keep packet_info and NAT detection hashes in the actual address family.
+            other.emplace(
+                pace::udp::socket(
+                    pace::this_context(),
+                    {bind.host == "::" ? "0.0.0.0" : "::", socket.local_endpoint().port},
+                    {.packet_info = true}
+                )
+            );
+        }
+        log::info(
+            "{} listening on {} port {} for {} peers",
+            init_only ? "IKEv2 INIT" : "IKEv2",
+            dual ? "IPv4+IPv6" : bind.host,
+            socket.local_endpoint().port,
+            settings.peers.size()
         );
+        (void)tasks.spawn(serve(service, std::move(socket), std::move(other), init_only));
+    };
+    if (settings.init_port)
+    {
+        open(*settings.init_port, true);
     }
-    log::info(
-        "IKEv2 listening on {} port {} for {} peers",
-        dual ? "IPv4+IPv6" : bind.host,
-        socket.local_endpoint().port,
-        settings.peers.size()
-    );
-    (void)tasks.spawn(serve(service, std::move(socket), std::move(other)));
+    open(bind.port, false);
     return service;
 }
 } // namespace tau::edge::node

@@ -167,6 +167,7 @@ struct ikev2_config
 
     std::optional<bool> dual_stack{};
 
+    std::optional<std::uint16_t> init_port{};
     std::string auth = "psk";
     std::string certificate_path{};
     std::string key_path{};

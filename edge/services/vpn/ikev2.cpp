@@ -90,9 +90,14 @@ struct session
     time_point previous_until{};
     time_point rekey_after{};
     bool authenticating = false;
+    bool bare_init = false;
 
-    ikev2_server::output reply(const ike::handshake_reply& response) const
+    ikev2_server::output reply(const ike::handshake_reply& response, bool bare = false) const
     {
+        if (bare)
+        {
+            return {{response.packet.begin(), response.packet.end()}, remote, local_ip};
+        }
         // RFC 3948 Non-ESP Marker, excluded from AUTH calculations.
         std::vector<std::byte> framed(4 + response.packet.size());
         std::ranges::copy(response.packet, framed.begin() + 4);
@@ -178,7 +183,14 @@ struct ikev2_server::state
         }
     }
 
-    result initial(const ike::header& header, bytes packet, const endpoint& local, const endpoint& from, time_point now)
+    result initial(
+        const ike::header& header,
+        bytes packet,
+        const endpoint& local,
+        const endpoint& from,
+        time_point now,
+        bool bare
+    )
     {
         // Bound both unauthenticated state and ECDH operations, including across many source ports.
         tokens = std::min(64.0, tokens + std::chrono::duration<double>(now - refreshed).count() * 16.0);
@@ -192,12 +204,12 @@ struct ikev2_server::state
         std::size_t pending = 0, from_host = 0;
         for (auto& [_, entry] : sessions)
         {
-            if (entry.initiator_spi == header.initiator_spi && same_peer(entry.remote, from)
+            if (entry.bare_init == bare && entry.initiator_spi == header.initiator_spi && same_peer(entry.remote, from)
                 && entry.local_ip == local.address)
             {
                 if (auto cached = entry.responder.respond_init(packet))
                 {
-                    return entry.reply(*cached);
+                    return entry.reply(*cached, bare);
                 }
                 return {};
             }
@@ -222,17 +234,18 @@ struct ikev2_server::state
             sessions.try_emplace(spi, config.cipher, spi, header.initiator_spi, from, local.address, now, ++serial)
                 .first;
         const ike::nat_endpoints
-            endpoints{std::as_bytes(local_ip->view()), local.port, std::as_bytes(remote_ip->view()), from.port};
+            endpoints{std::as_bytes(local_ip->view()), local.port, std::as_bytes(remote_ip->view()), from.port, bare};
         if (auto response =
                 it->second.responder.respond_init(packet, endpoints, config.peers.front().certificate != nullptr))
         {
-            return it->second.reply(*response);
+            it->second.bare_init = bare;
+            return it->second.reply(*response, bare);
         }
         sessions.erase(it);
         return {};
     }
 
-    result authenticate(session& entry, std::uint64_t spi, bytes packet, time_point now)
+    result authenticate(session& entry, std::uint64_t spi, bytes packet, time_point now, const endpoint& from)
     {
         if (entry.status != phase::pending)
         {
@@ -265,6 +278,9 @@ struct ikev2_server::state
                 return {};
             }
             entry.device = index;
+            // Commit the NAT-T source port only once, after SK authentication.
+            // Never let a stray packet redirect a pending exchange or a live SA.
+            entry.remote.port = from.port;
             entry.authenticating = true;
         }
         const auto index = entry.device;
@@ -307,7 +323,7 @@ struct ikev2_server::state
         return entry.reply(*response);
     }
 
-    result control(bytes packet, const endpoint& local, const endpoint& from, time_point now)
+    result control(bytes packet, const endpoint& local, const endpoint& from, time_point now, bool bare = false)
     {
         if (packet.size() > max_ike)
         {
@@ -321,7 +337,11 @@ struct ikev2_server::state
         const auto& header = message->header;
         if (header.exchange == ike::exchange_type::ike_sa_init)
         {
-            return initial(header, packet, local, from, now);
+            return initial(header, packet, local, from, now, bare);
+        }
+        if (bare)
+        {
+            return {};
         }
         const auto it = sessions.find(header.responder_spi);
         if (it == sessions.end())
@@ -329,14 +349,17 @@ struct ikev2_server::state
             return {};
         }
         auto& entry = it->second;
-        if (entry.expires <= now || entry.initiator_spi != header.initiator_spi || !same_peer(entry.remote, from)
-            || entry.local_ip != local.address)
+        const bool floating = entry.bare_init && entry.status == phase::pending && !entry.authenticating
+                              && header.exchange == ike::exchange_type::ike_auth && entry.remote.address == from.address
+                              && entry.remote.scope_id == from.scope_id;
+        if (entry.expires <= now || entry.initiator_spi != header.initiator_spi
+            || (!floating && !same_peer(entry.remote, from)) || entry.local_ip != local.address)
         {
             return {};
         }
         if (header.exchange == ike::exchange_type::ike_auth)
         {
-            return authenticate(entry, header.responder_spi, packet, now);
+            return authenticate(entry, header.responder_spi, packet, now, from);
         }
         if (entry.previous_spi && entry.previous_until <= now)
         {
@@ -570,8 +593,18 @@ std::function<void()> ikev2_server::prepare_rotation(std::vector<pace::crypto::s
     };
 }
 
-result ikev2_server::receive(bytes datagram, const endpoint& local, const endpoint& remote, clock::time_point now)
+result ikev2_server::receive(
+    bytes datagram,
+    const endpoint& local,
+    const endpoint& remote,
+    clock::time_point now,
+    bool init_only
+)
 {
+    if (init_only)
+    {
+        return local.port && remote.port ? state_->control(datagram, local, remote, now, true) : result{};
+    }
     const auto frame = ike::classify_nat_t(datagram);
     if (!frame || !remote.port || !local.port || frame->kind == ike::nat_t_kind::keepalive)
     {
@@ -591,7 +624,8 @@ pace::task<void> listen_ike(
     std::size_t mtu,
     pace::udp::socket& socket,
     pace::udp::socket* other,
-    pace::async_mutex& writer
+    pace::async_mutex& writer,
+    bool init_only
 )
 {
     const auto bound = socket.local_endpoint();
@@ -627,8 +661,13 @@ pace::task<void> listen_ike(
             continue;
         }
         const endpoint local{wildcard ? info.local_address : bound.address, bound.port};
-        auto reply =
-            server.receive(std::span(buffer).first(incoming.size), local, incoming.sender, ikev2_server::clock::now());
+        auto reply = server.receive(
+            std::span(buffer).first(incoming.size),
+            local,
+            incoming.sender,
+            ikev2_server::clock::now(),
+            init_only
+        );
         if (reply)
         {
             pace::udp::packet_info source;
@@ -646,7 +685,7 @@ pace::task<void> listen_ike(
 }
 } // namespace
 
-pace::task<void> ikev2_server::run(pace::udp::socket socket, std::optional<pace::udp::socket> other)
+pace::task<void> ikev2_server::run(pace::udp::socket socket, std::optional<pace::udp::socket> other, bool init_only)
 {
     pace::async_mutex writer(socket.context());
     co_await pace::with_task_group(
@@ -654,9 +693,9 @@ pace::task<void> ikev2_server::run(pace::udp::socket socket, std::optional<pace:
         {
             if (other)
             {
-                (void)group.spawn(listen_ike(*this, state_->config.mtu, *other, &socket, writer));
+                (void)group.spawn(listen_ike(*this, state_->config.mtu, *other, &socket, writer, init_only));
             }
-            co_await listen_ike(*this, state_->config.mtu, socket, other ? &*other : nullptr, writer);
+            co_await listen_ike(*this, state_->config.mtu, socket, other ? &*other : nullptr, writer, init_only);
         }
     );
 }

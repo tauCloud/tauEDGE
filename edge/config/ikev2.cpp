@@ -34,6 +34,10 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
     {
         out.push_back({"ikev2.listen", "expected a numeric IP address and UDP port for IKE and ESP"});
     }
+    if (bind && bind->port && settings.init_port == bind->port)
+    {
+        out.push_back({"ikev2.init_port", "initial IKE and NAT-T ports must be distinct"});
+    }
     if (!valid_id(settings.responder_id))
     {
         out.push_back({"ikev2.responder_id", "expected an ID_KEY_ID of 1 to 256 bytes"});

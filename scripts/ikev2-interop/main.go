@@ -132,6 +132,7 @@ func address(loopback string, host byte) net.IP {
 }
 
 type client struct {
+	initPort                   int
 	certs                      *certSet
 	nextID                     uint32
 	conn                       *net.UDPConn
@@ -209,11 +210,22 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 			"0300000c01000014800e00800000000c01000014800e0100")
 	}
 	ke := join(u32(19<<16), key.PublicKey().Bytes()[1:])
+	initial := c
+	sendInit := c.ike
+	source := c.conn.RemoteAddr()
+	if c.initPort != 0 {
+		ip := source.(*net.UDPAddr).IP
+		initial = dial(ip.String(), c.initPort, 1, 2)
+		defer initial.conn.Close()
+		must(initial.conn.LocalAddr().String() != c.conn.LocalAddr().String(), "source port did not change")
+		source = &net.UDPAddr{IP: ip, Port: 0} // responder signals mandatory UDP encapsulation
+		sendInit = func(request []byte) []byte { initial.write(request); return initial.read() }
+	}
 	body := join(payload(34, offer), payload(40, ke), payload(41, nonce),
-		payload(41, nat(initiator, 16388, c.conn.LocalAddr())), c.natTail(initiator, c.conn.RemoteAddr()))
+		payload(41, nat(initiator, 16388, initial.conn.LocalAddr())), c.natTail(initiator, initial.conn.RemoteAddr()))
 	init := join(header(initiator, 33, 34, 8, 0, len(body)), body)
-	response := c.ike(init)
-	must(bytes.Equal(c.ike(init), response), "INIT retransmission changed")
+	response := sendInit(init)
+	must(bytes.Equal(sendInit(init), response), "INIT retransmission changed")
 	must(len(response) >= 232 && bytes.Equal(response[:8], initiator[:8]) && be.Uint64(response[8:16]) != 0, "bad INIT response")
 	c.spis = response[:16]
 	peer, err := ecdh.P256().NewPublicKey(join([]byte{4}, response[76:140]))
@@ -221,7 +233,7 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	nr := response[144:176]
 	expected := join(header(c.spis, 33, 34, 32, 0, len(response)-28), payload(34, sa),
 		payload(40, join(u32(19<<16), peer.Bytes()[1:])), payload(41, nr),
-		payload(41, nat(c.spis, 16388, c.conn.RemoteAddr())), c.natTail(c.spis, c.conn.LocalAddr()))
+		payload(41, nat(c.spis, 16388, source)), c.natTail(c.spis, initial.conn.LocalAddr()))
 	must(bytes.Equal(response, expected), "bad INIT proposal, key exchange or NAT detection")
 	dh, err := key.ECDH(peer)
 	check(err)
@@ -639,7 +651,8 @@ mtu=1400
 		if mode == eapMode {
 			method = "eap-tls"
 		}
-		config += fmt.Sprintf(`auth=%q
+		config += fmt.Sprintf(`init_port=0
+auth=%q
 certificate_path="edge.pem"
 key_path="edge.key"
 `, method)
@@ -686,6 +699,7 @@ address=%q
 	check(cmd.Start())
 	done := make(chan error, 1)
 	ready := make(chan int, 1)
+	var initPort int
 	events := make(chan string, 32)
 	stop := make(chan struct{})
 	go func() {
@@ -700,6 +714,10 @@ address=%q
 				case events <- line:
 				case <-stop:
 				}
+			}
+			if _, tail, ok := strings.Cut(line, "IKEv2 INIT listening on IPv4+IPv6 port "); ok {
+				value, _, _ := strings.Cut(tail, " ")
+				initPort, _ = strconv.Atoi(value)
 			}
 			if _, tail, ok := strings.Cut(line, "IKEv2 listening on IPv4+IPv6 port "); ok {
 				value, _, _ := strings.Cut(tail, " ")
@@ -740,11 +758,17 @@ address=%q
 			defer a.conn.Close()
 			defer b.conn.Close()
 			a.certs, b.certs = pins, pins
+			must(initPort > 0 && initPort != port, "missing dedicated initial port")
+			a.initPort, b.initPort = initPort, initPort
 			b.ip, b.target = a.target, a.ip
 			a.handshake("alice", nil, true)
 			b.handshake("bob", nil, true)
 			forward(a, b, 1)
 			forward(b, a, 2)
+			// Replaying the next authenticated request from another port must not move an established SA.
+			req := a.sk(37, a.nextID, 0, nil)
+			bad.write(join(u32(0), req))
+			bad.expectSilence()
 			a.info(a.nextID, nil, nil)
 			b.info(b.nextID, nil, nil)
 			reload(cmd.Process, events, true, false)
