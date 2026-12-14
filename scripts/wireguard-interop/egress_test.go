@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net"
@@ -44,6 +45,11 @@ func TestNodeEgress(t *testing.T) {
 	config := fmt.Sprintf(`[node]
 id="wg-exit"
 services=["vpn","vnet","proxy"]
+[accounting]
+state_file="usage.json"
+[[account]]
+id="home"
+quota_bytes=16
 [wireguard]
 listen="0.0.0.0:0/udp"
 private_key_file="private"
@@ -73,6 +79,36 @@ port=[53]
 outbound="relay"
 `, enc(peer.PublicKey().Bytes()), listener.Addr().String())
 	check(t, os.WriteFile(filepath.Join(root, "node.toml"), []byte(config), 0600))
+	// Register before startNode so its SIGTERM and final checkpoint run first.
+	t.Cleanup(func() {
+		if t.Failed() {
+			return
+		}
+		saved, err := os.ReadFile(filepath.Join(root, "usage.json"))
+		check(t, err)
+		var ledger struct {
+			Data struct {
+				Rows []struct {
+					Total struct {
+						Account string `json:"account_id"`
+						Device  string `json:"device_id"`
+						Tag     string `json:"inbound_tag"`
+						Up      int    `json:"uplink_bytes"`
+						Down    int    `json:"downlink_bytes"`
+					}
+				}
+			}
+		}
+		check(t, json.Unmarshal(saved, &ledger))
+		rows := ledger.Data.Rows
+		if len(rows) != 1 {
+			t.Fatalf("unexpected number of usage rows: %d", len(rows))
+		}
+		r := rows[0].Total
+		if r.Account != "home" || r.Device != "phone" || r.Tag != "phone-exit" || r.Up != 8 || r.Down != 8 {
+			t.Fatalf("wrong WireGuard usage after rekey: %+v", r)
+		}
+	})
 	var node *runningNode
 	var previous net.Conn
 	for i := 0; i < 2; i++ {
@@ -134,6 +170,21 @@ outbound="relay"
 			}
 		case <-time.After(3 * time.Second):
 			t.Fatal("missing encrypted reply")
+		}
+		if i == 1 {
+			// After 2 * (4 up + 4 down), a fresh flow cannot reach the relay.
+			packet := udpQuery()
+			packet[21]++
+			send(t, tun, packet)
+			check(t, listener.SetDeadline(time.Now().Add(500*time.Millisecond)))
+			conn, err := listener.Accept()
+			if err == nil {
+				conn.Close()
+				t.Fatal("quota exhausted but new proxy session accepted")
+			}
+			if e, ok := err.(net.Error); !ok || !e.Timeout() {
+				t.Fatalf("waiting for quota denial: %v", err)
+			}
 		}
 	}
 }
