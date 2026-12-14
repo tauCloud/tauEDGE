@@ -34,7 +34,7 @@ def configure(binary, root):
     public = keypair("server")
     config = f"""[node]
 id = "kernel-test"
-services = ["vpn", "vnet"]
+services = ["vpn", "vnet", "proxy"]
 [wireguard]
 listen = "{ENDPOINT}/udp"
 private_key_file = "server"
@@ -53,6 +53,23 @@ preshared_key_file = "{name}.psk"
 """
         if name == "phone":
             config += 'egress_tag = "phone-router"\nnode_routes = ["0.0.0.0/0", "::/0"]\n'
+    # A reserved test destination port must never fall through to direct when
+    # the proxy is down. Port 1 has no listener in this fresh network namespace.
+    config += """
+[[outbound]]
+tag = "internet"
+type = "direct"
+[[outbound]]
+tag = "unavailable"
+type = "socks"
+server = "127.0.0.1:1"
+[route]
+final = "internet"
+[[route.rules]]
+inbound = ["phone-router"]
+port = [12345]
+outbound = "unavailable"
+"""
     (root / "node.toml").write_text(config, encoding="ascii")
     run(binary, "check", "-c", root / "node.toml")
     return public
@@ -188,7 +205,18 @@ with socket.socket(fileno=int(sys.argv[1])) as sock:
                         pass
                     else:
                         raise RuntimeError("unauthorized peer used node egress")
-    print("PASS WireGuard node egress: IPv4/IPv6 TCP and UDP with unauthorized peer denied")
+        with socket.socket(family, socket.SOCK_DGRAM) as blocked:
+            blocked.bind((ip, 12345))
+            blocked.settimeout(0.5)
+            phone(sys.executable, "-I", "-c", probe, str(int(family)), str(int(socket.SOCK_DGRAM)),
+                  ip, "12345", "send-only")
+            try:
+                blocked.recvfrom(32)
+            except TimeoutError:
+                pass
+            else:
+                raise RuntimeError("unavailable SOCKS outbound leaked a direct datagram")
+    print("PASS WireGuard node egress: IPv4/IPv6 TCP and UDP, unauthorized peer and failed proxy denied")
 
 
 def interrupted(signum, _frame):
