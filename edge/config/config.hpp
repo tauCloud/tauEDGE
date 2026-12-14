@@ -154,6 +154,7 @@ struct ikev2_peer
     std::string partner;
 
     std::string certificate_path{};
+    std::string password_file{};
     friend bool operator==(const ikev2_peer&, const ikev2_peer&) = default;
 };
 

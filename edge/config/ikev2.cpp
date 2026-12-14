@@ -47,16 +47,20 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
         return !id.empty() && id.size() <= 256 && id.find_first_of("\r\n\0", 0, 3) == std::string_view::npos;
     };
     const bool psk = settings.auth == "psk";
-    if (!psk && settings.auth != "certificate" && settings.auth != "eap-tls")
+    const bool password = settings.auth == "eap-mschapv2";
+    if (password && settings.id_type != "fqdn")
     {
-        out.push_back({"ikev2.auth", "expected psk, certificate or eap-tls"});
+        out.push_back({"ikev2.id_type", "eap-mschapv2 requires the gateway and device FQDNs"});
+    }
+    if (!psk && !password && settings.auth != "certificate" && settings.auth != "eap-tls")
+    {
+        out.push_back({"ikev2.auth", "expected psk, certificate, eap-tls or eap-mschapv2"});
     }
     if (settings.certificate_path.empty() != psk || settings.key_path.empty() != psk
         || settings.certificate_path.contains('\0') || settings.key_path.contains('\0'))
     {
         out.push_back(
-            {"ikev2.certificate_path",
-             "certificate and key paths must be set only for certificate or eap-tls authentication"}
+            {"ikev2.certificate_path", "certificate and key paths must be set for non-PSK authentication only"}
         );
     }
     const auto bind = parse_listen(settings.listen);
@@ -148,7 +152,19 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
         {
             out.push_back({path + ".key_id", "expected a distinct ID of the configured type"});
         }
-        if (!psk)
+        if (password)
+        {
+            if (!peer.psk_file.empty() || !peer.certificate_path.empty() || peer.password_file.empty()
+                || peer.password_file.contains('\0') || !paths.insert(peer.password_file).second)
+            {
+                out.push_back({path + ".password_file", "expected only a distinct password file for each device"});
+            }
+        }
+        else if (!peer.password_file.empty())
+        {
+            out.push_back({path + ".password_file", "password credentials require eap-mschapv2"});
+        }
+        else if (!psk)
         {
             if (!peer.psk_file.empty() || peer.certificate_path.empty() || peer.certificate_path.contains('\0')
                 || !paths.insert(peer.certificate_path).second)

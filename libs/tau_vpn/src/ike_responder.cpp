@@ -157,8 +157,8 @@ void psk_responder::configure(const psk_peer& peer, std::optional<first_child_po
     if (peer.certificate)
     {
         const auto& auth = *peer.certificate;
-        if (!peer.psk.empty() || !auth.identity || auth.pinned.empty() || !auth.valid || !auth.valid()
-            || !auth.identity->supports(signature_scheme::ecdsa_p256_sha256))
+        if (!peer.psk.empty() || !auth.identity || (auth.pinned.empty() && !auth.start_eap) || !auth.valid
+            || !auth.valid() || !auth.identity->supports(signature_scheme::ecdsa_p256_sha256))
         {
             throw std::invalid_argument("invalid IKEv2 certificate credentials");
         }

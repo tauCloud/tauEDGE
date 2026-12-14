@@ -242,6 +242,10 @@ std::span<const std::byte> psk_responder::request_child_rekey(std::uint32_t inbo
 {
     if (!local_request_.empty())
     {
+        if (local_dh_ || superseded_)
+        {
+            return {};
+        }
         return local_request_;
     }
     if (!child_ || previous_ || !sender_ || !probe_.empty() || !cookie_.empty() || superseded_

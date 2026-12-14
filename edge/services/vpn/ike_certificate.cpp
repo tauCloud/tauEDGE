@@ -8,6 +8,7 @@
 #include <openssl/x509v3.h>
 
 #include <edge/services/vpn/ike_certificate.hpp>
+#include <edge/services/vpn/ike_password.hpp>
 #include <tau/vpn/ike_wire.hpp>
 
 namespace tau::edge::services::vpn
@@ -236,6 +237,30 @@ private:
     bool complete_ = false;
 };
 } // namespace
+
+std::shared_ptr<const ike::certificate_auth> ike_password_certificate(
+    std::shared_ptr<const pace::crypto::credentials> server,
+    const std::string& local_name,
+    const std::string& peer_name,
+    bytes password
+)
+{
+    if (server->chain().size() != 1 || local_name.empty())
+    {
+        throw std::invalid_argument("EAP-MSCHAPv2 requires one server leaf and a DNS identity");
+    }
+    const auto local = parse(server->chain().front());
+    constexpr unsigned flags = X509_CHECK_FLAG_NO_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
+    if (X509_check_host(local.get(), local_name.data(), local_name.size(), flags, nullptr) != 1)
+    {
+        throw std::invalid_argument("EAP-MSCHAPv2 gateway DNS identity does not match the certificate");
+    }
+    auto auth = std::make_shared<ike::certificate_auth>();
+    auth->identity = std::move(server);
+    auth->valid = [local] { return current(local.get()); };
+    auth->start_eap = password_method(peer_name, local_name, password);
+    return auth;
+}
 
 std::shared_ptr<const ike::certificate_auth> ike_certificate(
     std::shared_ptr<const pace::crypto::credentials> server,

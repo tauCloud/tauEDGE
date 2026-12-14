@@ -8,7 +8,7 @@ fi
 if [[ -z "${TAUEDGE_SWAN_NS:-}" ]]; then
     export TAUEDGE_SWAN_NS=$(readlink /proc/self/ns/net)
     result=0
-    for mode in psk certificate eap-tls chacha20-poly1305 aes-cbc-sha256; do
+    for mode in psk certificate eap-tls eap-mschapv2 chacha20-poly1305 aes-cbc-sha256; do
         echo "Testing strongSwan $mode"
         TAUEDGE_SWAN_AUTH=$mode unshare --mount --net --pid --fork --mount-proc --kill-child bash "$0" "$(realpath "$1")" || result=1
     done
@@ -89,8 +89,10 @@ else
         openssl x509 -req -in "$name.csr" -CA /etc/swanctl/x509ca/ca.pem -CAkey ca.key \
             -set_serial "$((++serial))" -days 1 -sha256 -extfile leaf.ext -out "$name.pem"
     done
-    cp alice.pem /etc/swanctl/x509/
-    cp alice.key /etc/swanctl/pkcs8/
+    if [[ $mode != eap-mschapv2 ]]; then
+        cp alice.pem /etc/swanctl/x509/
+        cp alice.key /etc/swanctl/pkcs8/
+    fi
     server=edge.test
     alice=alice.test
     bob=bob.test
@@ -107,6 +109,13 @@ key_path="edge.key"'
     if [[ $mode == eap-tls ]]; then
         local_auth=eap-tls
         credentials='eap_id = @alice.test'
+    elif [[ $mode == eap-mschapv2 ]]; then
+        local_auth=eap-mschapv2
+        credentials='eap_id = alice.test'
+        openssl rand -hex 32 > alice.pass
+        openssl rand -hex 32 > bob.pass
+        alice_key='password_file="alice.pass"'
+        bob_key='password_file="bob.pass"'
     fi
 fi
 cat > node.toml <<TOML
@@ -172,6 +181,15 @@ secrets {
     ike-test {
         id = "@#616c696365"
         secret = "$(cat alice.psk)"
+    }
+}
+CONF
+elif [[ $mode == eap-mschapv2 ]]; then
+    cat >> /etc/swanctl/swanctl.conf <<CONF
+secrets {
+    eap-alice {
+        id = alice.test
+        secret = "$(cat alice.pass)"
     }
 }
 CONF

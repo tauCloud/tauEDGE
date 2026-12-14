@@ -922,6 +922,7 @@ std::vector<problem> validate(const edge_config& config)
                         || std::ranges::any_of(config.wireguard->peers, wireguard_key)))
                 || (config.ikev2
                     && (same(config.ikev2->certificate_path) || same(config.ikev2->key_path)
+                        || std::ranges::any_of(config.ikev2->peers, same, &ikev2_peer::password_file)
                         || std::ranges::any_of(config.ikev2->peers, same, &ikev2_peer::psk_file)
                         || std::ranges::any_of(config.ikev2->peers, same, &ikev2_peer::certificate_path)))
                 || (config.tunnel && std::ranges::any_of(*config.tunnel, tunnel_file))

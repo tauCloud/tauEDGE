@@ -24,14 +24,14 @@ namespace
 using services::vpn::ikev2_server;
 using namespace std::chrono_literals;
 
-pace::crypto::secret_buffer load_psk(const std::string& path)
+pace::crypto::secret_buffer load_device_secret(const std::string& path)
 {
     pace::crypto::secret_buffer buffer(259);
     std::ifstream file(path, std::ios::binary);
     file.read(reinterpret_cast<char*>(buffer.data()), static_cast<std::streamsize>(buffer.size()));
     if (file.bad() || !file.eof())
     {
-        throw std::invalid_argument("unreadable or oversized IKEv2 PSK file");
+        throw std::invalid_argument("unreadable or oversized IKEv2 device secret file");
     }
     auto key = std::span(buffer).first(static_cast<std::size_t>(file.gcount()));
     if (!key.empty() && key.back() == std::byte{'\n'})
@@ -48,7 +48,7 @@ pace::crypto::secret_buffer load_psk(const std::string& path)
             [](auto c) { return c == std::byte{} || c == std::byte{'\r'} || c == std::byte{'\n'}; }
         ))
     {
-        throw std::invalid_argument("expected one line of 32 to 256 non-NUL PSK bytes");
+        throw std::invalid_argument("expected one line of 32 to 256 non-NUL device secret bytes");
     }
     pace::crypto::secret_buffer result;
     result.assign(key);
@@ -59,7 +59,7 @@ auto load_peer_key(const config::ikev2_config& settings, std::size_t index)
 {
     try
     {
-        return load_psk(settings.peers[index].psk_file);
+        return load_device_secret(settings.peers[index].psk_file);
     }
     catch (const std::invalid_argument& error)
     {
@@ -128,7 +128,24 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
         const auto i = options.peers.size();
         pace::crypto::secret_buffer key;
         std::shared_ptr<const tau::vpn::ikev2::certificate_auth> certificate;
-        if (identity)
+        pace::crypto::secret_buffer password_tag;
+        if (settings.auth == "eap-mschapv2")
+        {
+            const auto password = load_device_secret(peer.password_file);
+            password_tag.resize(32);
+            pace::crypto::digest(pace::crypto::hash::sha256, password, password_tag);
+            if (std::ranges::any_of(
+                    options.peers,
+                    [&](const auto& other)
+                    { return pace::crypto::constant_time_equal(password_tag, other.password_tag); }
+                ))
+            {
+                throw std::invalid_argument("each device must have a distinct EAP secret");
+            }
+            certificate =
+                services::vpn::ike_password_certificate(identity, settings.responder_id, peer.key_id, password);
+        }
+        else if (identity)
         {
             certificate = services::vpn::ike_certificate(
                 identity,
@@ -160,7 +177,8 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
              std::move(key),
              {bytes.begin(), bytes.end()},
              devices.at({peer.account_id, peer.partner}),
-             std::move(certificate)}
+             std::move(certificate),
+             std::move(password_tag)}
         );
     }
     return std::make_shared<ikev2_server>(std::move(options));
@@ -199,7 +217,7 @@ std::function<void()> prepare_ikev2_rotation(const config::ikev2_config& setting
     {
         if (!service.same_certificates(*prepare(settings)))
         {
-            throw std::invalid_argument("IKEv2 certificate changes require a restart");
+            throw std::invalid_argument("IKEv2 certificate or EAP credential changes require a restart");
         }
         return {};
     }

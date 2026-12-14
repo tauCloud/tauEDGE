@@ -772,7 +772,8 @@ bool ikev2_server::same_certificates(const ikev2_server& other) const
         other.state_->config.peers,
         [](const peer& a, const peer& b)
         {
-            return a.certificate && b.certificate && a.certificate->pinned == b.certificate->pinned
+            return a.certificate && b.certificate && pace::crypto::constant_time_equal(a.password_tag, b.password_tag)
+                   && a.certificate->pinned == b.certificate->pinned
                    && a.certificate->identity->chain() == b.certificate->identity->chain();
         }
     );

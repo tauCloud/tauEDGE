@@ -9,12 +9,13 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/des"
 	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
-	"crypto/sha1" // RFC 7296 section 2.23 NAT detection only
+	"crypto/sha1" // NAT detection and legacy EAP test vectors
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -808,6 +809,7 @@ const (
 	mobilityMode
 	certificateMode
 	eapMode
+	passwordMode
 )
 
 func run(binary, loopback string, mode scenario) {
@@ -827,7 +829,7 @@ mtu=1400
 `, net.JoinHostPort("::", "0")+"/udp")
 	var pins *certSet
 	switch mode {
-	case certificateMode, eapMode:
+	case certificateMode, eapMode, passwordMode:
 		pins = &certSet{mode: mode, identities: map[string]tls.Certificate{}}
 		for _, id := range []string{"edge", "alice", "bob"} {
 			pins.issue(dir, id)
@@ -835,6 +837,8 @@ mtu=1400
 		method := "certificate"
 		if mode == eapMode {
 			method = "eap-tls"
+		} else if mode == passwordMode {
+			method = "eap-mschapv2"
 		}
 		config = strings.Replace(config, `responder_id="edge"`, `responder_id="edge.test"`, 1)
 		config += fmt.Sprintf(`id_type="fqdn"
@@ -877,6 +881,9 @@ address=%q
 `, device, partner, identity, address(loopback, byte(host)).String())
 		if pins == nil {
 			config += fmt.Sprintf("psk_file=%q\n", id+".psk")
+		} else if mode == passwordMode {
+			check(os.WriteFile(filepath.Join(dir, id+".pass"), []byte("tauedge-loopback-only-"+id+"-test-secret"), 0600))
+			config += fmt.Sprintf("password_file=%q\n", id+".pass")
 		} else {
 			config += fmt.Sprintf("certificate_path=%q\n", id+".pem")
 		}
@@ -949,7 +956,7 @@ address=%q
 	select {
 	case port := <-ready:
 		switch mode {
-		case certificateMode, eapMode:
+		case certificateMode, eapMode, passwordMode:
 			bad := dial(loopback, port, 1, 2)
 			defer bad.conn.Close()
 			bad.certs = pins
@@ -989,7 +996,11 @@ address=%q
 			forward(b, a, 8)
 			reload(cmd.Process, events, true, false)
 			// Reject a valid but changed pin on reload. Preserve established sessions.
-			pins.issue(dir, "alice")
+			if mode == passwordMode {
+				check(os.WriteFile(filepath.Join(dir, "alice.pass"), []byte(hex.EncodeToString(random(32))), 0600))
+			} else {
+				pins.issue(dir, "alice")
+			}
 			reload(cmd.Process, events, false, false)
 			forward(a, b, 3)
 			forward(b, a, 4)
@@ -1028,6 +1039,8 @@ func main() {
 		}
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", passwordMode)
+	fmt.Println("IKEv2 EAP-MSCHAPv2, wrong credentials, wrong MSK, reauthentication and ESP passed")
 	run(os.Args[1], "127.0.0.1", activeIKEMode)
 	fmt.Println("IKEv2 active IKE rekey, role reversal, DPD, ESP replay window and replacement SA passed")
 	run(os.Args[1], "127.0.0.1", activeRekeyMode)
@@ -1118,13 +1131,59 @@ func (c *client) authRound(first byte, body []byte, want byte, valid bool) []byt
 	return out
 }
 
+// RFC 2759 and 3079 loopback-only fixtures for the two public test
+// passwords created above. No credential input or external connections.
+func (c *client) passwordExchange(id string, start []byte) []byte {
+	must(len(start) > 26 && start[4] == 26 && start[5] == 1 && start[9] == 16, "missing MSCHAPv2 challenge")
+	user := []byte(id + ".test")
+	hash, twice := unhex("574cef76663c272cefe42f294dd7588c"), unhex("43dbfb90478cd692bbf723466e069428")
+	if id == "bob" || c.wrongPin {
+		hash, twice = unhex("1eeb2cfdfb16012af1bfe188912e569b"), unhex("1c15ba9f2fb23478823e4e97a55693ed")
+	}
+	sum := func(parts ...[]byte) []byte {
+		v := sha1.Sum(join(parts...))
+		return v[:]
+	}
+	peer := random(16)
+	challenge := sum(peer, start[10:26], user)[:8]
+	padded := join(hash, make([]byte, 5))
+	proof := make([]byte, 24)
+	for i := 0; i < 3; i++ {
+		v := be.Uint64(join(padded[7*i:7*i+7], []byte{0}))
+		k := make([]byte, 8)
+		for j := range k {
+			k[j] = byte(v>>(56-7*j)) & 0xfe
+		}
+		block, err := des.NewCipher(k)
+		check(err)
+		block.Encrypt(proof[i*8:], challenge)
+	}
+	response := join([]byte{2, 1}, u16(59+len(user)), []byte{26, 2, 1}, u16(54+len(user)), []byte{49}, peer, make([]byte, 8), proof, []byte{0}, user)
+	out := c.authRound(48, payload(0, response), 48, !c.wrongPin)
+	if c.wrongPin {
+		return nil
+	}
+	auth := sum(twice, proof, []byte("Magic server to client signing constant"))
+	expected := fmt.Sprintf("S=%X", sum(auth, challenge, []byte("Pad to make it do more than one iteration")))
+	success := take(&out, 0)
+	must(len(success) >= 9 && success[5] == 3 && string(success[9:]) == expected, "invalid server credential proof")
+	out = c.authRound(48, payload(0, unhex("020200061a03")), 48, true)
+	must(bytes.Equal(take(&out, 0), unhex("03020004")), "EAP did not finish")
+	master := sum(twice, proof, []byte("This is the MPPE Master Key"))[:16]
+	session := func(first, second string) []byte {
+		label := fmt.Sprintf("On the client side, this is the %s key; on the server side, it is the %s key.", first, second)
+		return sum(master, make([]byte, 40), []byte(label), bytes.Repeat([]byte{0xf2}, 40))[:16]
+	}
+	return join(session("send", "receive"), session("receive", "send"), make([]byte, 32))
+}
+
 func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys, idi, idr, offer []byte) []byte {
 	me, server := c.certs.identities[id], c.certs.identities["edge"].Leaf
 	if c.wrongPin {
 		me = c.certs.identities["bob"]
 	}
 	alg := unhex("0e0000000c300a06082a8648ce3d040302")
-	eap := c.certs.mode == eapMode
+	eap := c.certs.mode == eapMode || c.certs.mode == passwordMode
 	c.nextID = 1
 	// Request both address families, with a different IPv4 hint and broad selectors.
 	// Verify only the configured host pair is installed, even after many EAP rounds.
@@ -1163,8 +1222,14 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 		return reply
 	}
 	start := take(&reply, 0)
-	must(len(reply) == 0 && bytes.Equal(start, unhex("010100060d20")), "bad EAP-TLS start or premature Child SA")
-	key := c.tlsExchange(me, server)
+	must(len(reply) == 0, "premature Child SA")
+	var key []byte
+	if c.certs.mode == passwordMode {
+		key = c.passwordExchange(id, start)
+	} else {
+		must(bytes.Equal(start, unhex("010100060d20")), "bad EAP-TLS start")
+		key = c.tlsExchange(me, server)
+	}
 	if c.wrongPin {
 		return nil
 	}

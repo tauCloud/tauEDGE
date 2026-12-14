@@ -28,6 +28,7 @@ public:
         std::vector<std::byte> address;
         std::size_t partner;
         std::shared_ptr<const tau::vpn::ikev2::certificate_auth> certificate{};
+        pace::crypto::secret_buffer password_tag{};
     };
 
     struct options

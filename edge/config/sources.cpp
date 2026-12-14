@@ -337,6 +337,7 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
         for (auto& peer : part.ikev2->peers)
         {
             relative_path(peer.psk_file);
+            relative_path(peer.password_file);
             relative_path(peer.certificate_path);
         }
     }

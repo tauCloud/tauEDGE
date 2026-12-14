@@ -101,6 +101,9 @@ TEST_CASE("IKEv2 node: service inference, fragment-local paths and path-specific
         },
         "ikev2.peers[1].key_id"
     );
+    reject([](auto& x) { x.auth = "eap-mschapv2"; }, "ikev2.id_type");
+    reject([](auto& x) { x.auth = "eap-mschapv2"; }, "ikev2.peers[0].password_file");
+    reject([](auto& x) { x.peers[0].password_file = "unexpected"; }, "ikev2.peers[0].password_file");
     reject([](auto& x) { x.auth = "unknown"; }, "ikev2.auth");
     reject([](auto& x) { x.auth = "eap-tls"; }, "ikev2.certificate_path");
     reject([](auto& x) { x.certificate_path = "cert.pem"; }, "ikev2.certificate_path");
