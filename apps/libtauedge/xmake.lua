@@ -11,7 +11,7 @@ target("libtauedge")
     add_deps("tauedge_core", "tau_tun")
     if is_plat("iphoneos", "macosx") then
         -- libtauedge_bundle.a: this archive plus every static dependency (tauedge_core, the tau_* libraries, PACE,
-        -- OpenSSL's libcrypto, brotli), so an iOS Network Extension links one archive. Plain libtool, because
+        -- OpenSSL's libssl and libcrypto, brotli), so an iOS Network Extension links one archive. Plain libtool, because
         -- xmake's build.merge_archive policy drops the shared tau_tun from other targets' link lines.
         after_build(function (target)
             local archives = {target:targetfile()}

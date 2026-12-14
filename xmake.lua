@@ -41,6 +41,8 @@ if not has_config("gateway_only") then
     -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
     -- A second top-level require races the private dependency on clean installs.
     add_requireconfs("pace.openssl3", {override = true, private = false})
+    -- PACE also exports crypto itself. GNU ld needs its static archive after libssl.
+    add_linkorders("tauedge_core", "pace_runtime", "ssl", "crypto")
 end
 if has_config("tests") then
     add_requires("doctest")
