@@ -50,7 +50,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux
+          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux strongswan-charon strongswan-swanctl libcharon-extra-plugins
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
@@ -108,7 +108,14 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
-      - name: IKEv2 NAT-T, PSK, ESP forwarding and Child rekey (POSIX loopback)
+      - name: strongSwan initiator (isolated Linux network namespace)
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          sudo bash scripts/e2e_strongswan.sh "$binary"
+      - name: IKEv2 NAT-T, PSK, ESP forwarding, IKE and Child rekey (POSIX loopback)
         if: runner.os != 'Windows'
         timeout-minutes: 3
         run: |
