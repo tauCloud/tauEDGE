@@ -45,10 +45,16 @@
 - [本机管理](MANAGEMENT.md)默认关闭。管理员密钥可以断开连接和请求重载。只读密钥能查看所有 GET 结果，包括账号、设备和会话标识。已认证的非 GET 操作记录角色、操作和状态码。回环 HTTP 响应是明文，应限制主机访问，避免通过其他监听器转发管理端口。同路径轮换需本地重载。管理员和只读角色不能交换密钥，进程内 nonce 缓存跨轮换保留。
 - [反向 TCP 和 UDP 隧道](TUNNEL.md)的服务端回环入口信任同机进程。隧道令牌认证内网客户端，访客权限需单独配置。UDP 来源端口重用可能使新流量进入尚未过期的映射，应用协议仍需认证会话。
 - [frp 兼容模式](FRP.md)每项服务独占 TLS 端点，固定回环目标。域名只用于核对注册，访客请求须配置 Gateway 的精确 Host 或 SNI 路由。已验证官方 0.71.0 与 0.72.1 的 v1 协议，覆盖独立 TLS 连接和 `tcp_mux = true` 的 yamux 复用。
-- Gateway 可以在不持有密钥的情况下转发加密 UDP。完整版的 [WireGuard 响应端](WIREGUARD.md)单独持有密钥，支持手动或自动分配双栈地址。可选离线租约清单保留现有分配，删除设备并刷新后会释放地址。子网路由要求显式授权。指定出口需双方互相授权，受信出口可从指定网段向该客户端发包。节点不执行 NAT，不经过代理会话计量或管理踢线。热轮换密钥会清除受影响设备的握手、对端地址和旧会话，其他设备的回放窗保持不变。更改设备表或地址池须重启。
-- [IKEv2 和 ESP](IPSEC.md)以单端口 NAT-T 服务运行。设备对必须显式互相指定，使用独立 PSK、同一账号和同族单主机地址。新握手成功后替换旧会话，支持加密保活、删除、同路径 PSK 轮换和不带额外 DH 的 ESP Child SA 在线换钥。证书、EAP、MOBIKE、IKE SA 换钥与系统客户端互通仍待实现和验证。
+- Gateway 可以在不持有密钥的情况下转发加密 UDP。完整版的 [WireGuard 响应端](WIREGUARD.md)单独持有密钥，支持手动或自动分配双栈地址。可选离线租约清单保留现有分配，删除设备并刷新后会释放地址。子网路由要求显式授权。指定出口需双方互相授权，受信出口可从指定网段向该客户端发包。设备间转发不进入代理计量。配置 `egress_tag` 和 `node_routes` 可启用独立的用户态 TCP/UDP 出口，使用会话管理、代理分流与配额。热轮换密钥会清除受影响设备的握手、对端地址和旧会话，其他设备的回放窗保持不变。更改设备表或地址池须重启。
+- [IKEv2 和 ESP](IPSEC.md) 支持单端口 NAT-T 或可选初始握手端口、PSK、固定证书与 EAP-TLS。设备对必须显式互相指定、属于同一账号且内层主机地址同族。新握手成功后替换旧会话。对端可发起 IKE 和 Child SA 换钥。更改证书需重启。原生系统客户端、MOBIKE 和密码型 EAP 尚未验收。
 
 ## 验证范围
+
+2026-12-14 新增以下验证。
+
+- [Linux 互通任务](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586) 通过 39 项，macOS Release 通过 35 项。新增 REALITY 客户端对接 Xray、sing-box 与错误公钥拒绝。该轮 Linux 内核 WireGuard 双栈 TCP/UDP 出口和未授权设备拒绝通过，同一工作流中的 strongSwan 测试环境首次加载配置失败。
+- [双栈脚本](../scripts/e2e_dual_stack.py) 通过 10 种 TCP/UDP 绑定策略。完整 Debug 29 组和精简 Gateway 5 组通过。[wireguard-go](../scripts/wireguard-interop/egress_test.go) 两轮竞态检测通过，含代理回程、密钥轮换、用量持久化和配额耗尽。
+- [独立 Go 发起方](../scripts/ikev2-interop/main.go) 通过 PSK、双向 ECDSA、EAP-TLS 1.3、端口切换、FQDN、配置载荷、跨地址族 ESP、IKE 和 Child SA 换钥。错误签名、错误 MSK、使用其他登记设备的证书和会话建立后更换源端口均被拒绝。此项不能代替原生 VPN 客户端验证。
 
 2026-12-13 本机回归新增以下场景。[上轮完整 CI](https://github.com/tauCloud/tauEDGE/actions/runs/49012508257) 对应 `600ae3a`，覆盖 Windows、macOS、Linux、FreeBSD 的 TUN、移动交叉编译、协议互通、分层和模糊测试。该次 Linux 验证了隔离卷写满、内核 WireGuard、精简版编译和 UDP 容量回收。后续提交的跨平台结果以各自的 CI 为准。
 

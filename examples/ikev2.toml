@@ -5,6 +5,9 @@ services = ["vpn", "vnet"]
 
 [ikev2]
 listen = "127.0.0.1:14500/udp"
+# For bare IKE_SA_INIT on a second port, set init_port. Standard ports are 500 and 4500.
+# init_port = 15000
+auth = "psk"
 responder_id = "edge"
 aes_bits = 256
 mtu = 1400

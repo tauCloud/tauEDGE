@@ -39,7 +39,8 @@ and TCP with Vision over an `xtls_connection`.
 sealed session id, version, clock, short id), answers authenticated clients with a TLS 1.3 handshake mirrored from
 the borrowed site (its ServerHello and record sizes, with the HMAC-signed Ed25519 certificate), and splices everyone
 else to the real site. Its TLS 1.3 server side is a minimal key schedule and record layer on `pace::crypto`.
-Migration to the PACE 1.1 server hooks is pending. The REALITY client and uTLS fingerprints are planned separately.
+Migration to the PACE 1.1 server hooks is pending. The [REALITY client](../../docs/REALITY.md)
+uses the PACE Chrome preset, authenticates the peer proof and supports VLESS with or without Vision.
 
 **Hysteria 2** (`tau/proxy/hysteria2/`): on PACE's native QUIC and HTTP/3. The server authenticates with the HTTP/3
 `POST https://hysteria/auth` exchange (status 233), by password or "name:password"; every other request gets a 404
