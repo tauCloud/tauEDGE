@@ -19,7 +19,7 @@ handshake_reply psk_responder::finish_control(
     handshake_event event
 )
 {
-    // All protected exchanges share the IKE message ID and the sender's GCM IV counter.
+    // All protected exchanges share the IKE message ID and the sender's IV counter.
     std::vector<std::byte> original(request.begin(), request.end());
     auto response =
         sender_->seal({spi_i_, spi_r_, exchange, false, true, static_cast<std::uint32_t>(next_message_id_)}, reply)
@@ -52,7 +52,7 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     {
         return {};
     }
-    const auto decoded = open_sk(keys_.sk_ei, request);
+    const auto decoded = open_sk(keys_.sk_ei, request, cipher_);
     if (!decoded)
     {
         return {};
@@ -101,7 +101,7 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
             payload_view{payload_type::nonce, nr},
             payload_view{payload_type::ke, dh->response}
         };
-        fresh.sender_.emplace(keys.sk_er);
+        fresh.sender_.emplace(keys.sk_er, cipher_);
         fresh.keys_.sk_d = std::move(keys.sk_d);
         fresh.keys_.sk_ei = std::move(keys.sk_ei);
         const auto response = finish_control(exchange, request, reply, handshake_event::ike_rekeyed);
@@ -167,8 +167,8 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     pace::crypto::random_bytes(nr);
     const auto keys = derive_first_child_keys(next->cipher, keys_.sk_d, ni, nr);
     child_pair pair{
-        esp::inbound_sa(new_inbound_spi, keys.initiator_to_responder),
-        esp::outbound_sa(selected->initiator_spi, keys.responder_to_initiator)
+        esp::inbound_sa(new_inbound_spi, keys.initiator_to_responder, next->cipher),
+        esp::outbound_sa(selected->initiator_spi, keys.responder_to_initiator, 0, next->cipher)
     };
     const std::array reply{
         payload_view{payload_type::sa, selected->proposal},
@@ -195,7 +195,7 @@ std::optional<handshake_reply> psk_responder::respond_informational(std::span<co
     {
         return std::nullopt;
     }
-    const auto decoded = open_sk(keys_.sk_ei, request);
+    const auto decoded = open_sk(keys_.sk_ei, request, cipher_);
     if (!decoded)
     {
         return std::nullopt;

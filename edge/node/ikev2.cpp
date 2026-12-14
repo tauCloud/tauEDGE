@@ -81,10 +81,19 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
         }
         ports.push_back({peer.account_id, peer.device_id, {*address}, std::vector<std::string>{peer.partner}});
     }
-    using cipher = tau::vpn::ikev2::aes_gcm_16;
+    using cipher = tau::vpn::ikev2::cipher_suite;
+    auto selected = static_cast<cipher>(settings.aes_bits);
+    if (settings.cipher == "chacha20-poly1305")
+    {
+        selected = cipher::chacha20_poly1305;
+    }
+    else if (settings.cipher == "aes-cbc-sha256")
+    {
+        selected = settings.aes_bits == 128 ? cipher::aes_cbc_128_sha256 : cipher::aes_cbc_256_sha256;
+    }
     ikev2_server::options options{
         .id = settings.responder_id,
-        .cipher = static_cast<cipher>(settings.aes_bits),
+        .cipher = selected,
         .mtu = settings.mtu,
         .idle = config::parse_duration(settings.idle_timeout).value_or(0ms),
         .lifetime = config::parse_duration(settings.lifetime).value_or(0ms),

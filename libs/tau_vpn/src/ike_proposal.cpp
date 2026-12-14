@@ -24,6 +24,11 @@ enum transform : unsigned
     esn = 5
 };
 
+std::uint16_t aes_width(cipher_suite cipher)
+{
+    return cipher == cipher_suite::aes_128 || cipher == cipher_suite::aes_cbc_128_sha256 ? 128 : 256;
+}
+
 struct candidate
 {
     std::byte number{};
@@ -31,7 +36,8 @@ struct candidate
     std::uint64_t ike_spi{};
     bool acceptable = true;
     std::uint16_t group = 0;
-    bool encryption = false, sha256 = false, matching_group = false, no_esn = false, explicit_none = false;
+    bool encryption = false, sha256 = false, matching_group = false, no_esn = false, explicit_none = false,
+         integrity = false;
 };
 
 bool attributes_well_formed(bytes attributes)
@@ -53,7 +59,7 @@ bool attributes_well_formed(bytes attributes)
     return true;
 }
 
-bool read_transforms(bytes input, unsigned count, aes_gcm_16 cipher, bool esp, candidate& proposal)
+bool read_transforms(bytes input, unsigned count, cipher_suite cipher, bool esp, candidate& proposal)
 {
     for (unsigned i = 0; i < count; ++i)
     {
@@ -75,15 +81,22 @@ bool read_transforms(bytes input, unsigned count, aes_gcm_16 cipher, bool esp, c
         switch (std::to_integer<unsigned>(input[4]))
         {
             case encr:
-                proposal.encryption |=
-                    id == 20 && attrs.size() == 4 && detail::load_be<std::uint16_t>(attrs, 0) == 0x800e
-                    && detail::load_be<std::uint16_t>(attrs, 2) == static_cast<std::uint16_t>(cipher);
+                proposal.encryption |= cipher == cipher_suite::chacha20_poly1305
+                                           ? id == 28 && attrs.empty()
+                                           : id == (is_cbc(cipher) ? 12 : 20) && attrs.size() == 4
+                                                 && detail::load_be<std::uint16_t>(attrs, 0) == 0x800e
+                                                 && detail::load_be<std::uint16_t>(attrs, 2) == aes_width(cipher);
                 break;
             case prf:
                 proposal.acceptable &= !esp;
                 proposal.sha256 |= id == 5 && attrs.empty();
                 break;
             case integ:
+                if (is_cbc(cipher))
+                {
+                    proposal.integrity |= id == 12 && attrs.empty();
+                    break;
+                }
                 // AEAD permits only an omitted integrity transform or a single NONE.
                 proposal.acceptable &= !proposal.explicit_none && id == 0 && attrs.empty();
                 proposal.explicit_none = true;
@@ -106,7 +119,7 @@ bool read_transforms(bytes input, unsigned count, aes_gcm_16 cipher, bool esp, c
 
 std::vector<std::byte> encode_choice(
     const candidate& choice,
-    aes_gcm_16 cipher,
+    cipher_suite cipher,
     std::optional<esp_spis> esp,
     std::uint64_t rekey_spi
 )
@@ -133,21 +146,32 @@ std::vector<std::byte> encode_choice(
             result[previous] = std::byte{3};
         }
         previous = result.size();
-        const std::uint16_t size = type == encr ? 12 : 8;
+        const std::uint16_t size = type == encr && id != 28 ? 12 : 8;
         result.resize(previous + size);
         result[7] = static_cast<std::byte>(std::to_integer<unsigned>(result[7]) + 1);
         detail::store_be(result, previous + 2, size);
         result[previous + 4] = static_cast<std::byte>(type);
         detail::store_be(result, previous + 6, id);
     };
-    append(encr, 20);
-    detail::store_be(result, previous + 8, std::uint16_t{0x800e});
-    detail::store_be(result, previous + 10, static_cast<std::uint16_t>(cipher));
+    if (cipher == cipher_suite::chacha20_poly1305)
+    {
+        append(encr, 28);
+    }
+    else
+    {
+        append(encr, is_cbc(cipher) ? 12 : 20);
+        detail::store_be(result, previous + 8, std::uint16_t{0x800e});
+        detail::store_be(result, previous + 10, aes_width(cipher));
+    }
     if (!esp)
     {
         append(prf, 5);
     }
-    if (choice.explicit_none)
+    if (is_cbc(cipher))
+    {
+        append(integ, 12);
+    }
+    else if (choice.explicit_none)
     {
         append(integ, 0);
     }
@@ -228,7 +252,7 @@ std::optional<exchange_result> exchange_keys(bytes ke)
 
 std::optional<proposal_choice> select_proposal(
     bytes offers,
-    aes_gcm_16 cipher,
+    cipher_suite cipher,
     std::optional<esp_spis> esp,
     std::uint64_t rekey_spi,
     std::uint16_t group
@@ -276,7 +300,7 @@ std::optional<proposal_choice> select_proposal(
         {
             return std::nullopt;
         }
-        if (!first && current.acceptable && current.encryption
+        if (!first && current.acceptable && current.encryption && (!is_cbc(cipher) || current.integrity)
             && (esp ? current.no_esn : current.sha256 && current.matching_group))
         {
             first = current;

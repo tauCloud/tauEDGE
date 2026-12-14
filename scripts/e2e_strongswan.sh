@@ -7,7 +7,7 @@ if [[ $# != 1 || $EUID != 0 ]]; then
 fi
 if [[ -z "${TAUEDGE_SWAN_NS:-}" ]]; then
     export TAUEDGE_SWAN_NS=$(readlink /proc/self/ns/net)
-    for mode in psk certificate eap-tls; do
+    for mode in psk certificate eap-tls chacha20-poly1305 aes-cbc-sha256; do
         echo "Testing strongSwan $mode"
         TAUEDGE_SWAN_AUTH=$mode unshare --mount --net --pid --fork --mount-proc --kill-child bash "$0" "$(realpath "$1")"
     done
@@ -25,6 +25,23 @@ ip addr add 10.23.0.1/32 dev lo
 umask 077
 cd /run
 mode=$TAUEDGE_SWAN_AUTH
+cipher=aes-gcm
+ike=aes256gcm16-prfsha256-ecp256
+esp=aes256gcm16-noesn
+case "$mode" in
+    chacha20-poly1305)
+        cipher=$mode
+        mode=psk
+        ike=chacha20poly1305-prfsha256-curve25519
+        esp=chacha20poly1305-noesn
+        ;;
+    aes-cbc-sha256)
+        cipher=$mode
+        mode=psk
+        ike=aes256-sha256-prfsha256-modp2048
+        esp=aes256-sha256-noesn
+        ;;
+esac
 if [[ $mode == psk ]]; then
     openssl rand -hex 32 > alice.psk
     openssl rand -hex 32 > bob.psk
@@ -78,6 +95,7 @@ services=["vpn","vnet"]
 [ikev2]
 listen="127.0.0.1:14500/udp"
 auth="$mode"
+cipher="$cipher"
 responder_id="$server"
 $settings
 [[ikev2.peers]]
@@ -103,7 +121,7 @@ connections {
         remote_addrs = 127.0.0.1
         local_port = 4500
         remote_port = 14500
-        proposals = aes256gcm16-prfsha256-ecp256
+        proposals = $ike
         mobike = no
         encap = yes
         send_certreq = no
@@ -121,7 +139,7 @@ connections {
             net {
                 local_ts = 10.23.0.1/32
                 remote_ts = 10.23.0.2/32
-                esp_proposals = aes256gcm16-noesn
+                esp_proposals = $esp
             }
         }
     }
@@ -181,4 +199,4 @@ for stage in rekey reauth; do
     test "$i" -lt 100
 done
 swanctl --terminate --ike edge --timeout 8
-echo "PASS strongSwan NAT-T, $mode, ESP installation, IKE SA rekey, reauthentication and Delete"
+echo "PASS strongSwan NAT-T, $mode, $cipher, ESP installation, IKE SA rekey, reauthentication and Delete"

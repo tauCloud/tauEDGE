@@ -174,6 +174,7 @@ struct ikev2_config
     std::string auth = "psk";
     std::string certificate_path{};
     std::string key_path{};
+    std::string cipher = "aes-gcm";
     friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
 };
 

@@ -114,6 +114,23 @@ TEST_CASE("IKEv2 node: service inference, fragment-local paths and path-specific
         },
         "ikev2.peers[0].certificate_path"
     );
+    reject([](auto& x) { x.cipher = "unknown"; }, "ikev2.cipher");
+    reject(
+        [](auto& x)
+        {
+            x.cipher = "chacha20-poly1305";
+            x.aes_bits = 128;
+        },
+        "ikev2.aes_bits"
+    );
+    reject(
+        [](auto& x)
+        {
+            x.cipher = "aes-cbc-sha256";
+            x.mtu = 65451;
+        },
+        "ikev2.mtu"
+    );
     reject([](auto& x) { x.aes_bits = 192; }, "ikev2.aes_bits");
     reject([](auto& x) { x.mtu = 1279; }, "ikev2.mtu");
     reject([](auto& x) { x.idle_timeout = "0s"; }, "ikev2.idle_timeout");

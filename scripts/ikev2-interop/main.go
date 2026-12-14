@@ -785,6 +785,19 @@ address=%q
 			bad.expectSilence()
 			a.info(a.nextID, nil, nil)
 			b.info(b.nextID, nil, nil)
+			// Failed reauthentication must leave the current SA usable. A
+			// successful fresh AUTH replaces it and invalidates its ESP keys.
+			bad.handshake("alice", nil, false)
+			forward(a, b, 5)
+			replacement := dial(loopback, port, 1, 2)
+			defer replacement.conn.Close()
+			replacement.certs, replacement.initPort = pins, initPort
+			replacement.handshake("alice", nil, true)
+			a.write(a.esp(ping(a.ip, b.ip, 6)))
+			b.expectSilence()
+			a = replacement
+			forward(a, b, 7)
+			forward(b, a, 8)
 			reload(cmd.Process, events, true, false)
 			// Reject a valid but changed pin on reload. Preserve established sessions.
 			pins.issue(dir, "alice")

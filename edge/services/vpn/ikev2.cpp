@@ -60,7 +60,7 @@ enum class phase
 struct session
 {
     session(
-        ike::aes_gcm_16 cipher,
+        ike::cipher_suite cipher,
         std::uint64_t spi_r,
         std::uint64_t spi_i,
         const endpoint& from,
@@ -115,7 +115,7 @@ struct ikev2_server::state
     {
         if (!config.forward || config.peers.empty() || config.peers.size() > 256 || config.id.empty()
             || config.id.size() > 256 || config.idle < 1s || config.lifetime < config.idle || config.lifetime > 24h
-            || config.mtu < 1280 || config.mtu > 65507 - 40)
+            || config.mtu < 1280 || config.mtu > (ike::is_cbc(config.cipher) ? 65450U : 65467U))
         {
             throw std::invalid_argument("invalid IKEv2 settings");
         }
@@ -450,7 +450,7 @@ struct ikev2_server::state
     result data(const ike::nat_t_datagram& frame, const endpoint& local, const endpoint& from, time_point now)
     {
         const auto it = inbound.find(frame.spi);
-        if (it == inbound.end() || frame.packet.size() > config.mtu + 40)
+        if (it == inbound.end() || frame.packet.size() > config.mtu + (ike::is_cbc(config.cipher) ? 57U : 40U))
         {
             return {};
         }
@@ -634,7 +634,7 @@ pace::task<void> listen_ike(
     const auto bound = socket.local_endpoint();
     const bool wildcard = bound.address == "0.0.0.0" || bound.address == "::";
     const auto cancelled = co_await pace::this_task::cancellation();
-    std::vector<std::byte> buffer(std::max(max_ike + 4, mtu + 40));
+    std::vector<std::byte> buffer(std::max(max_ike + 4, mtu + 57));
     auto sweep = pace::deadline::after(1s);
     for (;;)
     {

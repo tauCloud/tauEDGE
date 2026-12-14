@@ -33,7 +33,7 @@ public:
     struct options
     {
         std::string id;
-        tau::vpn::ikev2::aes_gcm_16 cipher;
+        tau::vpn::ikev2::cipher_suite cipher;
         std::size_t mtu;
         std::chrono::milliseconds idle, lifetime;
         std::vector<peer> peers;

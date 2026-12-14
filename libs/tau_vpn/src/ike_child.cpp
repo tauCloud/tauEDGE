@@ -191,7 +191,8 @@ std::uint8_t next_header(const first_child_policy& policy)
 
 void wire::validate(const first_child_policy& policy)
 {
-    if ((policy.cipher != aes_gcm_16::aes_128 && policy.cipher != aes_gcm_16::aes_256)
+    if ((policy.cipher != cipher_suite::aes_128 && policy.cipher != cipher_suite::aes_256
+         && policy.cipher != cipher_suite::chacha20_poly1305 && !is_cbc(policy.cipher))
         || (policy.initiator_spi && policy.initiator_spi < 256) || policy.responder_spi < 256
         || policy.initiator_ip.size() != policy.responder_ip.size() || policy.initiator_ip == policy.responder_ip
         || !unicast(policy.initiator_ip) || !unicast(policy.responder_ip))

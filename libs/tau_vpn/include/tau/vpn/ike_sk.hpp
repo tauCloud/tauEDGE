@@ -8,24 +8,25 @@
 #include <span>
 #include <vector>
 
+#include <tau/vpn/ike_keys.hpp>
 #include <tau/vpn/ikev2.hpp>
 
 namespace tau::vpn::ikev2
 {
-/// RFC 5282, one outer SK payload. Supply 16 or 32 AES key bytes plus four salt bytes (SK_ei or SK_er).
+/// One outer SK payload. Supply the directional key bundle returned by derive_ike_keys.
+/// Omitting the suite selects AES-GCM based on key length.
 /// Each direction needs a single serialized sender for the entire lifetime of a fresh traffic key.
 /// Retransmit the original wire image. Never restart a counter under an existing key.
 class sk_sender
 {
 public:
-    explicit sk_sender(std::span<const std::byte> sk_e);
+    explicit sk_sender(std::span<const std::byte> sk_e, std::optional<cipher_suite> suite = {});
 
     /// No IKE_SA_INIT or nested SK. Invalid messages return nullopt. Exhaustion throws std::overflow_error.
     [[nodiscard]] std::optional<std::vector<std::byte>> seal(const header& fields, std::span<const payload_view> inner);
 
 private:
-    pace::crypto::aead cipher_;
-    std::array<std::byte, pace::crypto::aead::nonce_size> nonce_{};
+    wire::traffic_cipher cipher_;
     std::uint64_t iv_ = 0;
 };
 
@@ -42,7 +43,11 @@ public:
     }
 
 private:
-    friend std::optional<sk_message> open_sk(std::span<const std::byte>, std::span<const std::byte>);
+    friend std::optional<sk_message> open_sk(
+        std::span<const std::byte>,
+        std::span<const std::byte>,
+        std::optional<cipher_suite>
+    );
     sk_message() = default;
     pace::crypto::secret_buffer plaintext_;
     message_view view_;
@@ -50,5 +55,9 @@ private:
 
 /// Authenticates the exact IKE and SK headers and ciphertext before parsing inner payloads. The caller
 /// checks direction, SPIs, exchange, message IDs, duplicates and peer AUTH. Invalid key sizes throw.
-[[nodiscard]] std::optional<sk_message> open_sk(std::span<const std::byte> sk_e, std::span<const std::byte> packet);
+[[nodiscard]] std::optional<sk_message> open_sk(
+    std::span<const std::byte> sk_e,
+    std::span<const std::byte> packet,
+    std::optional<cipher_suite> suite = {}
+);
 } // namespace tau::vpn::ikev2

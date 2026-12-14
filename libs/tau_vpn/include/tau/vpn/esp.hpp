@@ -1,7 +1,5 @@
 #pragma once
 
-#include <pace/crypto/primitives.hpp>
-
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -10,8 +8,11 @@
 #include <span>
 #include <vector>
 
-/// RFC 4106 AES-GCM with a 16-byte tag and 32-bit (non-extended) sequence numbers.
-/// Both SA constructors take the IKE KEYMAT of one direction: 16 or 32 AES key bytes plus four salt bytes.
+#include <tau/vpn/ike_keys.hpp>
+
+/// RFC 4106 AES-GCM, RFC 7634 ChaCha20-Poly1305 or AES-CBC with HMAC-SHA-256-128.
+/// 32-bit (non-extended) sequence numbers. Omitted suite implies AES-GCM.
+/// Both SA constructors take the IKE KEYMAT of one direction: encryption key plus salt or integrity key.
 /// Invalid lengths and reserved SPIs (0 through 255) throw std::invalid_argument. Serialize calls on each SA.
 namespace tau::vpn::esp
 {
@@ -36,7 +37,12 @@ enum class seal_error
 class outbound_sa
 {
 public:
-    outbound_sa(std::uint32_t spi, std::span<const std::byte> keymat, std::uint32_t last_sequence = 0);
+    outbound_sa(
+        std::uint32_t spi,
+        std::span<const std::byte> keymat,
+        std::uint32_t last_sequence = 0,
+        std::optional<ikev2::cipher_suite> suite = {}
+    );
 
     [[nodiscard]] std::expected<std::vector<std::byte>, seal_error> seal(
         std::span<const std::byte> payload,
@@ -46,14 +52,13 @@ public:
 private:
     std::uint32_t spi_;
     std::uint32_t sequence_;
-    pace::crypto::aead cipher_;
-    std::array<std::byte, pace::crypto::aead::nonce_size> nonce_{};
+    ikev2::wire::traffic_cipher cipher_;
 };
 
 class inbound_sa
 {
 public:
-    inbound_sa(std::uint32_t spi, std::span<const std::byte> keymat);
+    inbound_sa(std::uint32_t spi, std::span<const std::byte> keymat, std::optional<ikev2::cipher_suite> suite = {});
 
     /// Discard malformed, unauthenticated, replayed and dummy packets. The caller must check the authenticated
     /// inner packet and its traffic selectors before forwarding.
@@ -63,7 +68,6 @@ private:
     std::uint32_t spi_;
     std::uint32_t highest_ = 0;
     std::uint64_t seen_ = 0;
-    pace::crypto::aead cipher_;
-    std::array<std::byte, pace::crypto::aead::nonce_size> nonce_{};
+    ikev2::wire::traffic_cipher cipher_;
 };
 } // namespace tau::vpn::esp

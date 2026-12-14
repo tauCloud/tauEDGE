@@ -12,34 +12,35 @@ namespace
 {
 using namespace pace::crypto;
 constexpr std::size_t aad_size = 8; // SPI || sequence number
-constexpr std::size_t salt_size = 4;
-constexpr std::size_t iv_size = 8;
-constexpr std::size_t prefix_size = aad_size + iv_size;
 constexpr std::size_t trailer_size = 2;
-constexpr std::size_t overhead = prefix_size + trailer_size + aead::tag_size;
+
 constexpr std::uint8_t no_next_header = 59;
 
-aead make_cipher(std::uint32_t spi, direction mode, std::span<const std::byte> keymat)
+ikev2::wire::traffic_cipher make_cipher(
+    std::uint32_t spi,
+    direction mode,
+    std::span<const std::byte> keymat,
+    std::optional<ikev2::cipher_suite> suite
+)
 {
     if (spi < 256)
     {
         throw std::invalid_argument("reserved ESP SPI");
     }
-    if (keymat.size() != 16 + salt_size && keymat.size() != 32 + salt_size)
-    {
-        throw std::invalid_argument("invalid ESP AES-GCM KEYMAT size");
-    }
-    const auto key = keymat.first(keymat.size() - salt_size);
-    return aead(key.size() == 16 ? cipher::aes_128_gcm : cipher::aes_256_gcm, mode, key);
+    return ikev2::wire::traffic_cipher(keymat, mode, suite);
 }
 } // namespace
 
-outbound_sa::outbound_sa(std::uint32_t spi, std::span<const std::byte> keymat, std::uint32_t last_sequence)
+outbound_sa::outbound_sa(
+    std::uint32_t spi,
+    std::span<const std::byte> keymat,
+    std::uint32_t last_sequence,
+    std::optional<ikev2::cipher_suite> suite
+)
     : spi_(spi)
     , sequence_(last_sequence)
-    , cipher_(make_cipher(spi, direction::encrypt, keymat))
+    , cipher_(make_cipher(spi, direction::encrypt, keymat, suite))
 {
-    std::ranges::copy(keymat.last(salt_size), nonce_.begin());
 }
 
 std::expected<std::vector<std::byte>, seal_error> outbound_sa::seal(
@@ -51,19 +52,19 @@ std::expected<std::vector<std::byte>, seal_error> outbound_sa::seal(
     {
         return std::unexpected(seal_error::rekey_required);
     }
-    if (payload.size() > (max_packet_size & ~std::size_t{3}) - overhead)
+    const auto prefix_size = aad_size + cipher_.iv_size();
+    const auto overhead = prefix_size + trailer_size + aead::tag_size;
+    const auto alignment = std::max(std::size_t{4}, cipher_.alignment());
+    const auto padding = (alignment - (payload.size() + trailer_size) % alignment) % alignment;
+    if (payload.size() > max_packet_size - overhead - padding)
     {
         return std::unexpected(seal_error::packet_too_large);
     }
-    const auto padding = (4 - (payload.size() + trailer_size) % 4) % 4;
     std::vector<std::byte> packet(overhead + payload.size() + padding);
     // Consume the number before encryption, even if the provider subsequently fails.
     ++sequence_;
     detail::store_be(packet, 0, spi_);
     detail::store_be(packet, 4, sequence_);
-    detail::store_be(nonce_, salt_size, static_cast<std::uint64_t>(sequence_));
-    std::ranges::copy(std::span(nonce_).last(iv_size), packet.data() + aad_size);
-
     auto body = std::span(packet).subspan(prefix_size);
     std::ranges::copy(payload, body.begin());
     for (std::size_t i = 0; i < padding; ++i)
@@ -72,21 +73,21 @@ std::expected<std::vector<std::byte>, seal_error> outbound_sa::seal(
     }
     body[payload.size() + padding] = static_cast<std::byte>(padding);
     body[payload.size() + padding + 1] = static_cast<std::byte>(next_header);
-    cipher_.seal(nonce_, std::span(packet).first(aad_size), body);
+    cipher_.seal(packet, aad_size, sequence_);
     return packet;
 }
 
-inbound_sa::inbound_sa(std::uint32_t spi, std::span<const std::byte> keymat)
+inbound_sa::inbound_sa(std::uint32_t spi, std::span<const std::byte> keymat, std::optional<ikev2::cipher_suite> suite)
     : spi_(spi)
-    , cipher_(make_cipher(spi, direction::decrypt, keymat))
+    , cipher_(make_cipher(spi, direction::decrypt, keymat, suite))
 {
-    std::ranges::copy(keymat.last(salt_size), nonce_.begin());
 }
 
 std::optional<plaintext> inbound_sa::open(std::span<const std::byte> packet)
 {
-    if (packet.size() < overhead || packet.size() > max_packet_size || packet.size() % 4 != 0
-        || detail::load_be<std::uint32_t>(packet, 0) != spi_)
+    const auto prefix_size = aad_size + cipher_.iv_size();
+    if (packet.size() < prefix_size + trailer_size + aead::tag_size || packet.size() > max_packet_size
+        || packet.size() % 4 != 0 || detail::load_be<std::uint32_t>(packet, 0) != spi_)
     {
         return std::nullopt;
     }
@@ -105,10 +106,8 @@ std::optional<plaintext> inbound_sa::open(std::span<const std::byte> packet)
     }
 
     // The peer may allocate IVs independently of its sequence numbers.
-    std::ranges::copy(packet.subspan(aad_size, iv_size), nonce_.begin() + salt_size);
-    const auto ciphertext = packet.subspan(prefix_size);
-    std::vector<std::byte> body(ciphertext.begin(), ciphertext.end());
-    if (!cipher_.open(nonce_, packet.first(aad_size), body))
+    std::vector<std::byte> body(packet.size() - prefix_size);
+    if (!cipher_.open(packet, aad_size, body))
     {
         return std::nullopt;
     }

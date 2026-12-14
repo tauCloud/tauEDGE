@@ -64,7 +64,7 @@ struct psk_peer
 /// Specify two distinct unicast hosts of the same family as 4 or 16 bytes in network order.
 struct first_child_policy
 {
-    aes_gcm_16 cipher{};
+    cipher_suite cipher{};
     std::uint32_t initiator_spi = 0; ///< Zero learns the inbound SPI from the authenticated peer proposal.
     std::uint32_t responder_spi = 0;
     std::vector<std::byte> initiator_ip;
@@ -114,9 +114,9 @@ class psk_responder
 {
 public:
     /// Deferred binding for a shared listener. Never grant access based on pending_identity alone.
-    psk_responder(aes_gcm_16 cipher, std::uint64_t responder_spi);
+    psk_responder(cipher_suite cipher, std::uint64_t responder_spi);
     psk_responder(
-        aes_gcm_16 cipher,
+        cipher_suite cipher,
         std::uint64_t responder_spi,
         const psk_peer& peer,
         std::optional<first_child_policy> child = std::nullopt
@@ -124,7 +124,7 @@ public:
     psk_responder(const psk_responder&) = delete;
     psk_responder& operator=(const psk_responder&) = delete;
 
-    /// Select a single offered suite containing the configured AES-GCM-16 width, PRF_HMAC_SHA2_256 and ECP-256.
+    /// Select a single offered suite containing the configured cipher suite, PRF_HMAC_SHA2_256 and KE group.
     /// Success alone does not authenticate the initiator. Only byte-identical retries receive a cached reply.
     [[nodiscard]] std::optional<handshake_reply> respond_init(
         std::span<const std::byte> request,
@@ -156,7 +156,7 @@ public:
     /// on a rekeyed SA. Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
     [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
 
-    /// Peer-initiated ESP replacement or IKE rekey with fresh ECP-256.
+    /// Peer-initiated ESP replacement or IKE rekey with fresh DH keys.
     /// Supply an unbound responder with a fresh SPI for an IKE rekey. On ike_rekeyed it
     /// inherits both Child SAs, including sequence numbers and replay windows.
     /// Reserve the supplied local SPI only on child_rekeyed. Keep the previous inbound
@@ -216,7 +216,7 @@ private:
     void configure(const psk_peer& peer, std::optional<first_child_policy> child);
     [[nodiscard]] std::optional<sk_message> open_auth(std::span<const std::byte> request) const;
 
-    aes_gcm_16 cipher_;
+    cipher_suite cipher_;
     std::uint64_t spi_r_;
     std::uint64_t spi_i_ = 0;
     pace::crypto::secret_buffer idi_;

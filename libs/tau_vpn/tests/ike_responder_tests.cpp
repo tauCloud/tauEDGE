@@ -516,6 +516,102 @@ initiator_state start_exchange(psk_responder& server)
     return {std::move(request), response, std::move(keys)};
 }
 
+TEST_CASE("IKEv2 and ESP: ChaCha20-Poly1305 and AES-CBC with mandatory HMAC-SHA-256-128")
+{
+    for (auto suite :
+         {cipher_suite::chacha20_poly1305, cipher_suite::aes_cbc_128_sha256, cipher_suite::aes_cbc_256_sha256})
+    {
+        CAPTURE(static_cast<unsigned>(suite));
+        const bool wide = suite == cipher_suite::aes_cbc_256_sha256;
+        auto proposal =
+            is_cbc(suite)
+                ? hex("0000002c010100040300000c0100000c800e00800300000802000005030000080300000c0000000804000013")
+                : hex("0000002001010003030000080100001c03000008020000050000000804000013");
+        auto esp = is_cbc(suite)
+                       ? hex("0000002801030403010203040300000c0100000c800e0080030000080300000c0000000805000000")
+                       : hex("0000001c0103040201020304030000080100001c0000000805000000");
+        if (wide)
+        {
+            proposal[18] = esp[22] = std::byte{1};
+            proposal[19] = esp[23] = std::byte{};
+        }
+        auto policy = ipv4_policy;
+        policy.cipher = suite;
+        psk_responder server(suite, spi_r, peer, policy);
+        auto init = decode(init_request).value();
+        pace::crypto::ike_key_exchange client(pace::crypto::ike_group::ecp256);
+        auto ke = client.offer();
+        ke.insert(ke.begin(), 4, std::byte{});
+        ke[1] = std::byte{19};
+        init.payloads[1].body = ke;
+        auto invalid = proposal;
+        if (is_cbc(suite))
+        {
+            invalid[35] = std::byte{}; // NONE instead of the required integrity transform.
+        }
+        else
+        {
+            invalid.assign(init.payloads[0].body.begin(), init.payloads[0].body.end());
+            invalid[15] = std::byte{28}; // ChaCha must not carry a key length attribute.
+        }
+        init.payloads[0].body = invalid;
+        CHECK_FALSE(server.respond_init(encode(init.header, init.payloads).value()));
+        init.payloads[0].body = proposal;
+        const auto request = encode(init.header, init.payloads).value();
+        const auto reply = server.respond_init(request);
+        REQUIRE(reply);
+        const auto response = decode(reply->packet).value();
+        CHECK(std::ranges::equal(response.payloads[0].body, proposal));
+        const auto shared = client.finish(response.payloads[1].body.subspan(4));
+        const auto ni = init.payloads[2].body;
+        const auto nr = response.payloads[2].body;
+        const auto keys = derive_ike_keys(suite, {ni, nr, spi_i, spi_r, shared});
+        const auto auth = make_psk_auth(psk, {request, nr, keys.sk_pi, idi});
+        sk_sender sender(keys.sk_ei, suite);
+        auto inner = auth_request(idi, auth);
+        inner[2].body = esp;
+        inner[3].body = tsi;
+        inner[4].body = tsr;
+        const auto proof = sender.seal(request_fields, inner).value();
+        for (std::size_t i : {32U, 48U, static_cast<unsigned>(proof.size() - 1)})
+        {
+            auto tampered = proof;
+            tampered[i] ^= std::byte{1};
+            CHECK_FALSE(open_sk(keys.sk_ei, tampered, suite));
+        }
+        if (is_cbc(suite))
+        {
+            const auto again = sender.seal(request_fields, inner).value();
+            CHECK_FALSE(std::ranges::equal(bytes(proof).subspan(32, 16), bytes(again).subspan(32, 16)));
+            auto mac = pace::crypto::hmac(
+                pace::crypto::hash::sha256,
+                bytes(keys.sk_ei).last(32),
+                bytes(proof).first(proof.size() - 16)
+            );
+            CHECK(std::ranges::equal(bytes(mac).first(16), bytes(proof).last(16)));
+        }
+        else
+        {
+            CHECK_FALSE(open_sk(keys.sk_ei, proof, cipher_suite::aes_256));
+        }
+        const auto result = server.respond_auth(proof);
+        REQUIRE(result);
+        REQUIRE(server.has_child());
+        REQUIRE(open_sk(keys.sk_er, result->packet, suite));
+        const auto child_keys = derive_first_child_keys(suite, keys.sk_d, ni, nr);
+        tau::vpn::esp::outbound_sa send(policy.responder_spi, child_keys.initiator_to_responder, 0, suite);
+        tau::vpn::esp::inbound_sa receive(policy.initiator_spi, child_keys.responder_to_initiator, suite);
+        const auto inbound = send.seal(from_initiator, 4).value();
+        auto forged = inbound;
+        forged[8] ^= std::byte{1};
+        CHECK_FALSE(server.open_ip(forged));
+        CHECK(server.open_ip(inbound).value() == from_initiator);
+        CHECK_FALSE(server.open_ip(inbound));
+        const auto outbound = server.seal_ip(from_responder).value();
+        CHECK(receive.open(outbound).value().payload == from_responder);
+    }
+}
+
 TEST_CASE("IKEv2 Child SA: require explicit algorithm, non-reserved SPIs and two exact unicast hosts")
 {
     constexpr auto aes = aes_gcm_16::aes_128;

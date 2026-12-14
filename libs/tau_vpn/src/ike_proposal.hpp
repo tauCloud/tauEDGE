@@ -37,7 +37,7 @@ struct proposal_choice
 /// Select one complete proposal. A missing SPI pair requests IKE, otherwise ESP.
 std::optional<proposal_choice> select_proposal(
     std::span<const std::byte> offers,
-    aes_gcm_16 cipher,
+    cipher_suite cipher,
     std::optional<esp_spis> esp = std::nullopt,
     std::uint64_t rekey_spi = 0,
     std::uint16_t group = 19

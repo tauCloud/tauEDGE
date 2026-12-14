@@ -129,18 +129,20 @@ bool verify_psk_auth(bytes psk, const signed_octets& input, bytes auth_body)
            && constant_time_equal(auth_body.subspan(4), auth_mac(psk, input));
 }
 
-psk_responder::psk_responder(aes_gcm_16 cipher, std::uint64_t responder_spi)
+psk_responder::psk_responder(cipher_suite cipher, std::uint64_t responder_spi)
     : cipher_(cipher)
     , spi_r_(responder_spi)
 {
-    if (!spi_r_ || (cipher != aes_gcm_16::aes_128 && cipher != aes_gcm_16::aes_256))
+    if (!spi_r_
+        || (cipher != cipher_suite::aes_128 && cipher != cipher_suite::aes_256
+            && cipher != cipher_suite::chacha20_poly1305 && !is_cbc(cipher)))
     {
         throw std::invalid_argument("invalid IKEv2 responder parameters");
     }
 }
 
 psk_responder::psk_responder(
-    aes_gcm_16 cipher,
+    cipher_suite cipher,
     std::uint64_t responder_spi,
     const psk_peer& peer,
     std::optional<first_child_policy> child
@@ -296,7 +298,7 @@ std::optional<sk_message> psk_responder::open_auth(bytes request) const
     {
         return std::nullopt;
     }
-    auto decoded = open_sk(keys_.sk_ei, request);
+    auto decoded = open_sk(keys_.sk_ei, request, cipher_);
     if (!decoded)
     {
         return std::nullopt;
@@ -350,7 +352,7 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
     attempted_ = true;
     if (!sender_)
     {
-        sender_.emplace(keys_.sk_er);
+        sender_.emplace(keys_.sk_er, cipher_);
     }
     const auto respond = [&](std::span<const payload_view> reply, handshake_event event)
     {
@@ -532,8 +534,8 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         reply.push_back({payload_type::tsr, selected->tsr});
         const auto material = derive_first_child_keys(policy_->cipher, keys.sk_d, ni_, nr_);
         next.emplace(
-            esp::inbound_sa(policy_->responder_spi, material.initiator_to_responder),
-            esp::outbound_sa(selected->initiator_spi, material.responder_to_initiator)
+            esp::inbound_sa(policy_->responder_spi, material.initiator_to_responder, policy_->cipher),
+            esp::outbound_sa(selected->initiator_spi, material.responder_to_initiator, 0, policy_->cipher)
         );
     }
     else

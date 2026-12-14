@@ -72,14 +72,26 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
     {
         out.push_back({"ikev2.responder_id", "expected 1 to 256 ID bytes or a lowercase DNS name for fqdn"});
     }
-    if (settings.aes_bits != 128 && settings.aes_bits != 256)
+    if (settings.cipher != "aes-gcm" && settings.cipher != "chacha20-poly1305" && settings.cipher != "aes-cbc-sha256")
+    {
+        out.push_back({"ikev2.cipher", "expected aes-gcm, aes-cbc-sha256 or chacha20-poly1305"});
+    }
+    if (settings.cipher == "chacha20-poly1305" && settings.aes_bits != 256)
+    {
+        out.push_back({"ikev2.aes_bits", "omit aes_bits for chacha20-poly1305"});
+    }
+    else if (settings.aes_bits != 128 && settings.aes_bits != 256)
     {
         out.push_back({"ikev2.aes_bits", "expected 128 or 256"});
     }
     // Leave room for ESP, the explicit IV, padding, the trailer and the authentication tag.
-    if (settings.mtu < 1280 || settings.mtu > 65507 - 40)
+    const bool cbc = settings.cipher == "aes-cbc-sha256";
+    if (settings.mtu < 1280 || settings.mtu > (cbc ? 65450U : 65467U))
     {
-        out.push_back({"ikev2.mtu", "expected an inner MTU between 1280 and 65467"});
+        out.push_back(
+            {"ikev2.mtu",
+             cbc ? "expected an inner MTU between 1280 and 65450" : "expected an inner MTU between 1280 and 65467"}
+        );
     }
     const auto idle = parse_duration(settings.idle_timeout);
     const auto lifetime = parse_duration(settings.lifetime);
