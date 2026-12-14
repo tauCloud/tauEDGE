@@ -6,6 +6,7 @@
 #include <pace/dns/resolver.hpp>
 #include <pace/net.hpp>
 #include <pace/runtime.hpp>
+#include "dns_sockets.hpp"
 #include "fakes.hpp"
 
 #include <array>
@@ -225,10 +226,10 @@ public:
     {
         state_->zone = std::move(zone);
         state_->delay = delay;
-        pace::udp::socket udp(io, {"127.0.0.1", 0});
+        auto [udp, tcp] = bind_dns_sockets(io);
         port_ = udp.local_endpoint().port;
         io.spawn(serve_udp(std::move(udp), state_));
-        io.spawn(serve_tcp(pace::tcp::listen(io, {"127.0.0.1", port_}), state_));
+        io.spawn(serve_tcp(std::move(tcp), state_));
     }
 
     [[nodiscard]] std::uint16_t port() const noexcept

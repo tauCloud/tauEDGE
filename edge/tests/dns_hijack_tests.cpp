@@ -1,15 +1,14 @@
 #include <pace/net.hpp>
 #include <pace/runtime.hpp>
+#include "dns_sockets.hpp"
 #include "fakes.hpp"
 
 #include <array>
 #include <chrono>
 #include <cstdint>
 #include <memory>
-#include <optional>
 #include <stdexcept>
 #include <string_view>
-#include <system_error>
 
 #include <doctest/doctest.h>
 #include <edge/core/dns_hijack.hpp>
@@ -175,31 +174,11 @@ std::uint16_t start_upstream(
     std::uint16_t preferred = 0
 )
 {
-    // UDP and TCP use independent port spaces. Start neither task until both
-    // binds succeed, so a collision leaves no listener behind.
-    for (unsigned attempt = 0;; ++attempt)
-    {
-        std::optional<pace::udp::socket> udp;
-        std::optional<pace::tcp::listener> tcp;
-        std::uint16_t port = attempt ? 0 : preferred;
-        try
-        {
-            udp.emplace(io, pace::udp::endpoint{"127.0.0.1", port});
-            port = udp->local_endpoint().port;
-            tcp.emplace(pace::tcp::listen(io, {"127.0.0.1", port}));
-        }
-        catch (const std::system_error& error)
-        {
-            if (error.code() != std::errc::address_in_use || attempt == 15)
-            {
-                throw;
-            }
-            continue;
-        }
-        io.spawn(dns_udp_server(std::move(*udp), seen, truncate_udp));
-        io.spawn(dns_tcp_server(std::move(*tcp), seen));
-        return port;
-    }
+    auto [udp, tcp] = tau::edge::testing::bind_dns_sockets(io, preferred);
+    const auto port = udp.local_endpoint().port;
+    io.spawn(dns_udp_server(std::move(udp), seen, truncate_udp));
+    io.spawn(dns_tcp_server(std::move(tcp), seen));
+    return port;
 }
 
 session_meta dns_session(tau::edge::network transport)
