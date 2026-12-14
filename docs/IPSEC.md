@@ -23,6 +23,8 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 - `responder_id` 和各设备的 `key_id` 必须互不相同，默认使用 `ID_KEY_ID`。每个 `[[ikev2.peers]]` 只配置一个单播主机地址，`partner` 填同账号另一设备的 `device_id`，双方必须互相指定且地址族相同。允许 1 至 128 对设备。只转发通过身份、源地址和目标地址校验的包。与 WireGuard 使用独立转发表，不接系统 TUN、Gateway 或互联网出口。
 - `psk_file` 相对声明它的配置文件解析。去掉一处行尾换行后，按原始 32 至 256 字节使用，不解码十六进制文本，不允许内嵌换行或 NUL。原路径更新后，用 `SIGHUP` 或已签名的本机管理重载请求生效。任一密钥无效、重复或占用另一设备当前的密钥，整次更新失败。成功轮换会清理未完成的握手和换钥设备的旧会话，其余设备保留会话和回放窗。修改路径、监听、身份、设备表或其他 IKE 配置均须重启。
 - `cipher` 默认 `"aes-gcm"`，另支持 `"chacha20-poly1305"` 和 `"aes-cbc-sha256"`。AES 使用 `aes_bits` 选择 128 或 256 位，ChaCha20 使用 256 位，省略 `aes_bits`。节点为 IKE 和 ESP 配置同一套件，不自动降级。`mtu` 为内层包上限，范围 1280 至 65467，CBC 上限为 65450。示例使用 256 位和 1400 字节。待认证握手保留 15 秒，每个源 IP 最多 8 个，节点共 64 个。初始交换按每秒 16 次补充、突发 64 次限流。IKE 数据最多 8192 字节，不含零标记。
+- `mobike = true` 启用 [RFC 4555](https://www.rfc-editor.org/rfc/rfc4555.html) 的对端地址更新，默认关闭。双方在认证阶段协商后，节点只接受已认证的 `UPDATE_SA_ADDRESSES`。切换前通过候选地址发送独立的 `COOKIE2` 探测，最多发送四次，收到来自该路径的正确应答才切换。验证期间原路径继续转发。支持 IPv4 与 IPv6 间切换，仍使用 UDP 封装。一次只处理一条候选路径，不主动发布其他地址。
+- 客户端请求内部地址和掩码时，IPv4 返回 /32，IPv6 返回 /128。若指定伙伴确实提供 DNS，可设置 `partner_dns = true`，客户端请求同族 DNS 时会收到伙伴的隧道地址。默认关闭。此选项不启动解析器，也不放宽流量选择器。
 - `dpd_interval = "15s"` 可选，启用节点主动探测。间隔至少 1 秒且短于空闲期限，建议留出多次重试时间。无新流量时节点按间隔发送加密探测，丢包时原样重传。只有通过验证的当前应答才刷新空闲期限，硬期限保持不变。
 - `idle_timeout` 和 `lifetime` 均为 1 秒至 24 小时，后者不得更短。新通过校验的 ESP 和非重传保活请求刷新空闲期限。硬期限或 ESP 出站序号耗尽后须重新握手。支持对端发起的 IKE 和 ESP Child SA 在线换钥。替换 PSK 文件仍会撤销受影响的会话。删除 Child SA 后不能继续转发，删除 IKE SA 后仅为完全相同的删除重传短暂保留响应。
 
@@ -154,4 +156,4 @@ go run scripts/ikev2-interop/main.go /path/to/tauedge
 
 [联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD、在线 Child 换钥和两类删除。IPv4 另检查 2 秒空闲过期、换钥后丢失删除请求时的 30 秒退役、删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。需要 IPv4、IPv6 回环。证书和 EAP-TLS 场景使用临时 P-256 密钥，检查独立签名、分片、MSK 证明、端口切换、虚拟地址、双栈跨族 ESP 和拒绝更换证书时的原会话保留。Linux 和 macOS 无需 TUN 或管理员权限。
 
-[Linux strongSwan 用例](../scripts/e2e_strongswan.sh) 在隔离的网络与挂载命名空间运行，仅用于一次性测试机。[Linux CI 验收](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 已验证 strongSwan 发起 PSK 握手、NAT-T、内核 ESP 隧道安装、IKE SA 换钥和删除。该测试未覆盖内核 ESP 数据收发或 strongSwan 的证书和 EAP 认证。仍需单独验证 iOS、macOS、Windows 原生客户端。未提供密码型 EAP-MSCHAPv2、MOBIKE、主动换钥、扩展序号或通用 IKEv2 客户端。
+[Linux strongSwan 用例](../scripts/e2e_strongswan.sh) 在隔离的网络与挂载命名空间运行，仅用于一次性测试机。[Linux CI 验收](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 已验证 strongSwan 发起 PSK 握手、NAT-T、内核 ESP 隧道安装、IKE SA 换钥和删除。该测试未覆盖内核 ESP 数据收发或 strongSwan 的证书和 EAP 认证。仍需单独验证 iOS、macOS、Windows 原生客户端。未提供密码型 EAP-MSCHAPv2、主动换钥、扩展序号或通用 IKEv2 客户端。

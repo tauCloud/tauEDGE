@@ -1,5 +1,6 @@
 #include <pace/crypto/key_exchange.hpp>
 #include "ike_child.hpp"
+#include "ike_nat.hpp"
 #include "ike_proposal.hpp"
 
 #include <algorithm>
@@ -39,6 +40,11 @@ std::span<const std::byte> psk_responder::request_dpd()
     }
     if (probe_.empty())
     {
+        std::vector<payload_view> payloads;
+        if (!cookie_.empty())
+        {
+            payloads.push_back({payload_type::notify, cookie_});
+        }
         probe_ = sender_
                      ->seal(
                          {spi_i_,
@@ -47,7 +53,7 @@ std::span<const std::byte> psk_responder::request_dpd()
                           false,
                           false,
                           static_cast<std::uint32_t>(local_message_id_)},
-                         {}
+                         payloads
                      )
                      .value();
     }
@@ -61,7 +67,14 @@ bool psk_responder::accept_dpd(std::span<const std::byte> packet)
         return false;
     }
     const auto message = open_sk(keys_.sk_ei, packet, cipher_);
-    if (!message || !message->view().payloads.empty())
+    if (!message)
+    {
+        return false;
+    }
+    const auto& payloads = message->view().payloads;
+    if (cookie_.empty() ? !payloads.empty()
+                        : (payloads.size() != 1 || payloads[0].type != payload_type::notify || payloads[0].critical
+                           || !pace::crypto::constant_time_equal(payloads[0].body, cookie_)))
     {
         return false;
     }
@@ -73,6 +86,7 @@ bool psk_responder::accept_dpd(std::span<const std::byte> packet)
     }
     ++local_message_id_;
     probe_.clear();
+    cookie_.clear();
     return true;
 }
 
@@ -154,6 +168,7 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
         fresh.next_message_id_ = 0;
         fresh.attempted_ = true;
         fresh.nat_detected_ = nat_detected_;
+        fresh.mobility_ = mobility_;
         fresh.policy_ = std::move(policy_);
         fresh.child_ = std::move(child_);
         fresh.previous_ = std::move(previous_);
@@ -229,7 +244,11 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
     return response;
 }
 
-std::optional<handshake_reply> psk_responder::respond_informational(std::span<const std::byte> request)
+std::optional<handshake_reply> psk_responder::respond_informational(
+    std::span<const std::byte> request,
+    std::optional<nat_endpoints> path,
+    bool changed_path
+)
 {
     if (last_exchange_ == exchange_type::informational && !info_response_.empty()
         && std::ranges::equal(request, info_request_))
@@ -253,6 +272,76 @@ std::optional<handshake_reply> psk_responder::respond_informational(std::span<co
         return std::nullopt;
     }
 
+    if (mobility_ && child_ && path && !message.payloads.empty()
+        && message.payloads.front().type == payload_type::notify)
+    {
+        // RFC 4555 §§3.5, 3.7. A peer address is only a candidate until
+        // a separate COOKIE2 request has proved return routability.
+        bool update = false;
+        std::span<const std::byte> echo;
+        for (const auto& p : message.payloads)
+        {
+            if (p.type != payload_type::notify || p.critical || p.body.size() < 4
+                || detail::load_be<std::uint16_t>(p.body, 0))
+            {
+                return {};
+            }
+            const auto type = detail::load_be<std::uint16_t>(p.body, 2);
+            if (type == 16400 && !update && p.body.size() == 4)
+            {
+                update = true;
+            }
+            else if (type == 16401 && echo.empty() && p.body.size() >= 12 && p.body.size() <= 68)
+            {
+                echo = p.body;
+            }
+            else if (type != 16388 && type != 16389)
+            {
+                return {};
+            }
+        }
+        if ((changed_path && !update) || (update && (!probe_.empty() || !cookie_.empty())))
+        {
+            return {};
+        }
+        auto nat = wire::detect_nat(message.payloads, path, spi_i_, spi_r_, true);
+        if (!nat)
+        {
+            return {};
+        }
+        std::vector<payload_view> answer;
+        if (nat->translated.has_value())
+        {
+            answer.push_back({payload_type::notify, nat->source});
+            answer.push_back({payload_type::notify, nat->destination});
+        }
+        if (!echo.empty())
+        {
+            answer.push_back({payload_type::notify, echo});
+        }
+        std::vector<std::byte> challenge;
+        if (changed_path)
+        {
+            challenge.resize(20);
+            detail::store_be(challenge, 2, std::uint16_t{16401});
+            pace::crypto::random_bytes(std::span(challenge).subspan(4));
+        }
+        auto result = finish_control(
+            exchange_type::informational,
+            request,
+            answer,
+            changed_path ? handshake_event::address_update : handshake_event::none
+        );
+        if (changed_path)
+        {
+            cookie_ = std::move(challenge);
+        }
+        return result;
+    }
+    if (changed_path)
+    {
+        return {};
+    }
     handshake_event event = handshake_event::none;
     std::array<std::byte, 8> child_delete{};
     std::vector<payload_view> reply;

@@ -364,7 +364,16 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
 
     const bool continuing = first_auth_.has_value();
     auto message = continuing ? first_auth_->view() : decoded->view();
-    // Ignore optional status capabilities (e.g. MOBIKE_SUPPORTED) without
+    const bool mobile = policy_ && policy_->mobike
+                        && std::ranges::any_of(
+                            message.payloads,
+                            [](const auto& p)
+                            {
+                                return !p.critical && p.type == payload_type::notify && p.body.size() == 4
+                                       && detail::load_be<std::uint32_t>(p.body, 0) == 16396;
+                            }
+                        );
+    // Ignore optional status capabilities without
     // negotiating them. Errors, critical extensions and transport-mode requests
     // still fail the strict tunnel policy below.
     std::erase_if(
@@ -532,6 +541,11 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         reply.push_back({payload_type::sa, selected->proposal});
         reply.push_back({payload_type::tsi, selected->tsi});
         reply.push_back({payload_type::tsr, selected->tsr});
+        if (mobile)
+        {
+            detail::store_be(notify, 2, std::uint16_t{16396});
+            reply.push_back({payload_type::notify, notify});
+        }
         const auto material = derive_first_child_keys(policy_->cipher, keys.sk_d, ni_, nr_);
         next.emplace(
             esp::inbound_sa(policy_->responder_spi, material.initiator_to_responder, policy_->cipher),
@@ -558,6 +572,7 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         keys_.sk_d = std::move(keys.sk_d);
         policy_->initiator_spi = selected->initiator_spi;
     }
+    mobility_ = mobile && selected.has_value();
     child_ = std::move(next);
     return result;
 }

@@ -40,6 +40,8 @@ public:
         route forward;
         bool fqdn = false;
         std::chrono::milliseconds dpd_interval{};
+        bool mobike = false;
+        bool partner_dns = false;
     };
 
     struct output

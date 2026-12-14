@@ -102,6 +102,8 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
         { return table.forward(sender, ip); }
     };
     options.fqdn = settings.id_type == "fqdn";
+    options.mobike = settings.mobike;
+    options.partner_dns = settings.partner_dns;
     if (settings.dpd_interval)
     {
         options.dpd_interval = config::parse_duration(*settings.dpd_interval).value();

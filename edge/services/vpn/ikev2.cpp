@@ -91,6 +91,9 @@ struct session
     time_point rekey_after{};
     time_point probe_after{};
     time_point last_seen{};
+    std::optional<endpoint> candidate;
+    std::string candidate_local;
+    unsigned challenges = 0;
     bool authenticating = false;
     bool bare_init = false;
 
@@ -145,7 +148,15 @@ struct ikev2_server::state
     ike::first_child_policy policy(std::size_t i, std::uint32_t spi) const
     {
         const auto& device = config.peers[i];
-        return {config.cipher, 0, spi, device.address, config.peers[device.partner].address};
+        return {
+            config.cipher,
+            0,
+            spi,
+            device.address,
+            config.peers[device.partner].address,
+            config.mobike,
+            config.partner_dns
+        };
     }
 
     void retire_previous(session& entry)
@@ -363,16 +374,28 @@ struct ikev2_server::state
         const bool floating = entry.bare_init && entry.status == phase::pending && !entry.authenticating
                               && header.exchange == ike::exchange_type::ike_auth && entry.remote.address == from.address
                               && entry.remote.scope_id == from.scope_id;
+        const bool moving = entry.status == phase::active && entry.responder.mobility_enabled()
+                            && header.exchange == ike::exchange_type::informational;
+        const bool changed = !same_peer(entry.remote, from) || entry.local_ip != local.address;
+        const bool candidate =
+            entry.candidate && same_peer(*entry.candidate, from) && entry.candidate_local == local.address;
         if (entry.expires <= now || entry.initiator_spi != header.initiator_spi
-            || (!floating && !same_peer(entry.remote, from)) || entry.local_ip != local.address)
+            || (!moving && (entry.local_ip != local.address || (!floating && changed))))
         {
             return {};
         }
         if (header.response)
         {
             if (entry.status == phase::active && header.exchange == ike::exchange_type::informational
-                && entry.responder.accept_dpd(packet))
+                && (entry.candidate ? candidate : !changed) && entry.responder.accept_dpd(packet))
             {
+                if (candidate)
+                {
+                    entry.remote = std::move(*entry.candidate);
+                    entry.local_ip = std::move(entry.candidate_local);
+                    entry.candidate.reset();
+                    entry.probe_after = {};
+                }
                 entry.last_seen = now;
                 entry.expires = std::min(entry.hard_expiry, now + config.idle);
             }
@@ -440,8 +463,34 @@ struct ikev2_server::state
         }
         if (header.exchange == ike::exchange_type::informational && entry.status != phase::pending)
         {
-            if (auto response = entry.responder.respond_informational(packet))
+            const auto local_ip = tun::ip_address::parse(local.address);
+            const auto remote_ip = tun::ip_address::parse(from.address);
+            if (!local_ip || !remote_ip || local_ip->version != remote_ip->version)
             {
+                return {};
+            }
+            const ike::nat_endpoints
+                path{std::as_bytes(local_ip->view()), local.port, std::as_bytes(remote_ip->view()), from.port, true};
+            if (auto response = entry.responder.respond_informational(packet, path, changed))
+            {
+                if (response->event == ike::handshake_event::address_update)
+                {
+                    entry.candidate = from;
+                    entry.candidate_local = local.address;
+                    entry.challenges = 0;
+                    entry.probe_after = now;
+                }
+                if (changed)
+                {
+                    if (!candidate && response->event != ike::handshake_event::address_update)
+                    {
+                        return {};
+                    }
+                    auto ack = entry.reply(*response);
+                    ack.destination = from;
+                    ack.local_address = local.address;
+                    return ack;
+                }
                 if (response->event == ike::handshake_event::previous_child_deleted)
                 {
                     retire_previous(entry);
@@ -560,20 +609,26 @@ std::vector<ikev2_server::output> ikev2_server::poll(clock::time_point now)
     state_->expire(now);
     std::vector<output> packets;
     const auto interval = state_->config.dpd_interval;
-    if (interval == 0ms)
-    {
-        return packets;
-    }
     for (auto& [spi, entry] : state_->sessions)
     {
-        if (entry.status != phase::active || now < entry.probe_after || now < entry.last_seen + interval)
+        if (entry.status != phase::active || now < entry.probe_after
+            || (entry.candidate ? entry.challenges >= 4 : interval == 0ms || now < entry.last_seen + interval))
         {
             continue;
         }
         if (const auto request = entry.responder.request_dpd(); !request.empty())
         {
             packets.push_back(entry.reply({request, false}));
-            entry.probe_after = now + interval;
+            if (entry.candidate)
+            {
+                packets.back().destination = *entry.candidate;
+                packets.back().local_address = entry.candidate_local;
+                entry.probe_after = now + std::chrono::seconds(1U << entry.challenges++);
+            }
+            else
+            {
+                entry.probe_after = now + interval;
+            }
         }
     }
     return packets;

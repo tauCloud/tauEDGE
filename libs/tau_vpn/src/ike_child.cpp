@@ -90,8 +90,9 @@ bool includes_host(bytes offer, bytes host)
 
 // RFC 7296 section 3.15. Requested addresses are hints only. Allocate exactly
 // the local policy's initiator address, never an address supplied by the peer.
-std::vector<std::byte> configuration_reply(bytes request, bytes host)
+std::vector<std::byte> configuration_reply(bytes request, const first_child_policy& policy)
 {
+    const bytes host = policy.initiator_ip;
     if (request.size() < 4 || request[0] != std::byte{1})
     {
         return {};
@@ -99,7 +100,7 @@ std::vector<std::byte> configuration_reply(bytes request, bytes host)
     request = request.subspan(4);
     const std::uint16_t type = host.size() == 4 ? 1 : 8;
     const std::uint16_t width = host.size() == 4 ? 4 : 17;
-    bool requested = false;
+    bool requested = false, dns = false, mask = false;
     while (!request.empty())
     {
         if (request.size() < 4)
@@ -109,12 +110,14 @@ std::vector<std::byte> configuration_reply(bytes request, bytes host)
         const auto kind = detail::load_be<std::uint16_t>(request, 0) & 0x7fff;
         const auto n = detail::load_be<std::uint16_t>(request, 2);
         request = request.subspan(4);
-        if (n > request.size() || (kind == 1 && n && n != 4)
+        if (n > request.size() || ((kind == 1 || kind == 2 || kind == 3) && n && n != 4) || (kind == 10 && n && n != 16)
             || (kind == 8 && n && (n != 17 || request[16] > std::byte{128})))
         {
             return {};
         }
         requested |= kind == type;
+        mask |= type == 1 && kind == 2;
+        dns |= kind == (type == 1 ? 3 : 10);
         request = request.subspan(n);
     }
     if (!requested)
@@ -129,6 +132,22 @@ std::vector<std::byte> configuration_reply(bytes request, bytes host)
     if (type == 8)
     {
         reply.back() = std::byte{128};
+    }
+    if (mask)
+    {
+        const auto offset = reply.size();
+        reply.resize(offset + 8, std::byte{0xff});
+        detail::store_be(reply, offset, std::uint16_t{2});
+        detail::store_be(reply, offset + 2, std::uint16_t{4});
+    }
+    if (dns && policy.partner_dns)
+    {
+        // No external address is reachable through the two-host selectors.
+        const auto offset = reply.size();
+        reply.resize(offset + 4);
+        detail::store_be(reply, offset, static_cast<std::uint16_t>(type == 1 ? 3 : 10));
+        detail::store_be(reply, offset + 2, static_cast<std::uint16_t>(host.size()));
+        reply.insert(reply.end(), policy.responder_ip.begin(), policy.responder_ip.end());
     }
     return reply;
 }
@@ -226,7 +245,7 @@ std::expected<wire::child_selection, wire::child_notify> wire::select_child(
     };
     if (configuration)
     {
-        result.configuration = configuration_reply(*configuration, policy->initiator_ip);
+        result.configuration = configuration_reply(*configuration, *policy);
         if (result.configuration.empty())
         {
             return std::unexpected(child_notify::internal_address_failure);

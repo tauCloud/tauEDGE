@@ -69,6 +69,8 @@ struct first_child_policy
     std::uint32_t responder_spi = 0;
     std::vector<std::byte> initiator_ip;
     std::vector<std::byte> responder_ip;
+    bool mobike = false;
+    bool partner_dns = false;
 };
 
 enum class child_send_error
@@ -98,6 +100,7 @@ enum class handshake_event
     ike_rekeyed,
     eap_continue,
     previous_child_deleted,
+    address_update,
 };
 
 struct handshake_reply
@@ -154,7 +157,16 @@ public:
 
     /// Empty authenticated requests (DPD) and single IKE/ESP deletes. Message IDs continue after AUTH or start at zero
     /// on a rekeyed SA. Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
-    [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
+    [[nodiscard]] std::optional<handshake_reply> respond_informational(
+        std::span<const std::byte> request,
+        std::optional<nat_endpoints> path = {},
+        bool changed_path = false
+    );
+
+    [[nodiscard]] bool mobility_enabled() const noexcept
+    {
+        return mobility_;
+    }
 
     /// Locally initiated informational exchanges use an independent message ID
     /// space. Retransmit the exact same ciphertext until a verified response.
@@ -250,6 +262,8 @@ private:
     bool superseded_ = false;
     std::uint64_t local_message_id_ = 0;
     std::vector<std::byte> probe_;
+    bool mobility_ = false;
+    std::vector<std::byte> cookie_;
     exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;
     std::vector<std::byte> info_response_;

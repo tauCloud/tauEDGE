@@ -176,6 +176,8 @@ struct ikev2_config
     std::string key_path{};
     std::string cipher = "aes-gcm";
     std::optional<std::string> dpd_interval{};
+    bool mobike = false;
+    bool partner_dns = false;
     friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
 };
 

@@ -29,7 +29,8 @@ std::optional<nat_detection> detect_nat(
     std::span<const payload_view> extensions,
     const std::optional<nat_endpoints>& endpoints,
     std::uint64_t spi_i,
-    std::uint64_t spi_r
+    std::uint64_t spi_r,
+    bool established
 )
 {
     nat_detection result;
@@ -81,7 +82,7 @@ std::optional<nat_detection> detect_nat(
                                || (endpoints
                                    && std::ranges::equal(
                                        body.subspan(4),
-                                       digest(spi_i, 0, endpoints->peer_ip, endpoints->peer_port)
+                                       digest(spi_i, established ? spi_r : 0, endpoints->peer_ip, endpoints->peer_port)
                                    ));
             }
             else
@@ -91,11 +92,12 @@ std::optional<nat_detection> detect_nat(
                     return std::nullopt;
                 }
                 destination_present = true;
-                destination_match = endpoints
-                                    && std::ranges::equal(
-                                        body.subspan(4),
-                                        digest(spi_i, 0, endpoints->local_ip, endpoints->local_port)
-                                    );
+                destination_match =
+                    endpoints
+                    && std::ranges::equal(
+                        body.subspan(4),
+                        digest(spi_i, established ? spi_r : 0, endpoints->local_ip, endpoints->local_port)
+                    );
             }
         }
     }

@@ -20,6 +20,7 @@ std::optional<nat_detection> detect_nat(
     std::span<const payload_view> extensions,
     const std::optional<nat_endpoints>& endpoints,
     std::uint64_t spi_i,
-    std::uint64_t spi_r
+    std::uint64_t spi_r,
+    bool established = false
 );
 } // namespace tau::vpn::ikev2::wire

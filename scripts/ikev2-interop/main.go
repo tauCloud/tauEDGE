@@ -132,6 +132,7 @@ func address(loopback string, host byte) net.IP {
 }
 
 type client struct {
+	mobile                     bool
 	wrongPin                   bool
 	initPort                   int
 	certs                      *certSet
@@ -260,6 +261,9 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 			unhex("0000002802030403"), c.rxSPI, unhex("030000080500000103000008050000000000000c01000014800e0100"))
 	}
 	selectors := join(payload(45, selector(c.ip)), payload(0, selector(c.target)))
+	if c.mobile {
+		selectors = join(payload(45, selector(c.ip)), payload(41, selector(c.target)), payload(0, unhex("0000400c")))
+	}
 	var reply, prefix []byte
 	if c.certs != nil {
 		reply = c.certAuth(id, valid, init, response, nonce, nr, material, idi, idr, espOffer)
@@ -648,6 +652,48 @@ func activeDPD(port int, key []byte) {
 	c.info(3, unhex("01000000"), nil)
 }
 
+func mobility(port int, alice, bob []byte) {
+	a, b := dial("127.0.0.1", port, 1, 2), dial("127.0.0.1", port, 2, 1)
+	defer a.conn.Close()
+	defer b.conn.Close()
+	a.mobile = true
+	a.handshake("alice", alice, true)
+	b.handshake("bob", bob, true)
+	forward(b, a, 1)
+	old := a.conn
+	next := dial("::1", port, 1, 2)
+	defer next.conn.Close()
+	// A valid but unrelated request must not be accepted from a new path.
+	next.write(join(u32(0), a.sk(37, 2, 0, nil)))
+	next.expectSilence()
+	a.info(2, nil, nil)
+	echo := join(unhex("00004011"), random(16))
+	update := join(payload(41, unhex("00004010")), payload(0, echo))
+	req := a.sk(37, 3, 41, update)
+	ack := next.ike(req)
+	must(bytes.Equal(a.openSK(ack, 37, 3, 41), payload(0, echo)), "wrong MOBIKE cookie echo")
+	probe := next.read()
+	must(bytes.HasPrefix(probe, join(u32(0), header(a.spis, 46, 37, 0, 0, 53), unhex("29000035"))), "missing return routability check")
+	clear := decrypt(a.rx, probe[4:], 32)
+	must(len(clear) == 25 && bytes.HasPrefix(clear, unhex("0000001800004011")), "malformed COOKIE2")
+	aad := join(header(a.spis, 46, 37, 0x28, 0, 53), unhex("29000035"))
+	good := join(u32(0), protect(a.tx, aad, clear, 0x80000000))
+	clear[10] ^= 1
+	next.write(join(u32(0), protect(a.tx, aad, clear, 0x80000001)))
+	a.write(good) // A valid proof on the old path is not sufficient.
+	forward(b, a, 2)
+	next.write(good)
+	a.conn = next.conn
+	a.info(4, nil, nil)
+	forward(b, a, 3)
+	forward(a, b, 4)
+	check(old.SetWriteDeadline(time.Now().Add(time.Second)))
+	_, err := old.Write(a.esp(ping(a.ip, b.ip, 5)))
+	check(err)
+	b.expectSilence()
+	a.info(5, unhex("01000000"), nil)
+}
+
 type scenario int
 
 const (
@@ -656,6 +702,7 @@ const (
 	hardDeadline
 	overlapDeadline
 	probeMode
+	mobilityMode
 	certificateMode
 	eapMode
 )
@@ -689,12 +736,15 @@ mtu=1400
 		config = strings.Replace(config, `responder_id="edge"`, `responder_id="edge.test"`, 1)
 		config += fmt.Sprintf(`id_type="fqdn"
 init_port=0
+partner_dns=true
 auth=%q
 certificate_path="edge.pem"
 key_path="edge.key"
 `, method)
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
+	case mobilityMode:
+		config += "mobike=true\n"
 	case probeMode:
 		config += "dpd_interval=\"1s\"\nidle_timeout=\"8s\"\n"
 	case overlapDeadline:
@@ -836,6 +886,8 @@ address=%q
 			reload(cmd.Process, events, false, false)
 			forward(a, b, 3)
 			forward(b, a, 4)
+		case mobilityMode:
+			mobility(port, alice, bob)
 		case probeMode:
 			activeDPD(port, alice)
 		case forwarding:
@@ -865,6 +917,8 @@ func main() {
 		}
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", mobilityMode)
+	fmt.Println("IKEv2 MOBIKE cross-family path validation and stale ESP rejection passed")
 	run(os.Args[1], "127.0.0.1", probeMode)
 	fmt.Println("IKEv2 active DPD, forged and stale responses and independent counters passed")
 	run(os.Args[1], "127.0.0.1", certificateMode)
@@ -959,14 +1013,14 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	c.nextID = 1
 	// Request both address families, with a different IPv4 hint and broad selectors.
 	// Verify only the configured host pair is installed, even after many EAP rounds.
-	cp := unhex("0100000000010004c00002010008000000030000")
+	cp := unhex("0100000000010004c0000201000800000002000000030000000a0000")
 	all4 := unhex("070000100000ffff00000000ffffffff")
 	all6 := join(unhex("080000280000ffff"), make([]byte, 16), bytes.Repeat([]byte{255}, 16))
 	anyIP := join(u32(2<<24), all4, all6)
 	selectors := join(payload(45, anyIP), payload(0, anyIP))
-	expected := join(unhex("0200000000010004"), c.ip)
+	expected := join(unhex("0200000000010004"), c.ip, unhex("00020004ffffffff00030004"), c.target)
 	if len(c.ip) == 16 {
-		expected = join(unhex("0200000000080011"), c.ip, []byte{128})
+		expected = join(unhex("0200000000080011"), c.ip, []byte{128}, unhex("000a0010"), c.target)
 	}
 	first := join(payload(38, idi), payload(36, []byte{4}), payload(47, idr))
 	next := byte(48)
