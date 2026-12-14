@@ -368,7 +368,17 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           for version in v0.71.0 v0.72.1; do
-            go mod download -json "github.com/fatedier/frp@$version" > "$RUNNER_TEMP/frp-source.json"
+            # go mod download writes errors to stdout in JSON mode. Report
+            # the diagnostic and retry transient failures before checking Sum.
+            for attempt in 1 2 3; do
+              if go mod download -json "github.com/fatedier/frp@$version" > "$RUNNER_TEMP/frp-source.json"; then
+                break
+              fi
+              python3 -I -c 'import json, sys; print(json.load(sys.stdin).get("Error", "frp download failed"))' \
+                < "$RUNNER_TEMP/frp-source.json" || true
+              if [[ "$attempt" == 3 ]]; then exit 1; fi
+              sleep $((attempt * 5))
+            done
             frp_dir=$(python3 -I - "$RUNNER_TEMP/frp-source.json" "$version" <<'PY'
           import json, sys
           sums = {
