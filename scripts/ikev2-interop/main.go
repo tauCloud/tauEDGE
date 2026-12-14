@@ -10,13 +10,20 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1" // RFC 7296 section 2.23 NAT detection only
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/pem"
 	"fmt"
+	"io"
+	"math/big"
 	"net"
 	"os"
 	"os/exec"
@@ -125,6 +132,8 @@ func address(loopback string, host byte) net.IP {
 }
 
 type client struct {
+	certs                      *certSet
+	nextID                     uint32
 	conn                       *net.UDPConn
 	ip, target                 []byte
 	spis, tx, rx, skD          []byte
@@ -201,18 +210,18 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	}
 	ke := join(u32(19<<16), key.PublicKey().Bytes()[1:])
 	body := join(payload(34, offer), payload(40, ke), payload(41, nonce),
-		payload(41, nat(initiator, 16388, c.conn.LocalAddr())), payload(0, nat(initiator, 16389, c.conn.RemoteAddr())))
+		payload(41, nat(initiator, 16388, c.conn.LocalAddr())), c.natTail(initiator, c.conn.RemoteAddr()))
 	init := join(header(initiator, 33, 34, 8, 0, len(body)), body)
 	response := c.ike(init)
 	must(bytes.Equal(c.ike(init), response), "INIT retransmission changed")
-	must(len(response) == 232 && bytes.Equal(response[:8], initiator[:8]) && be.Uint64(response[8:16]) != 0, "bad INIT response")
+	must(len(response) >= 232 && bytes.Equal(response[:8], initiator[:8]) && be.Uint64(response[8:16]) != 0, "bad INIT response")
 	c.spis = response[:16]
 	peer, err := ecdh.P256().NewPublicKey(join([]byte{4}, response[76:140]))
 	check(err)
 	nr := response[144:176]
 	expected := join(header(c.spis, 33, 34, 32, 0, len(response)-28), payload(34, sa),
 		payload(40, join(u32(19<<16), peer.Bytes()[1:])), payload(41, nr),
-		payload(41, nat(c.spis, 16388, c.conn.RemoteAddr())), payload(0, nat(c.spis, 16389, c.conn.LocalAddr())))
+		payload(41, nat(c.spis, 16388, c.conn.RemoteAddr())), c.natTail(c.spis, c.conn.LocalAddr()))
 	must(bytes.Equal(response, expected), "bad INIT proposal, key exchange or NAT detection")
 	dh, err := key.ECDH(peer)
 	check(err)
@@ -234,16 +243,24 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 			unhex("0000002802030403"), c.rxSPI, unhex("030000080500000103000008050000000000000c01000014800e0100"))
 	}
 	selectors := join(payload(45, selector(c.ip)), payload(0, selector(c.target)))
-	clear := join(payload(39, idi), payload(33, auth), payload(44, espOffer), selectors)
-	c.authRequest = c.sk(35, 1, 35, clear)
-	if !valid {
-		c.write(join(u32(0), c.authRequest))
-		c.expectSilence()
-		return
+	var reply, prefix []byte
+	if c.certs != nil {
+		reply = c.certAuth(id, valid, init, response, nonce, nr, material, idi, idr, espOffer, selectors)
+		if !valid {
+			return
+		}
+	} else {
+		clear := join(payload(39, idi), payload(33, auth), payload(44, espOffer), selectors)
+		c.authRequest = c.sk(35, 1, 35, clear)
+		if !valid {
+			c.write(join(u32(0), c.authRequest))
+			c.expectSilence()
+			return
+		}
+		c.authResponse = c.ike(c.authRequest)
+		reply = c.openSK(c.authResponse, 35, 1, 36)
+		prefix = join(payload(39, idr), payload(33, proof(psk, response, nonce, material[136:], idr)))
 	}
-	c.authResponse = c.ike(c.authRequest)
-	reply := c.openSK(c.authResponse, 35, 1, 36)
-	prefix := join(payload(39, idr), payload(33, proof(psk, response, nonce, material[136:], idr)))
 	pos := len(prefix) + 12
 	must(len(reply) >= pos+4, "no Child SA")
 	c.txSPI = reply[pos : pos+4]
@@ -592,6 +609,8 @@ const (
 	rotatePSKs
 	hardDeadline
 	overlapDeadline
+	certificateMode
+	eapMode
 )
 
 func run(binary, loopback string, mode scenario) {
@@ -609,7 +628,21 @@ responder_id="edge"
 aes_bits=256
 mtu=1400
 `, net.JoinHostPort("::", "0")+"/udp")
+	var pins *certSet
 	switch mode {
+	case certificateMode, eapMode:
+		pins = &certSet{mode: mode, identities: map[string]tls.Certificate{}}
+		for _, id := range []string{"edge", "alice", "bob"} {
+			pins.issue(dir, id)
+		}
+		method := "certificate"
+		if mode == eapMode {
+			method = "eap-tls"
+		}
+		config += fmt.Sprintf(`auth=%q
+certificate_path="edge.pem"
+key_path="edge.key"
+`, method)
 	case forwarding:
 		config += "idle_timeout=\"2s\"\n"
 	case overlapDeadline:
@@ -619,15 +652,21 @@ mtu=1400
 	}
 	add := func(id, device, partner string, host int) []byte {
 		psk := []byte(hex.EncodeToString(random(32)))
-		check(os.WriteFile(filepath.Join(dir, id+".psk"), join(psk, []byte("\n")), 0600))
+		if pins == nil {
+			check(os.WriteFile(filepath.Join(dir, id+".psk"), join(psk, []byte("\n")), 0600))
+		}
 		config += fmt.Sprintf(`[[ikev2.peers]]
 account_id="team"
 device_id=%q
 partner=%q
 key_id=%q
 address=%q
-psk_file=%q
-`, device, partner, id, address(loopback, byte(host)).String(), id+".psk")
+`, device, partner, id, address(loopback, byte(host)).String())
+		if pins == nil {
+			config += fmt.Sprintf("psk_file=%q\n", id+".psk")
+		} else {
+			config += fmt.Sprintf("certificate_path=%q\n", id+".pem")
+		}
 		return psk
 	}
 	alice := add("alice", "phone", "laptop", 1)
@@ -653,7 +692,10 @@ psk_file=%q
 		scan := bufio.NewScanner(pipe)
 		for scan.Scan() {
 			line := scan.Text()
-			if mode == rotatePSKs {
+			if strings.Contains(line, "error") {
+				fmt.Fprintln(os.Stderr, line)
+			}
+			if mode == rotatePSKs || pins != nil {
 				select {
 				case events <- line:
 				case <-stop:
@@ -689,6 +731,28 @@ psk_file=%q
 	select {
 	case port := <-ready:
 		switch mode {
+		case certificateMode, eapMode:
+			bad := dial(loopback, port, 1, 2)
+			defer bad.conn.Close()
+			bad.certs = pins
+			bad.handshake("alice", nil, false)
+			a, b := dial(loopback, port, 1, 2), dial("::1", port, 2, 1)
+			defer a.conn.Close()
+			defer b.conn.Close()
+			a.certs, b.certs = pins, pins
+			b.ip, b.target = a.target, a.ip
+			a.handshake("alice", nil, true)
+			b.handshake("bob", nil, true)
+			forward(a, b, 1)
+			forward(b, a, 2)
+			a.info(a.nextID, nil, nil)
+			b.info(b.nextID, nil, nil)
+			reload(cmd.Process, events, true, false)
+			// Reject a valid but changed pin on reload. Preserve established sessions.
+			pins.issue(dir, "alice")
+			reload(cmd.Process, events, false, false)
+			forward(a, b, 3)
+			forward(b, a, 4)
 		case forwarding:
 			exercise(loopback, port, alice, bob)
 			if loopback == "127.0.0.1" {
@@ -716,6 +780,10 @@ func main() {
 		}
 	}()
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
+	run(os.Args[1], "127.0.0.1", certificateMode)
+	fmt.Println("IKEv2 ECDSA mutual pins, invalid signature and cross-family ESP passed")
+	run(os.Args[1], "127.0.0.1", eapMode)
+	fmt.Println("IKEv2 EAP-TLS 1.3, fragmented records, invalid MSK and cross-family ESP passed")
 	run(os.Args[1], "127.0.0.1", forwarding)
 	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD, Delete and idle expiry)")
 	run(os.Args[1], "127.0.0.1", rotatePSKs)
@@ -732,4 +800,183 @@ func main() {
 	check(probe.Close())
 	run(os.Args[1], "::1", forwarding)
 	fmt.Println("IKEv2 IPv6 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD and Delete)")
+}
+
+type certSet struct {
+	mode       scenario
+	identities map[string]tls.Certificate
+}
+
+func (s *certSet) issue(dir, id string) {
+	k, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	check(err)
+	leaf := &x509.Certificate{SerialNumber: new(big.Int).SetBytes(random(16)), DNSNames: []string{id + ".test"}, NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour), BasicConstraintsValid: true, KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth}}
+	der, err := x509.CreateCertificate(rand.Reader, leaf, leaf, &k.PublicKey, k)
+	check(err)
+	leaf, err = x509.ParseCertificate(der)
+	check(err)
+	s.identities[id] = tls.Certificate{Certificate: [][]byte{der}, PrivateKey: k, Leaf: leaf}
+	check(os.WriteFile(filepath.Join(dir, id+".pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0600))
+	if id == "edge" {
+		key, err := x509.MarshalPKCS8PrivateKey(k)
+		check(err)
+		check(os.WriteFile(filepath.Join(dir, "edge.key"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0600))
+	}
+}
+
+func (c *client) natTail(spis []byte, addr net.Addr) []byte {
+	end := nat(spis, 16389, addr)
+	if c.certs == nil {
+		return payload(0, end)
+	}
+	return join(payload(41, end), payload(0, unhex("0000402f0002")))
+}
+
+func take(buf *[]byte, next byte) []byte {
+	b := *buf
+	must(len(b) >= 4 && b[0] == next, "unexpected IKE_AUTH payload type")
+	n := int(be.Uint16(b[2:]))
+	must(n >= 4 && n <= len(b), "invalid IKE_AUTH length")
+	*buf = b[n:]
+	return b[4:n]
+}
+
+// Require byte-for-byte retransmissions throughout multi-round authentication.
+func (c *client) authRound(first byte, body []byte, want byte, valid bool) []byte {
+	req := c.sk(35, c.nextID, first, body)
+	if !valid {
+		c.write(join(u32(0), req))
+		c.expectSilence()
+		return nil
+	}
+	resp := c.ike(req)
+	must(bytes.Equal(resp, c.ike(req)), "changed IKE_AUTH retransmission")
+	out := c.openSK(resp, 35, c.nextID, want)
+	c.nextID++
+	return out
+}
+
+func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys, idi, idr, offer, selectors []byte) []byte {
+	me, server := c.certs.identities[id], c.certs.identities["edge"].Leaf
+	alg := unhex("0e0000000c300a06082a8648ce3d040302")
+	eap := c.certs.mode == eapMode
+	c.nextID = 1
+	first := payload(33, idi)
+	next := byte(48)
+	if !eap {
+		next = 33
+		hash := sha256.Sum256(join(init, nr, mac(keys[104:136], idi)))
+		sig, err := ecdsa.SignASN1(rand.Reader, me.PrivateKey.(*ecdsa.PrivateKey), hash[:])
+		check(err)
+		if !valid {
+			sig[len(sig)-1] ^= 1
+		}
+		first = join(payload(37, idi), payload(39, join([]byte{4}, me.Leaf.Raw)), payload(33, join(alg, sig)))
+	}
+	reply := c.authRound(35, join(first, payload(44, offer), selectors), 36, valid || eap)
+	if !valid && !eap {
+		return nil
+	}
+	must(bytes.Equal(take(&reply, 37), idr), "wrong certificate identity")
+	must(bytes.Equal(take(&reply, 39), join([]byte{4}, server.Raw)), "wrong server pin")
+	sig := take(&reply, next)
+	hash := sha256.Sum256(join(response, nonce, mac(keys[136:], idr)))
+	must(bytes.HasPrefix(sig, alg) && ecdsa.VerifyASN1(server.PublicKey.(*ecdsa.PublicKey), hash[:], sig[len(alg):]), "bad server signature")
+	if !eap {
+		return reply
+	}
+	start := take(&reply, 0)
+	must(len(reply) == 0 && bytes.Equal(start, unhex("010100060d20")), "bad EAP-TLS start or premature Child SA")
+	key := c.tlsExchange(me, server)
+	if !valid {
+		key[0] ^= 1
+	}
+	reply = c.authRound(39, payload(0, proof(key, init, nr, keys[104:136], idi)), 39, valid)
+	if !valid {
+		return nil
+	}
+	must(hmac.Equal(take(&reply, 33), proof(key, response, nonce, keys[136:], idr)), "bad responder MSK proof")
+	return reply
+}
+
+func (c *client) tlsExchange(me tls.Certificate, server *x509.Certificate) []byte {
+	roots := x509.NewCertPool()
+	roots.AddCert(server)
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	check(a.SetDeadline(time.Now().Add(5 * time.Second)))
+	check(b.SetDeadline(time.Now().Add(5 * time.Second)))
+	conn := tls.Client(a, &tls.Config{ServerName: "edge.test", RootCAs: roots, Certificates: []tls.Certificate{me}, MinVersion: tls.VersionTLS13, MaxVersion: tls.VersionTLS13})
+	type outcome struct {
+		key []byte
+		err error
+	}
+	done := make(chan outcome, 1)
+	go func() {
+		defer a.Close()
+		var one [1]byte
+		_, err := io.ReadFull(conn, one[:])
+		if err != nil || one[0] != 0 {
+			done <- outcome{nil, fmt.Errorf("protected success: %x, %v", one, err)}
+			return
+		}
+		state := conn.ConnectionState()
+		key, err := state.ExportKeyingMaterial("EXPORTER_EAP_TLS_Key_Material", []byte{13}, 128)
+		done <- outcome{key, err}
+	}()
+	id := byte(1)
+	exchange := func(flags byte, part []byte) []byte {
+		p := join([]byte{2, id}, u16(6+len(part)), []byte{13, flags}, part)
+		reply := c.authRound(48, payload(0, p), 48, true)
+		msg := take(&reply, 0)
+		must(len(reply) == 0 && len(msg) >= 4 && int(be.Uint16(msg[2:])) == len(msg), "bad EAP framing")
+		if msg[0] == 3 {
+			must(bytes.Equal(msg, []byte{3, id, 0, 4}), "bad EAP success")
+			return nil
+		}
+		id++
+		must(len(msg) >= 6 && msg[0] == 1 && msg[1] == id && msg[4] == 13, "bad EAP request")
+		return msg[5:]
+	}
+	for flight := 0; flight < 2; flight++ {
+		buf := make([]byte, 65536)
+		n, err := b.Read(buf)
+		check(err)
+		buf = buf[:n]
+		// Force client-side fragmentation even for a short certificate chain.
+		for len(buf) > 192 {
+			part := buf[:192]
+			flags := byte(0x40)
+			if len(buf) == n {
+				flags |= 0x80
+				part = join(u32(uint32(n)), part)
+			}
+			must(bytes.Equal(exchange(flags, part), []byte{0}), "missing EAP fragment ACK")
+			buf = buf[192:]
+		}
+		chunk := exchange(0, buf)
+		must(len(chunk) > 1, "empty EAP-TLS flight")
+		size := len(chunk) - 1
+		if chunk[0] == 0xc0 {
+			size = int(be.Uint32(chunk[1:]))
+			chunk = join([]byte{0x40}, chunk[5:])
+		}
+		var wire []byte
+		for {
+			must(len(chunk) > 1 && (chunk[0] == 0x40 || chunk[0] == 0), "bad fragment flags")
+			wire = append(wire, chunk[1:]...)
+			if chunk[0] == 0 {
+				break
+			}
+			chunk = exchange(0, nil)
+		}
+		must(len(wire) == size, "fragmented length mismatch")
+		_, err = b.Write(wire)
+		check(err)
+	}
+	result := <-done
+	check(result.err)
+	must(exchange(0, nil) == nil, "expected EAP-Success")
+	return result.key[:64]
 }

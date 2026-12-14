@@ -151,6 +151,7 @@ struct ikev2_peer
     std::string address;
     std::string partner;
 
+    std::string certificate_path{};
     friend bool operator==(const ikev2_peer&, const ikev2_peer&) = default;
 };
 
@@ -166,6 +167,9 @@ struct ikev2_config
 
     std::optional<bool> dual_stack{};
 
+    std::string auth = "psk";
+    std::string certificate_path{};
+    std::string key_path{};
     friend bool operator==(const ikev2_config&, const ikev2_config&) = default;
 };
 

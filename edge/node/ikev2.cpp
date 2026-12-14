@@ -6,12 +6,15 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
 #include <edge/core/log.hpp>
+#include <edge/node/credentials.hpp>
 #include <edge/node/ikev2.hpp>
 #include <edge/services/vnet/switch.hpp>
+#include <edge/services/vpn/ike_certificate.hpp>
 #include <edge/services/vpn/ikev2.hpp>
 
 namespace tau::edge::node
@@ -89,28 +92,61 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
         .forward = [table = services::vnet::switch_table(ports)](std::size_t sender, std::span<const std::byte> ip)
         { return table.forward(sender, ip); }
     };
+    std::shared_ptr<const pace::crypto::credentials> identity;
+    std::set<std::array<std::byte, 32>> pins;
+    if (settings.auth != "psk")
+    {
+        identity = pace::crypto::credentials::from_pem_files(settings.certificate_path, settings.key_path);
+        pins.insert(pace::crypto::spki_sha256(identity->chain().front()));
+    }
     for (const auto& peer : settings.peers)
     {
         const auto i = options.peers.size();
-        auto key = load_peer_key(settings, i);
-        if (std::ranges::any_of(
-                options.peers,
-                [&](const auto& other) { return pace::crypto::constant_time_equal(key, other.psk); }
-            ))
+        pace::crypto::secret_buffer key;
+        std::shared_ptr<const tau::vpn::ikev2::certificate_auth> certificate;
+        if (identity)
         {
-            throw std::invalid_argument(std::format("peers[{}] must use a distinct PSK", i));
+            certificate = services::vpn::ike_certificate(
+                identity,
+                settings.key_path,
+                read_file(peer.certificate_path, "IKEv2 peer certificate"),
+                settings.auth == "eap-tls"
+            );
+            if (!pins.insert(pace::crypto::spki_sha256(certificate->pinned)).second)
+            {
+                throw std::invalid_argument(std::format("peers[{}] must use a distinct certificate key", i));
+            }
+        }
+        else
+        {
+            key = load_peer_key(settings, i);
+            if (std::ranges::any_of(
+                    options.peers,
+                    [&](const auto& other) { return pace::crypto::constant_time_equal(key, other.psk); }
+                ))
+            {
+                throw std::invalid_argument(std::format("peers[{}] must use a distinct PSK", i));
+            }
         }
         const auto bytes = std::as_bytes(ports[i].addresses.front().view());
         options.peers.push_back(
-            {peer.key_id, std::move(key), {bytes.begin(), bytes.end()}, devices.at({peer.account_id, peer.partner})}
+            {peer.key_id,
+             std::move(key),
+             {bytes.begin(), bytes.end()},
+             devices.at({peer.account_id, peer.partner}),
+             std::move(certificate)}
         );
     }
     return std::make_shared<ikev2_server>(std::move(options));
 }
 
-pace::task<void> serve(std::shared_ptr<ikev2_server> server, pace::udp::socket socket)
+pace::task<void> serve(
+    std::shared_ptr<ikev2_server> server,
+    pace::udp::socket socket,
+    std::optional<pace::udp::socket> other
+)
 {
-    co_await server->run(std::move(socket));
+    co_await server->run(std::move(socket), std::move(other));
 }
 } // namespace
 
@@ -132,6 +168,14 @@ void check_ikev2(const config::edge_config& config, std::vector<config::problem>
 
 std::function<void()> prepare_ikev2_rotation(const config::ikev2_config& settings, ikev2_server& service)
 {
+    if (settings.auth != "psk")
+    {
+        if (!service.same_certificates(*prepare(settings)))
+        {
+            throw std::invalid_argument("IKEv2 certificate changes require a restart");
+        }
+        return {};
+    }
     std::vector<pace::crypto::secret_buffer> keys;
     keys.reserve(settings.peers.size());
     for (std::size_t i = 0; i < settings.peers.size(); ++i)
@@ -153,15 +197,17 @@ std::shared_ptr<ikev2_server> start_ikev2(const config::edge_config& config, pac
     const bool wildcard = bind.wildcard();
     pace::udp::socket socket(pace::this_context(), {bind.host, bind.port}, {.packet_info = wildcard});
     const bool dual = wildcard && settings.dual_stack.value_or(config.node.dual_stack);
+    std::optional<pace::udp::socket> other;
     if (dual)
     {
         // Keep packet_info and NAT detection hashes in the actual address family.
-        pace::udp::socket other(
-            pace::this_context(),
-            {bind.host == "::" ? "0.0.0.0" : "::", socket.local_endpoint().port},
-            {.packet_info = true}
+        other.emplace(
+            pace::udp::socket(
+                pace::this_context(),
+                {bind.host == "::" ? "0.0.0.0" : "::", socket.local_endpoint().port},
+                {.packet_info = true}
+            )
         );
-        (void)tasks.spawn(serve(service, std::move(other)));
     }
     log::info(
         "IKEv2 listening on {} port {} for {} peers",
@@ -169,7 +215,7 @@ std::shared_ptr<ikev2_server> start_ikev2(const config::edge_config& config, pac
         socket.local_endpoint().port,
         settings.peers.size()
     );
-    (void)tasks.spawn(serve(service, std::move(socket)));
+    (void)tasks.spawn(serve(service, std::move(socket), std::move(other)));
     return service;
 }
 } // namespace tau::edge::node

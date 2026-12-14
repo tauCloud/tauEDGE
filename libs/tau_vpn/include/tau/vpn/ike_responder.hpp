@@ -1,7 +1,11 @@
 #pragma once
 
+#include <pace/crypto/certificates.hpp>
+
 #include <cstdint>
 #include <expected>
+#include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -31,11 +35,28 @@ struct signed_octets
     std::span<const std::byte> auth_body
 );
 
+struct eap_step
+{
+    std::vector<std::byte> packet;
+    pace::crypto::secret_buffer msk;
+};
+
+using eap_method = std::function<std::optional<eap_step>(std::span<const std::byte>)>;
+
+struct certificate_auth
+{
+    std::shared_ptr<const pace::crypto::credentials> identity;
+    std::vector<std::byte> pinned;
+    std::function<bool()> valid;
+    std::function<eap_method()> start_eap;
+};
+
 struct psk_peer
 {
     std::span<const std::byte> initiator_id; ///< Expected opaque ID_KEY_ID value, without type and reserved bytes.
     std::span<const std::byte> responder_id;
     std::span<const std::byte> psk;
+    std::shared_ptr<const certificate_auth> certificate{};
 };
 
 /// Exact tunnel-mode ESP policy for a single authenticated peer. Each SPI belongs to its receiving end.
@@ -73,6 +94,7 @@ enum class handshake_event
     ike_deleted,
     child_rekeyed,
     ike_rekeyed,
+    eap_continue,
     previous_child_deleted,
 };
 
@@ -104,7 +126,8 @@ public:
     /// Success alone does not authenticate the initiator. Only byte-identical retries receive a cached reply.
     [[nodiscard]] std::optional<handshake_reply> respond_init(
         std::span<const std::byte> request,
-        std::optional<nat_endpoints> endpoints = std::nullopt
+        std::optional<nat_endpoints> endpoints = std::nullopt,
+        bool signatures = false
     );
 
     /// Absent unless the peer supplied a valid NAT detection pair and actual endpoints were available.
@@ -118,13 +141,17 @@ public:
     /// Bind once after INIT and before AUTH. respond_auth independently verifies this choice.
     [[nodiscard]] bool bind_peer(const psk_peer& peer, const first_child_policy& policy);
 
-    /// Requires SK{IDi, [IDr], AUTH, SA, TSi, TSr}, message ID 1. Verifies the configured identity and PSK,
-    /// then requires a compatible ESP proposal and both exact host selectors.
-    /// The first well-formed authenticated SK for the expected exchange consumes the attempt even if peer AUTH fails.
-    [[nodiscard]] std::optional<handshake_reply> respond_auth(std::span<const std::byte> request);
+    /// Starts at message ID 1. PSK and certificate peers send AUTH in the first request.
+    /// For EAP, keep calling while eap_continue is returned. Supply an unused esp_spi at
+    /// completion if the SPI provided at bind time was not reserved across EAP exchanges.
+    /// Only the final AUTH can install a Child SA. Failed authentication consumes the attempt.
+    [[nodiscard]] std::optional<handshake_reply> respond_auth(
+        std::span<const std::byte> request,
+        std::uint32_t esp_spi = 0
+    );
 
-    /// Empty authenticated requests (DPD) and single IKE/ESP deletes. Message IDs start at 2.
-    /// Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
+    /// Empty authenticated requests (DPD) and single IKE/ESP deletes. Message IDs continue after AUTH or start at zero
+    /// on a rekeyed SA. Keep a short-lived cache after ike_deleted for an exact retry. Retries have event == none.
     [[nodiscard]] std::optional<handshake_reply> respond_informational(std::span<const std::byte> request);
 
     /// Peer-initiated ESP replacement or IKE rekey with fresh ECP-256.
@@ -195,12 +222,18 @@ private:
     std::vector<std::byte> auth_request_;
     std::vector<std::byte> auth_response_;
     bool attempted_ = false;
+    bool signature_negotiated_ = false;
+    std::shared_ptr<const certificate_auth> certificate_;
+    eap_method eap_;
+    std::optional<sk_message> first_auth_;
+    pace::crypto::secret_buffer msk_;
+    std::uint32_t auth_id_ = 1;
     std::optional<first_child_policy> policy_;
     std::optional<child_pair> child_;
     std::optional<previous_pair> previous_;
     std::optional<bool> nat_detected_;
     std::optional<sk_sender> sender_;
-    std::uint64_t next_message_id_ = 2;
+    std::uint64_t next_message_id_ = UINT64_MAX; // No control exchanges before the final AUTH.
     bool superseded_ = false;
     exchange_type last_exchange_ = exchange_type::informational;
     std::vector<std::byte> info_request_;

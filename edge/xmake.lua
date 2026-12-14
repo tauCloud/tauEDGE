@@ -14,6 +14,7 @@ target("tauedge_core")
     else
         add_files("core/outbound/*.cpp", "core/inbound/*.cpp", "core/tun/*.cpp", "node/*.cpp",
                   "services/tunnel/*.cpp", "services/vpn/*.cpp", "services/vnet/*.cpp")
+        add_packages("openssl3")
         add_deps("tau_proxy", "tau_tun", "tau_vpn", {public = true})
     end
     add_files("route/*.cpp") -- routing rules, the router (session_handler), sniffing and the DNS client

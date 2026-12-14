@@ -27,6 +27,7 @@ public:
         pace::crypto::secret_buffer psk;
         std::vector<std::byte> address;
         std::size_t partner;
+        std::shared_ptr<const tau::vpn::ikev2::certificate_auth> certificate{};
     };
 
     struct options
@@ -64,7 +65,8 @@ public:
     [[nodiscard]] std::function<void()> prepare_rotation(std::vector<pace::crypto::secret_buffer> keys);
     [[nodiscard]] std::size_t session_count() const noexcept;
     [[nodiscard]] std::size_t active_count() const noexcept;
-    pace::task<void> run(pace::udp::socket socket);
+    [[nodiscard]] bool same_certificates(const ikev2_server& other) const;
+    pace::task<void> run(pace::udp::socket socket, std::optional<pace::udp::socket> other = {});
 
 private:
     struct state;

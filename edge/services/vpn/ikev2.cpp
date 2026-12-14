@@ -1,6 +1,8 @@
 #include <pace/crypto/primitives.hpp>
 #include <pace/net/buffer.hpp>
 #include <pace/runtime/operation.hpp>
+#include <pace/runtime/sync.hpp>
+#include <pace/runtime/task_group.hpp>
 #include <pace/runtime/this_context.hpp>
 
 #include <algorithm>
@@ -87,6 +89,7 @@ struct session
     std::uint32_t previous_spi = 0;
     time_point previous_until{};
     time_point rekey_after{};
+    bool authenticating = false;
 
     ikev2_server::output reply(const ike::handshake_reply& response) const
     {
@@ -128,7 +131,7 @@ struct ikev2_server::state
     ike::psk_peer keys(std::size_t i) const
     {
         const auto& device = config.peers[i];
-        return {pace::as_bytes(device.id), pace::as_bytes(config.id), device.psk};
+        return {pace::as_bytes(device.id), pace::as_bytes(config.id), device.psk, device.certificate};
     }
 
     ike::first_child_policy policy(std::size_t i, std::uint32_t spi) const
@@ -220,7 +223,8 @@ struct ikev2_server::state
                 .first;
         const ike::nat_endpoints
             endpoints{std::as_bytes(local_ip->view()), local.port, std::as_bytes(remote_ip->view()), from.port};
-        if (auto response = it->second.responder.respond_init(packet, endpoints))
+        if (auto response =
+                it->second.responder.respond_init(packet, endpoints, config.peers.front().certificate != nullptr))
         {
             return it->second.reply(*response);
         }
@@ -242,23 +246,37 @@ struct ikev2_server::state
             }
             return {};
         }
-        auto id = entry.responder.pending_identity(packet);
-        if (!id)
-        {
-            return {};
-        }
-        const auto found = identities.find(std::string_view(reinterpret_cast<const char*>(id->data()), id->size()));
-        if (found == identities.end() || entry.sequence <= newest[found->second])
-        {
-            return {};
-        }
-        const auto index = found->second;
         const auto esp_spi = allocate_spi(inbound, std::uint32_t{256});
-        if (!entry.responder.bind_peer(keys(index), policy(index, esp_spi)))
+        if (!entry.authenticating)
+        {
+            auto id = entry.responder.pending_identity(packet);
+            if (!id)
+            {
+                return {};
+            }
+            const auto found = identities.find(std::string_view(reinterpret_cast<const char*>(id->data()), id->size()));
+            if (found == identities.end() || entry.sequence <= newest[found->second])
+            {
+                return {};
+            }
+            const auto index = found->second;
+            if (!entry.responder.bind_peer(keys(index), policy(index, esp_spi)))
+            {
+                return {};
+            }
+            entry.device = index;
+            entry.authenticating = true;
+        }
+        const auto index = entry.device;
+        if (entry.sequence <= newest[index])
         {
             return {};
         }
-        const auto response = entry.responder.respond_auth(packet);
+        const auto response = entry.responder.respond_auth(packet, esp_spi);
+        if (response && response->event == ike::handshake_event::eap_continue)
+        {
+            return entry.reply(*response);
+        }
         if (!response || !entry.responder.has_child())
         {
             // No access, even for an authenticated peer that requested a wider traffic selector.
@@ -488,10 +506,23 @@ void ikev2_server::expire(clock::time_point now)
     state_->expire(now);
 }
 
+bool ikev2_server::same_certificates(const ikev2_server& other) const
+{
+    return std::ranges::equal(
+        state_->config.peers,
+        other.state_->config.peers,
+        [](const peer& a, const peer& b)
+        {
+            return a.certificate && b.certificate && a.certificate->pinned == b.certificate->pinned
+                   && a.certificate->identity->chain() == b.certificate->identity->chain();
+        }
+    );
+}
+
 std::function<void()> ikev2_server::prepare_rotation(std::vector<pace::crypto::secret_buffer> keys)
 {
     const auto& peers = state_->config.peers;
-    if (keys.size() != peers.size())
+    if (peers.front().certificate || keys.size() != peers.size())
     {
         throw std::invalid_argument("IKEv2 peer count changed");
     }
@@ -553,19 +584,27 @@ result ikev2_server::receive(bytes datagram, const endpoint& local, const endpoi
     return state_->control(frame->packet, local, remote, now);
 }
 
-pace::task<void> ikev2_server::run(pace::udp::socket socket)
+namespace
+{
+pace::task<void> listen_ike(
+    ikev2_server& server,
+    std::size_t mtu,
+    pace::udp::socket& socket,
+    pace::udp::socket* other,
+    pace::async_mutex& writer
+)
 {
     const auto bound = socket.local_endpoint();
     const bool wildcard = bound.address == "0.0.0.0" || bound.address == "::";
     const auto cancelled = co_await pace::this_task::cancellation();
-    std::vector<std::byte> buffer(std::max(max_ike + 4, state_->config.mtu + 40));
+    std::vector<std::byte> buffer(std::max(max_ike + 4, mtu + 40));
     auto sweep = pace::deadline::after(1s);
     for (;;)
     {
         cancelled.throw_if_cancelled();
         if (sweep.expired())
         {
-            expire(clock::now());
+            server.expire(ikev2_server::clock::now());
             sweep = pace::deadline::after(1s);
         }
         pace::udp::packet_info info;
@@ -588,7 +627,8 @@ pace::task<void> ikev2_server::run(pace::udp::socket socket)
             continue;
         }
         const endpoint local{wildcard ? info.local_address : bound.address, bound.port};
-        auto reply = receive(std::span(buffer).first(incoming.size), local, incoming.sender, clock::now());
+        auto reply =
+            server.receive(std::span(buffer).first(incoming.size), local, incoming.sender, ikev2_server::clock::now());
         if (reply)
         {
             pace::udp::packet_info source;
@@ -596,8 +636,28 @@ pace::task<void> ikev2_server::run(pace::udp::socket socket)
             {
                 source.local_address = reply->local_address;
             }
-            (void)co_await socket.send_to(pace::as_result, reply->payload, reply->destination, std::move(source));
+            // The receiving device may have a different outer address family.
+            auto& target =
+                other && (reply->local_address.contains(':') != bound.address.contains(':')) ? *other : socket;
+            const auto guard = co_await writer.scoped_lock();
+            (void)co_await target.send_to(pace::as_result, reply->payload, reply->destination, std::move(source));
         }
     }
+}
+} // namespace
+
+pace::task<void> ikev2_server::run(pace::udp::socket socket, std::optional<pace::udp::socket> other)
+{
+    pace::async_mutex writer(socket.context());
+    co_await pace::with_task_group(
+        [&](pace::task_group& group) -> pace::task<void>
+        {
+            if (other)
+            {
+                (void)group.spawn(listen_ike(*this, state_->config.mtu, *other, &socket, writer));
+            }
+            co_await listen_ike(*this, state_->config.mtu, socket, other ? &*other : nullptr, writer);
+        }
+    );
 }
 } // namespace tau::edge::services::vpn

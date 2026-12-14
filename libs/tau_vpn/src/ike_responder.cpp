@@ -64,10 +64,43 @@ secret_buffer auth_mac(bytes psk, const signed_octets& input)
     return mac.finish();
 }
 
-template <std::size_t N>
-bool matches_chain(const message_view& message, const std::array<payload_type, N>& chain)
+// RFC 7427 appendix A.3.2. AlgorithmIdentifier for ecdsa-with-SHA256, no parameters.
+constexpr std::array<unsigned char, 13>
+    ecdsa_id{12, 0x30, 0x0a, 0x06, 0x08, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x04, 0x03, 0x02};
+
+std::vector<std::byte> signature_input(const signed_octets& input)
 {
-    return std::ranges::equal(message.payloads, chain, {}, &payload_view::type);
+    const auto hash_id = hmac(prf, input.sk_p, input.id_body);
+    std::vector<std::byte> result(input.initial_message.begin(), input.initial_message.end());
+    result.insert(result.end(), input.peer_nonce.begin(), input.peer_nonce.end());
+    result.insert(result.end(), hash_id.begin(), hash_id.end());
+    return result;
+}
+
+bool verify_certificate_auth(const certificate_auth& peer, const signed_octets& input, bytes body)
+{
+    if (body.size() <= 4 + ecdsa_id.size() || body[0] != std::byte{14}
+        || !std::ranges::equal(body.subspan(4, ecdsa_id.size()), std::as_bytes(std::span(ecdsa_id))))
+    {
+        return false;
+    }
+    return verify_signature(
+        peer.pinned,
+        signature_scheme::ecdsa_p256_sha256,
+        signature_input(input),
+        body.subspan(4 + ecdsa_id.size())
+    );
+}
+
+std::vector<std::byte> sign_certificate_auth(const certificate_auth& peer, const signed_octets& input)
+{
+    std::vector<std::byte> body(4);
+    body[0] = std::byte{14};
+    const auto id = std::as_bytes(std::span(ecdsa_id));
+    body.insert(body.end(), id.begin(), id.end());
+    auto sig = peer.identity->sign(signature_scheme::ecdsa_p256_sha256, signature_input(input));
+    body.insert(body.end(), sig.begin(), sig.end());
+    return body;
 }
 
 std::optional<handshake_reply> cached(bytes request, bytes original, bytes response)
@@ -118,7 +151,17 @@ psk_responder::psk_responder(
 
 void psk_responder::configure(const psk_peer& peer, std::optional<first_child_policy> child)
 {
-    if (!valid_psk(peer.psk))
+    if (peer.certificate)
+    {
+        const auto& auth = *peer.certificate;
+        if (!peer.psk.empty() || !auth.identity || auth.pinned.empty() || !auth.valid || !auth.valid()
+            || !auth.identity->supports(signature_scheme::ecdsa_p256_sha256))
+        {
+            throw std::invalid_argument("invalid IKEv2 certificate credentials");
+        }
+        certificate_ = peer.certificate;
+    }
+    else if (!valid_psk(peer.psk))
     {
         throw std::invalid_argument("invalid IKEv2 responder PSK");
     }
@@ -136,7 +179,7 @@ void psk_responder::configure(const psk_peer& peer, std::optional<first_child_po
 
 bool psk_responder::bind_peer(const psk_peer& peer, const first_child_policy& policy)
 {
-    if (!spi_i_ || attempted_ || psk_.size())
+    if (!spi_i_ || attempted_ || psk_.size() || certificate_ || (peer.certificate && !signature_negotiated_))
     {
         return false;
     }
@@ -151,7 +194,11 @@ bool psk_responder::bind_peer(const psk_peer& peer, const first_child_policy& po
     return true;
 }
 
-std::optional<handshake_reply> psk_responder::respond_init(bytes request, std::optional<nat_endpoints> endpoints)
+std::optional<handshake_reply> psk_responder::respond_init(
+    bytes request,
+    std::optional<nat_endpoints> endpoints,
+    bool signatures
+)
 {
     if (spi_i_)
     {
@@ -215,6 +262,36 @@ std::optional<handshake_reply> psk_responder::respond_init(bytes request, std::o
         payloads.push_back({payload_type::notify, nat->source});
         payloads.push_back({payload_type::notify, nat->destination});
     }
+    // RFC 7427 SIGNATURE_HASH_ALGORITHMS, SHA2-256.
+    std::array<std::byte, 6> hashes{};
+    if (signatures || certificate_)
+    {
+        detail::store_be(hashes, 2, std::uint16_t{16431});
+        detail::store_be(hashes, 4, std::uint16_t{2});
+        bool offered = false;
+        for (const auto& p : message->payloads)
+        {
+            if (p.type != payload_type::notify || p.body.size() < 4
+                || detail::load_be<std::uint16_t>(p.body, 2) != 16431)
+            {
+                continue;
+            }
+            if (p.body.size() % 2 || p.body.size() < 6)
+            {
+                return {};
+            }
+            for (std::size_t i = 4; i < p.body.size(); i += 2)
+            {
+                offered |= detail::load_be<std::uint16_t>(p.body, i) == 2;
+            }
+        }
+        if (!offered)
+        {
+            return {};
+        }
+        signature_negotiated_ = true;
+        payloads.push_back({payload_type::notify, hashes});
+    }
     auto reply = encode({spi_i, spi_r_, exchange_type::ike_sa_init, false, true, 0}, payloads).value();
     ni_.assign(ni.begin(), ni.end());
     nr_.assign(nr.begin(), nr.end());
@@ -239,7 +316,7 @@ std::optional<sk_message> psk_responder::open_auth(bytes request) const
     }
     const auto& fields = decoded->view().header;
     if (fields.initiator_spi != spi_i_ || fields.responder_spi != spi_r_ || !fields.initiator || fields.response
-        || fields.exchange != exchange_type::ike_auth || fields.message_id != 1)
+        || fields.exchange != exchange_type::ike_auth || fields.message_id != auth_id_)
     {
         return std::nullopt;
     }
@@ -261,22 +338,43 @@ std::optional<std::vector<std::byte>> psk_responder::pending_identity(bytes auth
     return std::vector<std::byte>(id.begin() + 4, id.end());
 }
 
-std::optional<handshake_reply> psk_responder::respond_auth(bytes request)
+std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::uint32_t esp_spi)
 {
-    if (attempted_)
+    if (attempted_ || (!auth_response_.empty() && std::ranges::equal(request, auth_request_)))
     {
-        return info_response_.empty() ? cached(request, auth_request_, auth_response_) : std::nullopt;
+        auto response = info_response_.empty() ? cached(request, auth_request_, auth_response_) : std::nullopt;
+        if (response && first_auth_)
+        {
+            response->event = handshake_event::eap_continue;
+        }
+        return response;
     }
-    if (!psk_.size())
+    if ((!psk_.size() && !certificate_) || (certificate_ && !certificate_->valid()))
     {
-        return std::nullopt;
+        return {};
     }
     auto decoded = open_auth(request);
-    if (!decoded)
+    if (!decoded || auth_id_ > 128)
     {
-        return std::nullopt;
+        return {};
     }
-    auto message = decoded->view();
+    // A malformed authenticated request ends this exchange. Never restart a
+    // partially completed method or reset the GCM sender for a retransmission.
+    attempted_ = true;
+    if (!sender_)
+    {
+        sender_.emplace(keys_.sk_er);
+    }
+    const auto respond = [&](std::span<const payload_view> reply, handshake_event event)
+    {
+        auth_request_.assign(request.begin(), request.end());
+        auth_response_ = sender_->seal({spi_i_, spi_r_, exchange_type::ike_auth, false, true, auth_id_}, reply).value();
+        ++auth_id_;
+        return handshake_reply{auth_response_, false, event};
+    };
+
+    const bool continuing = first_auth_.has_value();
+    auto message = continuing ? first_auth_->view() : decoded->view();
     // Ignore optional status capabilities (e.g. MOBIKE_SUPPORTED) without
     // negotiating them. Errors, critical extensions and transport-mode requests
     // still fail the strict tunnel policy below.
@@ -294,43 +392,130 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request)
         }
     );
 
-    // A valid SK tag proves knowledge of the ephemeral secret, not of the peer's PSK.
-    attempted_ = true;
+    const auto matches_id = [](bytes body, bytes expected)
+    {
+        return body.size() == expected.size() && body.front() == key_id_type
+               && constant_time_equal(body.subspan(4), expected.subspan(4));
+    };
+    auto fields = std::span(message.payloads);
+    if (fields.empty() || fields.front().type != payload_type::idi || !matches_id(fields.front().body, idi_))
+    {
+        return {};
+    }
+    const auto idi = fields.front().body;
+    fields = fields.subspan(1);
+    const bool eap = certificate_ && certificate_->start_eap;
+    if (certificate_ && !eap)
+    {
+        if (fields.empty() || fields.front().type != payload_type::cert)
+        {
+            return {};
+        }
+        auto der = fields.front().body;
+        if (der.empty() || der.front() != std::byte{4} || !constant_time_equal(der.subspan(1), certificate_->pinned))
+        {
+            return {};
+        }
+        fields = fields.subspan(1);
+    }
+    if (!fields.empty() && fields.front().type == payload_type::idr)
+    {
+        if (!matches_id(fields.front().body, idr_))
+        {
+            return {};
+        }
+        fields = fields.subspan(1);
+    }
+    const signed_octets initiator{init_request_, nr_, keys_.sk_pi, idi};
+    const signed_octets responder{init_response_, ni_, keys_.sk_pr, idr_};
+    if (!eap)
+    {
+        if (fields.empty() || fields.front().type != payload_type::auth)
+        {
+            return {};
+        }
+        const auto auth = fields.front().body;
+        if (certificate_ ? !verify_certificate_auth(*certificate_, initiator, auth)
+                         : !verify_psk_auth(psk_, initiator, auth))
+        {
+            return {};
+        }
+        fields = fields.subspan(1);
+    }
+    if (fields.size() != 3 || fields[0].type != payload_type::sa || fields[1].type != payload_type::tsi
+        || fields[2].type != payload_type::tsr)
+    {
+        return {};
+    }
+    std::vector<payload_view> reply;
+    std::vector<std::byte> cert, signature;
+    secret_buffer auth;
+    if (!continuing)
+    {
+        reply.push_back({payload_type::idr, idr_});
+        if (certificate_)
+        {
+            cert = certificate_->identity->chain().front();
+            cert.insert(cert.begin(), std::byte{4});
+            signature = sign_certificate_auth(*certificate_, responder);
+            reply.push_back({payload_type::cert, cert});
+            reply.push_back({payload_type::auth, signature});
+        }
+        else
+        {
+            auth = make_psk_auth(psk_, responder);
+            reply.push_back({payload_type::auth, auth});
+        }
+    }
+    if (eap)
+    {
+        const auto& payloads = decoded->view().payloads;
+        if (continuing && payloads.size() != 1)
+        {
+            return {};
+        }
+        if (!msk_.size())
+        {
+            if (!continuing)
+            {
+                eap_ = certificate_->start_eap();
+            }
+            else if (payloads.front().type != payload_type::eap)
+            {
+                return {};
+            }
+            if (!eap_)
+            {
+                return {};
+            }
+            auto step = eap_(continuing ? payloads.front().body : bytes{});
+            if (!step || step->packet.empty() || (step->msk.size() && step->msk.size() != 64))
+            {
+                return {};
+            }
+            if (!continuing)
+            {
+                first_auth_.emplace(std::move(*decoded));
+            }
+            msk_ = std::move(step->msk);
+            reply.push_back({payload_type::eap, step->packet});
+            attempted_ = false;
+            return respond(reply, handshake_event::eap_continue);
+        }
+        if (payloads.front().type != payload_type::auth || !verify_psk_auth(msk_, initiator, payloads.front().body))
+        {
+            return {};
+        }
+        auth = make_psk_auth(msk_, responder);
+        reply.push_back({payload_type::auth, auth});
+        if (esp_spi && policy_)
+        {
+            policy_->responder_spi = esp_spi;
+        }
+    }
+    // Never install a Child SA until the final AUTH has been verified.
+    const auto selected = wire::select_child(policy_, fields[0].body, fields[1].body, fields[2].body);
     auto keys = std::move(keys_);
-    auto psk = std::move(psk_);
-    auto expected_id = std::move(idi_);
-    auto local_id = std::move(idr_);
-    constexpr std::array
-        expected{payload_type::idi, payload_type::auth, payload_type::sa, payload_type::tsi, payload_type::tsr};
-    constexpr std::array directed{
-        payload_type::idi,
-        payload_type::idr,
-        payload_type::auth,
-        payload_type::sa,
-        payload_type::tsi,
-        payload_type::tsr
-    };
-    const auto matches_id = [](bytes body, bytes pinned)
-    {
-        return body.size() == pinned.size() && body.front() == key_id_type
-               && constant_time_equal(body.subspan(4), pinned.subspan(4));
-    };
-    if (!matches_chain(message, expected)
-        && (!matches_chain(message, directed) || !matches_id(message.payloads[1].body, local_id)))
-    {
-        return std::nullopt;
-    }
-    const auto idi = message.payloads.front().body;
-    const auto tail = std::span(message.payloads).last(4);
-    if (!matches_id(idi, expected_id) || !verify_psk_auth(psk, {init_request_, nr_, keys.sk_pi, idi}, tail[0].body))
-    {
-        return std::nullopt;
-    }
-
-    // RFC 7296 section 1.2: a verified identity alone cannot authorize the first Child SA.
-    const auto selected = wire::select_child(policy_, tail[1].body, tail[2].body, tail[3].body);
-    const auto auth = make_psk_auth(psk, {init_response_, ni_, keys.sk_pr, local_id});
-    std::vector<payload_view> reply{{payload_type::idr, local_id}, {payload_type::auth, auth}};
     std::array<std::byte, 4> notify{};
     std::optional<child_pair> next;
     if (selected)
@@ -351,11 +536,13 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request)
     }
 
     // Install only after the exact response is cached. Retransmissions never reset either ESP direction.
-    auth_request_.assign(request.begin(), request.end());
-    sk_sender sender(keys.sk_er);
-    auth_response_ = sender.seal({spi_i_, spi_r_, exchange_type::ike_auth, false, true, 1}, reply).value();
-    // Preserve the sender with its IV counter. Reconstructing it for DPD would reuse AUTH's GCM nonce.
-    sender_.emplace(std::move(sender));
+    const auto result = respond(reply, handshake_event::none);
+    next_message_id_ = auth_id_;
+    first_auth_.reset();
+    msk_.clear();
+    eap_ = {};
+    certificate_.reset();
+    psk_.clear();
     keys_.sk_ei = std::move(keys.sk_ei);
     if (selected)
     {
@@ -363,6 +550,6 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request)
         policy_->initiator_spi = selected->initiator_spi;
     }
     child_ = std::move(next);
-    return handshake_reply{auth_response_, false};
+    return result;
 }
 } // namespace tau::vpn::ikev2

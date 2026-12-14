@@ -71,7 +71,7 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
         // RFC 7296 sections 1.3.2 and 2.18. Protect the response with the old
         // IKE keys. The new pair starts its own message ID and explicit IV spaces.
         if (!replacement || replacement->spi_i_ || replacement->spi_r_ == spi_r_ || replacement->cipher_ != cipher_
-            || replacement->psk_.size())
+            || replacement->psk_.size() || replacement->certificate_)
         {
             return {};
         }

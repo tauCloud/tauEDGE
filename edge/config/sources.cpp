@@ -332,9 +332,12 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
     }
     if (part.ikev2)
     {
+        relative_path(part.ikev2->certificate_path);
+        relative_path(part.ikev2->key_path);
         for (auto& peer : part.ikev2->peers)
         {
             relative_path(peer.psk_file);
+            relative_path(peer.certificate_path);
         }
     }
     if (part.tunnel)

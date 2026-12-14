@@ -76,6 +76,19 @@ TEST_CASE("IKEv2 node: service inference, fragment-local paths and path-specific
         CHECK_MESSAGE(std::ranges::any_of(issues, [&](const auto& item) { return item.path == path; }), path);
     };
     reject([](auto& x) { x.listen = "127.0.0.1:500/tcp"; }, "ikev2.listen");
+    reject([](auto& x) { x.auth = "unknown"; }, "ikev2.auth");
+    reject([](auto& x) { x.auth = "eap-tls"; }, "ikev2.certificate_path");
+    reject([](auto& x) { x.certificate_path = "cert.pem"; }, "ikev2.certificate_path");
+    reject([](auto& x) { x.peers[0].certificate_path = "cert.pem"; }, "ikev2.peers[0].psk_file");
+    reject(
+        [](auto& x)
+        {
+            x.auth = "certificate";
+            x.certificate_path = "a";
+            x.key_path = "b";
+        },
+        "ikev2.peers[0].certificate_path"
+    );
     reject([](auto& x) { x.aes_bits = 192; }, "ikev2.aes_bits");
     reject([](auto& x) { x.mtu = 1279; }, "ikev2.mtu");
     reject([](auto& x) { x.idle_timeout = "0s"; }, "ikev2.idle_timeout");

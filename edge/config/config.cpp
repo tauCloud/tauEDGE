@@ -920,7 +920,10 @@ std::vector<problem> validate(const edge_config& config)
                 || (config.wireguard
                     && (same(config.wireguard->private_key_file)
                         || std::ranges::any_of(config.wireguard->peers, wireguard_key)))
-                || (config.ikev2 && std::ranges::any_of(config.ikev2->peers, same, &ikev2_peer::psk_file))
+                || (config.ikev2
+                    && (same(config.ikev2->certificate_path) || same(config.ikev2->key_path)
+                        || std::ranges::any_of(config.ikev2->peers, same, &ikev2_peer::psk_file)
+                        || std::ranges::any_of(config.ikev2->peers, same, &ikev2_peer::certificate_path)))
                 || (config.tunnel && std::ranges::any_of(*config.tunnel, tunnel_file))
                 || (config.accounting
                     && (same(config.accounting->state_file) || same(config.accounting->state_file + ".lock")))
