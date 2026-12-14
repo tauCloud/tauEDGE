@@ -50,7 +50,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux strongswan-charon strongswan-swanctl libcharon-extra-plugins libstrongswan-standard-plugins libstrongswan-extra-plugins
+          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
@@ -59,6 +59,13 @@ jobs:
         run: xmake f -m debug -y -vD ${{ matrix.toolchain }}
       - name: Build
         run: xmake build -a -y
+      - name: WireGuard kernel peers (isolated Linux network namespaces)
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
       - name: Test
         run: xmake test -v
       - name: Backend, local management and reverse tunnels (POSIX loopback)
@@ -101,20 +108,6 @@ jobs:
           export TAUEDGE_BIN="$PWD/$binary"
           cd scripts/wireguard-interop
           go test -mod=readonly -count=1 -timeout 50s -v .
-      - name: WireGuard kernel peers (isolated Linux network namespaces)
-        if: runner.os == 'Linux'
-        timeout-minutes: 2
-        run: |
-          binary=$(find build -type f -name tauedge | head -1)
-          test -n "$binary"
-          sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
-      - name: strongSwan initiator (isolated Linux network namespace)
-        if: runner.os == 'Linux'
-        timeout-minutes: 2
-        run: |
-          binary=$(find build -type f -name tauedge | head -1)
-          test -n "$binary"
-          sudo bash scripts/e2e_strongswan.sh "$binary"
       - name: IKEv2 NAT-T, PSK, signatures, EAP-TLS, ESP, IKE and Child rekey (POSIX loopback)
         if: runner.os != 'Windows'
         timeout-minutes: 3
@@ -335,6 +328,14 @@ jobs:
         run: |
           xmake f -m release --tests=n -y --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
           xmake build -y tauedge
+      - name: Install strongSwan and its cryptographic providers
+        run: sudo apt-get install -y --no-install-recommends strongswan-charon strongswan-swanctl libcharon-extra-plugins libstrongswan-standard-plugins libstrongswan-extra-plugins
+      - name: strongSwan initiator (isolated Linux network namespace)
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          sudo bash scripts/e2e_strongswan.sh "$binary"
       - name: Fetch sing-box, Xray and hysteria
         run: |
           set -euo pipefail

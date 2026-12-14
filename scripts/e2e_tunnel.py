@@ -4,6 +4,7 @@
 import argparse
 import concurrent.futures
 import contextlib
+import errno
 import secrets
 import shutil
 import signal
@@ -92,7 +93,14 @@ def node(binary, root, role):
 def transfer_stream(stream, size, prefix=b""):
     payload = secrets.token_bytes(size)
     stream.sendall(payload)
-    stream.shutdown(socket.SHUT_WR)
+    try:
+        stream.shutdown(socket.SHUT_WR)
+    except OSError as error:
+        # Linux can see the reset from a rejected work connection between
+        # sendall and shutdown. Keep it fatal outside explicit rejection/retry checks.
+        if error.errno != errno.ENOTCONN:
+            raise
+        raise ConnectionError("work connection closed before half-close") from error
     response = bytearray()
     while chunk := stream.recv(65536):
         response.extend(chunk)
