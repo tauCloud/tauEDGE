@@ -92,6 +92,7 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
         .forward = [table = services::vnet::switch_table(ports)](std::size_t sender, std::span<const std::byte> ip)
         { return table.forward(sender, ip); }
     };
+    options.fqdn = settings.id_type == "fqdn";
     std::shared_ptr<const pace::crypto::credentials> identity;
     std::set<std::array<std::byte, 32>> pins;
     if (settings.auth != "psk")
@@ -110,7 +111,9 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
                 identity,
                 settings.key_path,
                 read_file(peer.certificate_path, "IKEv2 peer certificate"),
-                settings.auth == "eap-tls"
+                settings.auth == "eap-tls",
+                options.fqdn ? settings.responder_id : "",
+                options.fqdn ? peer.key_id : ""
             );
             if (!pins.insert(pace::crypto::spki_sha256(certificate->pinned)).second)
             {

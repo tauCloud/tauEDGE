@@ -241,7 +241,9 @@ std::shared_ptr<const ike::certificate_auth> ike_certificate(
     std::shared_ptr<const pace::crypto::credentials> server,
     const std::string& key_path,
     const std::string& peer_pem,
-    bool eap
+    bool eap,
+    const std::string& local_name,
+    const std::string& peer_name
 )
 {
     auto auth = std::make_shared<ike::certificate_auth>();
@@ -251,6 +253,15 @@ std::shared_ptr<const ike::certificate_auth> ike_certificate(
         throw std::invalid_argument("IKEv2 requires single pinned leaf certificates");
     }
     auto local = parse(server->chain().front()), peer = parse(chain.front());
+    const auto matches = [](const cert& leaf, const std::string& name)
+    {
+        constexpr unsigned flags = X509_CHECK_FLAG_NO_WILDCARDS | X509_CHECK_FLAG_NEVER_CHECK_SUBJECT;
+        return name.empty() || X509_check_host(leaf.get(), name.data(), name.size(), flags, nullptr) == 1;
+    };
+    if (!matches(local, local_name) || !matches(peer, peer_name))
+    {
+        throw std::invalid_argument("IKEv2 FQDN identity must match a DNS subjectAltName on its pinned certificate");
+    }
     char group[80]{};
     if (!eap
         && (!EVP_PKEY_is_a(X509_get0_pubkey(peer.get()), "EC")

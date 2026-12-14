@@ -132,6 +132,7 @@ func address(loopback string, host byte) net.IP {
 }
 
 type client struct {
+	wrongPin                   bool
 	initPort                   int
 	certs                      *certSet
 	nextID                     uint32
@@ -241,6 +242,10 @@ func (c *client) handshake(id string, psk []byte, valid bool) {
 	material := expand(mac(nonces, dh), join(nonces, c.spis), 168)
 	c.skD, c.tx, c.rx = material[:32], material[32:68], material[68:104]
 	idi, idr := join([]byte{11, 0, 0, 0}, []byte(id)), join([]byte{11, 0, 0, 0}, []byte("edge"))
+	if c.certs != nil {
+		idi = join([]byte{2, 0, 0, 0}, []byte(id+".test"))
+		idr = join([]byte{2, 0, 0, 0}, []byte("edge.test"))
+	}
 	auth := proof(psk, init, nr, material[104:136], idi)
 	c.rxSPI = random(4)
 	c.rxSPI[0] |= 128
@@ -651,7 +656,9 @@ mtu=1400
 		if mode == eapMode {
 			method = "eap-tls"
 		}
-		config += fmt.Sprintf(`init_port=0
+		config = strings.Replace(config, `responder_id="edge"`, `responder_id="edge.test"`, 1)
+		config += fmt.Sprintf(`id_type="fqdn"
+init_port=0
 auth=%q
 certificate_path="edge.pem"
 key_path="edge.key"
@@ -668,13 +675,17 @@ key_path="edge.key"
 		if pins == nil {
 			check(os.WriteFile(filepath.Join(dir, id+".psk"), join(psk, []byte("\n")), 0600))
 		}
+		identity := id
+		if pins != nil {
+			identity += ".test"
+		}
 		config += fmt.Sprintf(`[[ikev2.peers]]
 account_id="team"
 device_id=%q
 partner=%q
 key_id=%q
 address=%q
-`, device, partner, id, address(loopback, byte(host)).String())
+`, device, partner, identity, address(loopback, byte(host)).String())
 		if pins == nil {
 			config += fmt.Sprintf("psk_file=%q\n", id+".psk")
 		} else {
@@ -753,6 +764,9 @@ address=%q
 			bad := dial(loopback, port, 1, 2)
 			defer bad.conn.Close()
 			bad.certs = pins
+			bad.handshake("alice", nil, false)
+			// An otherwise valid proof from a different registered device must fail.
+			bad.wrongPin = true
 			bad.handshake("alice", nil, false)
 			a, b := dial(loopback, port, 1, 2), dial(map[string]string{"::1": "127.0.0.1", "127.0.0.1": "::1"}[loopback], port, 2, 1)
 			defer a.conn.Close()
@@ -873,6 +887,12 @@ func (c *client) authRound(first byte, body []byte, want byte, valid bool) []byt
 		c.expectSilence()
 		return nil
 	}
+	if c.nextID == 2 {
+		// An unauthenticated datagram must not destroy an in-progress TLS method.
+		damaged := bytes.Clone(req)
+		damaged[len(damaged)-1] ^= 1
+		c.write(join(u32(0), damaged))
+	}
 	resp := c.ike(req)
 	must(bytes.Equal(resp, c.ike(req)), "changed IKE_AUTH retransmission")
 	out := c.openSK(resp, 35, c.nextID, want)
@@ -882,6 +902,9 @@ func (c *client) authRound(first byte, body []byte, want byte, valid bool) []byt
 
 func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys, idi, idr, offer []byte) []byte {
 	me, server := c.certs.identities[id], c.certs.identities["edge"].Leaf
+	if c.wrongPin {
+		me = c.certs.identities["bob"]
+	}
 	alg := unhex("0e0000000c300a06082a8648ce3d040302")
 	eap := c.certs.mode == eapMode
 	c.nextID = 1
@@ -896,17 +919,17 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	if len(c.ip) == 16 {
 		expected = join(unhex("0200000000080011"), c.ip, []byte{128})
 	}
-	first := payload(47, idi)
+	first := join(payload(38, idi), payload(36, []byte{4}), payload(47, idr))
 	next := byte(48)
 	if !eap {
 		next = 47
 		hash := sha256.Sum256(join(init, nr, mac(keys[104:136], idi)))
 		sig, err := ecdsa.SignASN1(rand.Reader, me.PrivateKey.(*ecdsa.PrivateKey), hash[:])
 		check(err)
-		if !valid {
+		if !valid && !c.wrongPin {
 			sig[len(sig)-1] ^= 1
 		}
-		first = join(payload(37, idi), payload(39, join([]byte{4}, me.Leaf.Raw)), payload(47, join(alg, sig)))
+		first = join(payload(37, idi), payload(38, join([]byte{4}, me.Leaf.Raw)), payload(36, []byte{4}), payload(39, idr), payload(47, join(alg, sig)))
 	}
 	reply := c.authRound(35, join(first, payload(33, cp), payload(44, offer), selectors), 36, valid || eap)
 	if !valid && !eap {
@@ -924,6 +947,9 @@ func (c *client) certAuth(id string, valid bool, init, response, nonce, nr, keys
 	start := take(&reply, 0)
 	must(len(reply) == 0 && bytes.Equal(start, unhex("010100060d20")), "bad EAP-TLS start or premature Child SA")
 	key := c.tlsExchange(me, server)
+	if c.wrongPin {
+		return nil
+	}
 	if !valid {
 		key[0] ^= 1
 	}
@@ -963,9 +989,13 @@ func (c *client) tlsExchange(me tls.Certificate, server *x509.Certificate) []byt
 		done <- outcome{key, err}
 	}()
 	id := byte(1)
+	rejectFlight := false
 	exchange := func(flags byte, part []byte) []byte {
 		p := join([]byte{2, id}, u16(6+len(part)), []byte{13, flags}, part)
-		reply := c.authRound(48, payload(0, p), 48, true)
+		reply := c.authRound(48, payload(0, p), 48, !rejectFlight)
+		if rejectFlight {
+			return nil
+		}
 		msg := take(&reply, 0)
 		must(len(reply) == 0 && len(msg) >= 4 && int(be.Uint16(msg[2:])) == len(msg), "bad EAP framing")
 		if msg[0] == 3 {
@@ -992,7 +1022,11 @@ func (c *client) tlsExchange(me tls.Certificate, server *x509.Certificate) []byt
 			must(bytes.Equal(exchange(flags, part), []byte{0}), "missing EAP fragment ACK")
 			buf = buf[192:]
 		}
+		rejectFlight = flight == 1 && c.wrongPin
 		chunk := exchange(0, buf)
+		if rejectFlight {
+			return nil
+		}
 		must(len(chunk) > 1, "empty EAP-TLS flight")
 		size := len(chunk) - 1
 		if chunk[0] == 0xc0 {

@@ -38,6 +38,7 @@ public:
         std::chrono::milliseconds idle, lifetime;
         std::vector<peer> peers;
         route forward;
+        bool fqdn = false;
     };
 
     struct output

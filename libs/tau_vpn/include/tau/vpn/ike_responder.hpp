@@ -26,7 +26,7 @@ struct signed_octets
 };
 
 /// RFC 7296 section 2.15 using PRF_HMAC_SHA2_256. Returns the complete method-2 AUTH body.
-/// Require a random 32..256 byte PSK and an ID_KEY_ID with 1..256 bytes. Invalid inputs throw
+/// Require a random 32..256 byte PSK and an ID_KEY_ID or ID_FQDN with 1..256 bytes. Invalid inputs throw
 /// std::invalid_argument. Verification checks the MAC, not the identity's local authorization.
 [[nodiscard]] pace::crypto::secret_buffer make_psk_auth(std::span<const std::byte> psk, const signed_octets& input);
 [[nodiscard]] bool verify_psk_auth(
@@ -53,10 +53,11 @@ struct certificate_auth
 
 struct psk_peer
 {
-    std::span<const std::byte> initiator_id; ///< Expected opaque ID_KEY_ID value, without type and reserved bytes.
+    std::span<const std::byte> initiator_id; ///< Expected identity value, without type and reserved bytes.
     std::span<const std::byte> responder_id;
     std::span<const std::byte> psk;
     std::shared_ptr<const certificate_auth> certificate{};
+    bool fqdn = false;
 };
 
 /// Exact tunnel-mode ESP policy for a single authenticated peer. Each SPI belongs to its receiving end.
@@ -172,6 +173,12 @@ public:
     }
 
     void retire_previous() noexcept;
+
+    /// An unverified or out-of-order datagram must not tear down an active EAP method.
+    [[nodiscard]] bool awaiting_eap_auth() const noexcept
+    {
+        return first_auth_.has_value() && !attempted_;
+    }
 
     [[nodiscard]] bool has_child() const noexcept
     {

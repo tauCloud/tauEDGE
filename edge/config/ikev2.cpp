@@ -14,8 +14,38 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
 {
     using namespace std::chrono_literals;
     using key = std::pair<std::string_view, std::string_view>;
-    const auto valid_id = [](std::string_view id)
-    { return !id.empty() && id.size() <= 256 && id.find_first_of("\r\n\0", 0, 3) == std::string_view::npos; };
+    const bool dns = settings.id_type == "fqdn";
+    if (!dns && settings.id_type != "key_id")
+    {
+        out.push_back({"ikev2.id_type", "expected key_id or fqdn"});
+    }
+    const auto valid_id = [dns](std::string_view id)
+    {
+        if (dns)
+        {
+            if (id.empty() || id.size() > 253 || id.back() == '.')
+            {
+                return false;
+            }
+            while (!id.empty())
+            {
+                const auto dot = id.find('.');
+                const auto label = id.substr(0, dot);
+                if (label.empty() || label.size() > 63 || label.front() == '-' || label.back() == '-'
+                    || label.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789-") != std::string_view::npos)
+                {
+                    return false;
+                }
+                if (dot == std::string_view::npos)
+                {
+                    break;
+                }
+                id.remove_prefix(dot + 1);
+            }
+            return true;
+        }
+        return !id.empty() && id.size() <= 256 && id.find_first_of("\r\n\0", 0, 3) == std::string_view::npos;
+    };
     const bool psk = settings.auth == "psk";
     if (!psk && settings.auth != "certificate" && settings.auth != "eap-tls")
     {
@@ -40,7 +70,7 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
     }
     if (!valid_id(settings.responder_id))
     {
-        out.push_back({"ikev2.responder_id", "expected an ID_KEY_ID of 1 to 256 bytes"});
+        out.push_back({"ikev2.responder_id", "expected 1 to 256 ID bytes or a lowercase DNS name for fqdn"});
     }
     if (settings.aes_bits != 128 && settings.aes_bits != 256)
     {
@@ -80,7 +110,7 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
         }
         if (!valid_id(peer.key_id) || peer.key_id == settings.responder_id || !identities.insert(peer.key_id).second)
         {
-            out.push_back({path + ".key_id", "expected a distinct ID_KEY_ID of 1 to 256 bytes"});
+            out.push_back({path + ".key_id", "expected a distinct ID of the configured type"});
         }
         if (!psk)
         {

@@ -22,6 +22,7 @@ using bytes = std::span<const std::byte>;
 using namespace pace::crypto;
 constexpr auto group = ike_group::ecp256;
 constexpr std::byte key_id_type{11};
+constexpr std::byte fqdn_type{2};
 constexpr std::byte psk_method{2};
 constexpr auto prf = hash::sha256;
 
@@ -30,14 +31,14 @@ bool valid_psk(bytes psk)
     return psk.size() >= 32 && psk.size() <= 256;
 }
 
-secret_buffer key_id(bytes value)
+secret_buffer identity_body(bytes value, bool fqdn)
 {
     if (value.empty() || value.size() > 256)
     {
-        throw std::invalid_argument("invalid IKEv2 KEY_ID length");
+        throw std::invalid_argument("invalid IKEv2 identity length");
     }
     secret_buffer body(4 + value.size());
-    body.data()[0] = key_id_type;
+    body.data()[0] = fqdn ? fqdn_type : key_id_type;
     std::ranges::copy(value, body.begin() + 4);
     return body;
 }
@@ -46,7 +47,8 @@ secret_buffer auth_mac(bytes psk, const signed_octets& input)
 {
     constexpr std::string_view label = "Key Pad for IKEv2";
     if (!valid_psk(psk) || input.sk_p.size() != 32 || input.peer_nonce.size() < 16 || input.peer_nonce.size() > 256
-        || input.id_body.size() < 5 || input.id_body.size() > 260 || input.id_body[0] != key_id_type)
+        || input.id_body.size() < 5 || input.id_body.size() > 260
+        || (input.id_body[0] != key_id_type && input.id_body[0] != fqdn_type))
     {
         throw std::invalid_argument("invalid IKEv2 PSK AUTH inputs");
     }
@@ -169,8 +171,8 @@ void psk_responder::configure(const psk_peer& peer, std::optional<first_child_po
     {
         wire::validate(*child);
     }
-    auto initiator = key_id(peer.initiator_id);
-    auto responder = key_id(peer.responder_id);
+    auto initiator = identity_body(peer.initiator_id, peer.fqdn);
+    auto responder = identity_body(peer.responder_id, peer.fqdn);
     psk_.assign(peer.psk);
     idi_ = std::move(initiator);
     idr_ = std::move(responder);
@@ -331,7 +333,7 @@ std::optional<std::vector<std::byte>> psk_responder::pending_identity(bytes auth
         return std::nullopt;
     }
     const auto id = decoded->view().payloads.front().body;
-    if (id.size() < 5 || id.size() > 260 || id[0] != key_id_type)
+    if (id.size() < 5 || id.size() > 260 || (id[0] != key_id_type && id[0] != fqdn_type))
     {
         return std::nullopt;
     }
@@ -394,7 +396,7 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
 
     const auto matches_id = [](bytes body, bytes expected)
     {
-        return body.size() == expected.size() && body.front() == key_id_type
+        return body.size() == expected.size() && body.front() == expected.front()
                && constant_time_equal(body.subspan(4), expected.subspan(4));
     };
     auto fields = std::span(message.payloads);
@@ -413,6 +415,16 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         }
         auto der = fields.front().body;
         if (der.empty() || der.front() != std::byte{4} || !constant_time_equal(der.subspan(1), certificate_->pinned))
+        {
+            return {};
+        }
+        fields = fields.subspan(1);
+    }
+    // One pinned responder leaf. X.509 CA hints never select a different credential.
+    while (certificate_ && !fields.empty() && fields.front().type == payload_type::certreq)
+    {
+        const auto hint = fields.front().body;
+        if (hint.empty() || hint[0] != std::byte{4} || (hint.size() - 1) % 20)
         {
             return {};
         }

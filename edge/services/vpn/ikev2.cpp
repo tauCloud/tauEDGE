@@ -136,7 +136,7 @@ struct ikev2_server::state
     ike::psk_peer keys(std::size_t i) const
     {
         const auto& device = config.peers[i];
-        return {pace::as_bytes(device.id), pace::as_bytes(config.id), device.psk, device.certificate};
+        return {pace::as_bytes(device.id), pace::as_bytes(config.id), device.psk, device.certificate, config.fqdn};
     }
 
     ike::first_child_policy policy(std::size_t i, std::uint32_t spi) const
@@ -298,7 +298,10 @@ struct ikev2_server::state
             // No access, even for an authenticated peer that requested a wider traffic selector.
             if (!response)
             {
-                sessions.erase(spi);
+                if (!entry.responder.awaiting_eap_auth())
+                {
+                    sessions.erase(spi);
+                }
                 return {};
             }
             entry.status = phase::declined;
