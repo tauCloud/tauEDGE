@@ -53,11 +53,11 @@ connections {
         send_certreq = no
         local {
             auth = psk
-            id = @#616c696365
+            id = "@#616c696365"
         }
         remote {
             auth = psk
-            id = @#65646765
+            id = "@#65646765"
         }
         children {
             net {
@@ -70,7 +70,7 @@ connections {
 }
 secrets {
     ike-test {
-        id = @#616c696365
+        id = "@#616c696365"
         secret = "$(cat alice.psk)"
     }
 }
@@ -90,9 +90,13 @@ for i in {1..100}; do
     if [[ -S /run/charon.vici ]]; then break; fi
     sleep 0.05
 done
-swanctl --load-all --file /run/swanctl.conf
+test -s /run/swanctl.conf
+swanctl --load-creds --noprompt --file /run/swanctl.conf
+swanctl --load-conns --file /run/swanctl.conf
+swanctl --list-conns | grep -F 'edge: IKEv2'
 swanctl --initiate --child net --timeout 12
-swanctl --list-sas | grep 'INSTALLED, TUNNEL.*ESP in UDP'
+swanctl --list-sas | tee sas.log
+grep -q 'INSTALLED, TUNNEL-in-UDP' sas.log
 swanctl --rekey --ike edge
 for i in {1..60}; do
     swanctl --list-sas >sas.log
