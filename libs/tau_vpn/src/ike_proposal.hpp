@@ -9,6 +9,18 @@
 
 namespace tau::vpn::ikev2::wire
 {
+// Validate the KE wire width before any expensive operation. The chosen
+// group must also occur in the selected proposal.
+std::optional<std::uint16_t> exchange_group(std::span<const std::byte> ke);
+
+struct exchange_result
+{
+    std::vector<std::byte> response;
+    pace::crypto::secret_buffer shared;
+};
+
+std::optional<exchange_result> exchange_keys(std::span<const std::byte> ke);
+
 struct esp_spis
 {
     std::uint32_t initiator; // Zero accepts the peer's choice.
@@ -27,6 +39,7 @@ std::optional<proposal_choice> select_proposal(
     std::span<const std::byte> offers,
     aes_gcm_16 cipher,
     std::optional<esp_spis> esp = std::nullopt,
-    std::uint64_t rekey_spi = 0
+    std::uint64_t rekey_spi = 0,
+    std::uint16_t group = 19
 );
 } // namespace tau::vpn::ikev2::wire

@@ -20,7 +20,6 @@ namespace
 {
 using bytes = std::span<const std::byte>;
 using namespace pace::crypto;
-constexpr auto group = ike_group::ecp256;
 constexpr std::byte key_id_type{11};
 constexpr std::byte fqdn_type{2};
 constexpr std::byte psk_method{2};
@@ -219,44 +218,30 @@ std::optional<handshake_reply> psk_responder::respond_init(
     {
         return std::nullopt;
     }
-    const auto selected = wire::select_proposal(message->payloads[0].body, cipher_);
     const auto ke = message->payloads[1].body;
     const auto ni = message->payloads[2].body;
-    if (!selected || ke.size() != 4 + 64 || detail::load_be<std::uint16_t>(ke, 0) != static_cast<std::uint16_t>(group)
-        || ni.size() < 16 || ni.size() > 256)
+    const auto group = wire::exchange_group(ke);
+    if (!group || ni.size() < 16 || ni.size() > 256)
     {
-        return std::nullopt;
+        return {};
     }
-
-    ike_key_exchange exchange(group);
-    secret_buffer shared;
-    try
+    const auto selected = wire::select_proposal(message->payloads[0].body, cipher_, std::nullopt, 0, *group);
+    if (!selected)
     {
-        shared = exchange.finish(ke.subspan(4));
+        return {};
     }
-    catch (const std::system_error& ex)
+    auto exchange = wire::exchange_keys(ke);
+    if (!exchange)
     {
-        if (ex.code() == std::errc::protocol_error)
-        {
-            return std::nullopt;
-        }
-        throw;
+        return {};
     }
-    constexpr std::array<std::byte, 32> zero{};
-    if (shared.size() != 32 || constant_time_equal(shared, zero))
-    {
-        return std::nullopt;
-    }
-    auto response_ke = exchange.offer();
-    response_ke.insert(response_ke.begin(), 4, std::byte{});
-    detail::store_be(response_ke, 0, static_cast<std::uint16_t>(group));
     std::array<std::byte, 32> nr{};
     random_bytes(nr);
     const auto spi_i = message->header.initiator_spi;
-    auto keys = derive_ike_keys(cipher_, {ni, nr, spi_i, spi_r_, shared});
+    auto keys = derive_ike_keys(cipher_, {ni, nr, spi_i, spi_r_, exchange->shared});
     std::vector<payload_view> payloads{
         payload_view{payload_type::sa, selected->response},
-        payload_view{payload_type::ke, response_ke},
+        payload_view{payload_type::ke, exchange->response},
         payload_view{payload_type::nonce, nr},
     };
     if (nat->translated.has_value())

@@ -1,5 +1,10 @@
 #include "ike_proposal.hpp"
 
+#include <pace/crypto/key_exchange.hpp>
+
+#include <algorithm>
+#include <system_error>
+
 #include <tau/vpn/ike_wire.hpp>
 
 namespace tau::vpn::ikev2::wire
@@ -25,7 +30,8 @@ struct candidate
     std::uint32_t spi{};
     std::uint64_t ike_spi{};
     bool acceptable = true;
-    bool encryption = false, sha256 = false, ecp256 = false, no_esn = false, explicit_none = false;
+    std::uint16_t group = 0;
+    bool encryption = false, sha256 = false, matching_group = false, no_esn = false, explicit_none = false;
 };
 
 bool attributes_well_formed(bytes attributes)
@@ -84,7 +90,7 @@ bool read_transforms(bytes input, unsigned count, aes_gcm_16 cipher, bool esp, c
                 break;
             case dh:
                 proposal.acceptable &= !esp;
-                proposal.ecp256 |= id == 19 && attrs.empty();
+                proposal.matching_group |= id == proposal.group && attrs.empty();
                 break;
             case esn:
                 proposal.acceptable &= esp;
@@ -151,18 +157,81 @@ std::vector<std::byte> encode_choice(
     }
     else
     {
-        append(dh, 19);
+        append(dh, choice.group);
     }
     detail::store_be(result, 2, static_cast<std::uint16_t>(result.size()));
     return result;
 }
 } // namespace
 
+std::optional<std::uint16_t> exchange_group(bytes ke)
+{
+    if (ke.size() < 4)
+    {
+        return {};
+    }
+    const auto group = detail::load_be<std::uint16_t>(ke, 0);
+    const auto size = ke.size() - 4;
+    if ((group == 14 && size == 256) || (group == 19 && size == 64) || (group == 20 && size == 96)
+        || (group == 31 && size == 32))
+    {
+        return group;
+    }
+    return {};
+}
+
+std::optional<exchange_result> exchange_keys(bytes ke)
+{
+    using namespace pace::crypto;
+    const auto group = exchange_group(ke);
+    if (!group)
+    {
+        return {};
+    }
+    exchange_result result;
+    try
+    {
+        if (*group == 31)
+        {
+            secret_buffer scalar(32);
+            random_bytes(scalar);
+            const auto key = std::span(scalar).first<32>();
+            const auto pub = x25519_public(key);
+            result.response.assign(pub.begin(), pub.end());
+            result.shared = x25519_shared(key, ke.last<32>());
+        }
+        else
+        {
+            ike_key_exchange exchange(static_cast<ike_group>(*group));
+            result.shared = exchange.finish(ke.subspan(4));
+            result.response = exchange.offer();
+        }
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::errc::protocol_error)
+        {
+            return {};
+        }
+        throw;
+    }
+    constexpr std::array<std::byte, 256> zeros{};
+    if (result.shared.size() > zeros.size()
+        || constant_time_equal(result.shared, bytes(zeros).first(result.shared.size())))
+    {
+        return {};
+    }
+    result.response.insert(result.response.begin(), 4, std::byte{});
+    detail::store_be(result.response, 0, *group);
+    return result;
+}
+
 std::optional<proposal_choice> select_proposal(
     bytes offers,
     aes_gcm_16 cipher,
     std::optional<esp_spis> esp,
-    std::uint64_t rekey_spi
+    std::uint64_t rekey_spi,
+    std::uint16_t group
 )
 {
     std::optional<candidate> first;
@@ -181,6 +250,7 @@ std::optional<proposal_choice> select_proposal(
             return std::nullopt;
         }
         candidate current{offers[4]};
+        current.group = group;
         current.acceptable = offers[5] == (esp ? std::byte{3} : std::byte{1})
                              && header
                                     == (esp         ? 12U
@@ -207,7 +277,7 @@ std::optional<proposal_choice> select_proposal(
             return std::nullopt;
         }
         if (!first && current.acceptable && current.encryption
-            && (esp ? current.no_esn : current.sha256 && current.ecp256))
+            && (esp ? current.no_esn : current.sha256 && current.matching_group))
         {
             first = current;
         }

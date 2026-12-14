@@ -295,6 +295,66 @@ TEST_CASE("IKEv2 responder: reject invalid settings, proposals, groups, nonces a
     CHECK_FALSE(server.respond_init(init_request));
 }
 
+TEST_CASE("IKEv2 responder: match KE to one offered group and prove the shared secret with AUTH")
+{
+    for (unsigned group : {14U, 19U, 20U, 31U})
+    {
+        CAPTURE(group);
+        using namespace pace::crypto;
+        auto init = decode(init_request).value();
+        packet proposal(init.payloads[0].body.begin(), init.payloads[0].body.end());
+        packet ke{std::byte{}, static_cast<std::byte>(group), std::byte{}, std::byte{}};
+        std::optional<ike_key_exchange> client;
+        std::array<std::byte, 32> scalar{};
+        if (group == 31)
+        {
+            random_bytes(scalar);
+            auto pub = x25519_public(scalar);
+            ke.insert(ke.end(), pub.begin(), pub.end());
+        }
+        else
+        {
+            client.emplace(static_cast<ike_group>(group));
+            auto pub = client->offer();
+            ke.insert(ke.end(), pub.begin(), pub.end());
+        }
+        init.payloads[0].body = proposal;
+        init.payloads[1].body = ke;
+        psk_responder server(aes_gcm_16::aes_128, spi_r, peer);
+        proposal.back() = group == 19 ? std::byte{20} : std::byte{19};
+        CHECK_FALSE(server.respond_init(encode(init.header, init.payloads).value()));
+        proposal.back() = static_cast<std::byte>(group);
+        init.payloads[1].body = bytes(ke).first(ke.size() - 1);
+        CHECK_FALSE(server.respond_init(encode(init.header, init.payloads).value()));
+        init.payloads[1].body = ke;
+        packet invalid(ke.size());
+        invalid[1] = proposal.back();
+        if (group != 19)
+        {
+            init.payloads[1].body = invalid;
+            CHECK_FALSE(server.respond_init(encode(init.header, init.payloads).value()));
+            init.payloads[1].body = ke;
+        }
+        const auto request = encode(init.header, init.payloads).value();
+        const auto reply = server.respond_init(request);
+        REQUIRE(reply);
+        const auto response = decode(reply->packet).value();
+        REQUIRE(std::ranges::equal(response.payloads[0].body, proposal));
+        const auto offer = response.payloads[1].body;
+        REQUIRE(offer.size() == ke.size());
+        REQUIRE(offer[1] == proposal.back());
+        const auto shared = client ? client->finish(offer.subspan(4)) : x25519_shared(scalar, offer.last<32>());
+        const auto nr = response.payloads[2].body;
+        const auto keys = derive_ike_keys(aes_gcm_16::aes_128, {init.payloads[2].body, nr, spi_i, spi_r, shared});
+        const auto auth = make_psk_auth(psk, {request, nr, keys.sk_pi, idi});
+        sk_sender sender(keys.sk_ei);
+        const auto proof = sender.seal(request_fields, auth_request(idi, auth)).value();
+        const auto result = server.respond_auth(proof);
+        REQUIRE(result);
+        CHECK(open_sk(keys.sk_er, result->packet));
+    }
+}
+
 void exercise_handshake(aes_gcm_16 aes)
 {
     pace::crypto::ike_key_exchange client(pace::crypto::ike_group::ecp256);

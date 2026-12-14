@@ -76,39 +76,30 @@ std::optional<handshake_reply> psk_responder::respond_rekey(
             return {};
         }
         auto& fresh = *replacement;
-        const auto selected = wire::select_proposal(p[0].body, cipher_, std::nullopt, fresh.spi_r_);
         const auto ni = p[1].body;
         const auto ke = p[2].body;
-        constexpr auto group = pace::crypto::ike_group::ecp256;
-        if (!selected || selected->ike_spi == spi_i_ || ni.size() < 16 || ni.size() > 256 || ke.size() != 68
-            || detail::load_be<std::uint16_t>(ke, 0) != static_cast<std::uint16_t>(group))
+        const auto group = wire::exchange_group(ke);
+        if (!group || ni.size() < 16 || ni.size() > 256)
         {
             return {};
         }
-        pace::crypto::ike_key_exchange dh(group);
-        pace::crypto::secret_buffer shared;
-        try
+        const auto selected = wire::select_proposal(p[0].body, cipher_, std::nullopt, fresh.spi_r_, *group);
+        if (!selected || selected->ike_spi == spi_i_)
         {
-            shared = dh.finish(ke.subspan(4));
+            return {};
         }
-        catch (const std::system_error& error)
+        auto dh = wire::exchange_keys(ke);
+        if (!dh)
         {
-            if (error.code() == std::errc::protocol_error)
-            {
-                return {};
-            }
-            throw;
+            return {};
         }
-        auto offer = dh.offer();
-        offer.insert(offer.begin(), 4, std::byte{});
-        detail::store_be(offer, 0, static_cast<std::uint16_t>(group));
         std::array<std::byte, 32> nr{};
         pace::crypto::random_bytes(nr);
-        auto keys = derive_rekeyed_ike_keys(cipher_, {ni, nr, selected->ike_spi, fresh.spi_r_, shared}, keys_.sk_d);
+        auto keys = derive_rekeyed_ike_keys(cipher_, {ni, nr, selected->ike_spi, fresh.spi_r_, dh->shared}, keys_.sk_d);
         const std::array reply{
             payload_view{payload_type::sa, selected->response},
             payload_view{payload_type::nonce, nr},
-            payload_view{payload_type::ke, offer}
+            payload_view{payload_type::ke, dh->response}
         };
         fresh.sender_.emplace(keys.sk_er);
         fresh.keys_.sk_d = std::move(keys.sk_d);
