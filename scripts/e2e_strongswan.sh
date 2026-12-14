@@ -7,11 +7,12 @@ if [[ $# != 1 || $EUID != 0 ]]; then
 fi
 if [[ -z "${TAUEDGE_SWAN_NS:-}" ]]; then
     export TAUEDGE_SWAN_NS=$(readlink /proc/self/ns/net)
+    result=0
     for mode in psk certificate eap-tls chacha20-poly1305 aes-cbc-sha256; do
         echo "Testing strongSwan $mode"
-        TAUEDGE_SWAN_AUTH=$mode unshare --mount --net --pid --fork --mount-proc --kill-child bash "$0" "$(realpath "$1")"
+        TAUEDGE_SWAN_AUTH=$mode unshare --mount --net --pid --fork --mount-proc --kill-child bash "$0" "$(realpath "$1")" || result=1
     done
-    exit 0
+    exit "$result"
 fi
 [[ $$ == 1 && $(readlink /proc/self/ns/net) != "$TAUEDGE_SWAN_NS" ]]
 mount -t tmpfs tmpfs /run
@@ -20,6 +21,21 @@ mount -t tmpfs tmpfs /run
 mkdir -m 700 /run/swanctl
 mkdir /run/swanctl/{x509,x509ca,x509ocsp,x509aa,x509ac,x509crl,pubkey,private,rsa,ecdsa,bliss,pkcs8,pkcs12}
 mount --bind /run/swanctl /etc/swanctl
+# libtls defaults to a maximum of TLS 1.2. Exercise the RFC 9190
+# implementation with TLS 1.3 in this private mount namespace only.
+if [[ $TAUEDGE_SWAN_AUTH == eap-tls ]]; then
+    cp /etc/strongswan.conf /run/strongswan.conf
+    cat >> /run/strongswan.conf <<'CONF'
+
+charon {
+    tls {
+        version_min = 1.3
+        version_max = 1.3
+    }
+}
+CONF
+    mount --bind /run/strongswan.conf /etc/strongswan.conf
+fi
 ip link set lo up
 ip addr add 10.23.0.1/32 dev lo
 umask 077
@@ -157,7 +173,7 @@ CONF
 fi
 "$1" run -c node.toml &
 node=$!
-/usr/lib/ipsec/charon --debug-ike 2 --debug-enc 1 >charon.log 2>&1 &
+/usr/lib/ipsec/charon --debug-ike 2 --debug-enc 1 --debug-tls 2 >charon.log 2>&1 &
 daemon=$!
 cleanup() {
     kill "$node" "$daemon" 2>/dev/null || :
