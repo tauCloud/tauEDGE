@@ -43,6 +43,15 @@ CONF
 fi
 ip link set lo up
 ip addr add 10.23.0.1/32 dev lo
+# The gateway and its loopback partner must be outside the client's XFRM namespace.
+ip netns add gateway
+ip link add client type veth peer name server netns gateway
+ip addr add 192.0.2.2/30 dev client
+ip link set client up
+ip -n gateway link set lo up
+ip -n gateway addr add 192.0.2.1/30 dev server
+ip -n gateway link set server up
+ip route add 10.23.0.2/32 via 192.0.2.1 dev client src 10.23.0.1
 umask 077
 cd /run
 mode=$TAUEDGE_SWAN_AUTH
@@ -128,7 +137,8 @@ cat > node.toml <<TOML
 id="strongswan-test"
 services=["vpn","vnet"]
 [ikev2]
-listen="127.0.0.1:14500/udp"
+listen="0.0.0.0:14500/udp"
+dual_stack=false
 auth="$mode"
 cipher="$cipher"
 responder_id="$server"
@@ -152,8 +162,8 @@ cat > /etc/swanctl/swanctl.conf <<CONF
 connections {
     edge {
         version = 2
-        local_addrs = 127.0.0.2
-        remote_addrs = 127.0.0.1
+        local_addrs = 192.0.2.2
+        remote_addrs = 192.0.2.1
         local_port = 4500
         remote_port = 14500
         proposals = $ike
@@ -199,11 +209,17 @@ secrets {
 }
 CONF
 fi
-"$1" run -c node.toml &
+ip netns exec gateway "$1" run -c node.toml &
 node=$!
 /usr/lib/ipsec/charon --debug-ike 2 --debug-enc 1 --debug-tls 2 >charon.log 2>&1 &
 daemon=$!
 cleanup() {
+    if [[ $? != 0 ]]; then
+        swanctl --list-sas || :
+        ip -s link show client || :
+        grep -vE '[[:space:]]0$' /proc/net/xfrm_stat || :
+        if [[ -f partner.log ]]; then cat partner.log; fi
+    fi
     kill "$node" "$daemon" 2>/dev/null || :
     wait "$node" || :
     wait "$daemon" || :
@@ -221,8 +237,7 @@ grep -q '^edge: IKEv2' conns.log
 # returned here must have crossed Alice's kernel XFRM policies in both directions.
 test_data() {
     [[ -n "${TAUEDGE_SWAN_PARTNER:-}" && $mode == psk && $cipher == aes-gcm ]] || return 0
-    ip route replace 10.23.0.2/32 dev lo src 10.23.0.1
-    "$TAUEDGE_SWAN_PARTNER" --partner 14500 bob.psk >partner.log 2>&1 &
+    ip netns exec gateway "$TAUEDGE_SWAN_PARTNER" --partner 14500 bob.psk >partner.log 2>&1 &
     local peer=$!
     for attempt in {1..100}; do
         grep -q 'partner ready' partner.log && break
@@ -243,7 +258,7 @@ with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
         if udp.recv(2048) != challenge:
             raise RuntimeError("wrong reply over ESP")
 PYTHON
-    grep -q 'authenticated ESP challenge echoed' partner.log
+    test "$(grep -c 'authenticated ESP challenge echoed' partner.log)" -eq 3
     kill "$peer" 2>/dev/null || :
     wait "$peer" || :
     echo "PASS Linux kernel bidirectional ESP $1"
