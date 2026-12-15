@@ -1,6 +1,7 @@
 package test.tauedge.ike;
 
 import android.app.Activity;
+import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Ikev2VpnProfile;
 import android.net.LinkProperties;
@@ -87,12 +88,8 @@ public final class Probe extends Activity {
     private void runProbe() {
         VpnManager vpn = getSystemService(VpnManager.class);
         try {
-            byte[] key = getAssets().open("alice.psk").readAllBytes();
-            if (vpn.provisionVpnProfile(profile(key)) != null) {
-                throw new IllegalStateException("emulator VPN permission missing");
-            }
             for (int round = 1; round <= 2; round++) {
-                vpn.startProvisionedVpnProfile();
+                vpn.startProvisionedVpnProfileSession();
                 checkTunnel();
                 Log.i(TAG, "UDP challenge round " + round + " passed");
                 vpn.stopProvisionedVpnProfile();
@@ -109,6 +106,28 @@ public final class Probe extends Activity {
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        new Thread(this::runProbe).start();
+        VpnManager vpn = getSystemService(VpnManager.class);
+        try (java.io.InputStream secret = getAssets().open("alice.psk")) {
+            Intent consent = vpn.provisionVpnProfile(profile(secret.readAllBytes()));
+            if (consent == null) {
+                new Thread(this::runProbe).start();
+            } else {
+                startActivityForResult(consent, 1);
+                Log.i(TAG, "Waiting for VPN consent");
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "FAIL Android profile setup", e);
+            finish();
+        }
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == 1 && result == RESULT_OK) {
+            new Thread(this::runProbe).start();
+        } else {
+            Log.e(TAG, "FAIL Android VPN consent");
+            finish();
+        }
     }
 }
