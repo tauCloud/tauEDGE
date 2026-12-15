@@ -529,6 +529,12 @@ std::optional<handshake_reply> psk_responder::respond_auth(bytes request, std::u
         configuration = fields.front().body;
         fields = fields.subspan(1);
     }
+    else if (!fields.empty() && fields.back().type == payload_type::configuration)
+    {
+        // Android sends CFG_REQUEST after TSr. Consume at most one CP.
+        configuration = fields.back().body;
+        fields = fields.first(fields.size() - 1);
+    }
     if (fields.size() != 3 || fields[0].type != payload_type::sa || fields[1].type != payload_type::tsi
         || fields[2].type != payload_type::tsr)
     {

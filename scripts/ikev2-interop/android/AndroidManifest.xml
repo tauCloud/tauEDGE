@@ -1,0 +1,9 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="test.tauedge.ike">
+    <uses-sdk android:minSdkVersion="33" android:targetSdkVersion="35" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-feature android:name="android.software.ipsec_tunnels" />
+    <application android:allowBackup="false" android:label="tauEDGE IKEv2 lab">
+        <activity android:name=".Probe" android:exported="true" />
+    </application>
+</manifest>

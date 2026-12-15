@@ -29,6 +29,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -944,6 +945,12 @@ address=%q
 	}()
 	defer func() {
 		close(stop)
+		if runtime.GOOS == "windows" {
+			// os.Process.Signal cannot deliver POSIX signals on Windows.
+			check(cmd.Process.Kill())
+			<-done
+			return
+		}
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case err := <-done:
@@ -997,6 +1004,9 @@ address=%q
 			a = replacement
 			forward(a, b, 7)
 			forward(b, a, 8)
+			if runtime.GOOS == "windows" {
+				return // only the following SIGHUP reload checks are POSIX-only
+			}
 			reload(cmd.Process, events, true, false)
 			// Reject a valid but changed pin on reload. Preserve established sessions.
 			if mode == passwordMode {
@@ -1034,6 +1044,51 @@ address=%q
 	}
 }
 
+// A loopback-only partner for OS IPsec clients. Only echo 16-byte UDP challenges
+// from the paired address. The OS must route the reply through its installed SA.
+func partner(portText, file string) {
+	port, err := strconv.Atoi(portText)
+	check(err)
+	must(port > 0 && port <= 65535, "invalid lab port")
+	psk, err := os.ReadFile(file)
+	check(err)
+	b := dial("127.0.0.1", port, 2, 1)
+	defer b.conn.Close()
+	b.handshake("bob", bytes.TrimSuffix(psk, []byte("\n")), true)
+	fmt.Println("partner ready")
+	deadline := time.Now().Add(90 * time.Second)
+	for {
+		check(b.conn.SetReadDeadline(deadline))
+		wire := make([]byte, 2048)
+		n, err := b.conn.Read(wire)
+		check(err)
+		if n < 8 || !bytes.Equal(wire[:4], b.rxSPI) {
+			continue
+		}
+		raw := decrypt(b.rxKey, wire[:n], 8)
+		seq := be.Uint32(wire[4:8])
+		if seq <= b.received {
+			continue
+		}
+		b.received = seq
+		if len(raw) != 48 || raw[46] != 2 || raw[47] != 4 {
+			continue
+		}
+		ip := raw[:44]
+		if ip[0] != 0x45 || ip[9] != 17 || be.Uint16(ip[2:]) != 44 || checksum(ip[:20]) != 0 ||
+			!bytes.Equal(ip[12:16], b.target) || !bytes.Equal(ip[16:20], b.ip) ||
+			be.Uint16(ip[22:]) != 10987 || be.Uint16(ip[24:]) != 24 {
+			continue
+		}
+		// Swapping both addresses and ports preserves the IP and UDP checksums.
+		copy(ip[12:16], b.ip)
+		copy(ip[16:20], b.target)
+		ip[20], ip[21], ip[22], ip[23] = ip[22], ip[23], ip[20], ip[21]
+		b.write(b.esp(ip))
+		fmt.Println("authenticated ESP challenge echoed")
+	}
+}
+
 func main() {
 	defer func() {
 		if err := recover(); err != nil {
@@ -1041,6 +1096,10 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+	if len(os.Args) == 4 && os.Args[1] == "--partner" {
+		partner(os.Args[2], os.Args[3])
+		return
+	}
 	must(len(os.Args) == 2, "expected a full tauedge binary path")
 	run(os.Args[1], "127.0.0.1", passwordMode)
 	fmt.Println("IKEv2 EAP-MSCHAPv2, wrong credentials, wrong MSK, reauthentication and ESP passed")
@@ -1058,8 +1117,10 @@ func main() {
 	fmt.Println("IKEv2 EAP-TLS 1.3, fragmented records, invalid MSK and cross-family ESP passed")
 	run(os.Args[1], "127.0.0.1", forwarding)
 	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD, Delete and idle expiry)")
-	run(os.Args[1], "127.0.0.1", rotatePSKs)
-	fmt.Println("IKEv2 SIGHUP passed (atomic PSK rotation, selective revocation and retained replay window)")
+	if runtime.GOOS != "windows" {
+		run(os.Args[1], "127.0.0.1", rotatePSKs)
+		fmt.Println("IKEv2 SIGHUP passed (atomic PSK rotation, selective revocation and retained replay window)")
+	}
 	run(os.Args[1], "127.0.0.1", hardDeadline)
 	fmt.Println("IKEv2 hard lifetime after Child rekey and Delete passed")
 	run(os.Args[1], "127.0.0.1", overlapDeadline)

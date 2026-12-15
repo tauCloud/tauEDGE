@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
 # Run only on a disposable Linux runner. Isolate sockets, XFRM policy and daemon files.
 set -euo pipefail
-if [[ $# != 1 || $EUID != 0 ]]; then
-    echo "usage: sudo bash scripts/e2e_strongswan.sh /path/to/tauedge" >&2
+if [[ $# -lt 1 || $# -gt 2 || $EUID != 0 ]]; then
+    echo "usage: sudo bash scripts/e2e_strongswan.sh /path/to/tauedge [/path/to/ike-partner]" >&2
     exit 2
 fi
 if [[ -z "${TAUEDGE_SWAN_NS:-}" ]]; then
     export TAUEDGE_SWAN_NS=$(readlink /proc/self/ns/net)
+    if [[ $# == 2 ]]; then
+        export TAUEDGE_SWAN_PARTNER
+        TAUEDGE_SWAN_PARTNER=$(realpath "$2")
+        test -x "$TAUEDGE_SWAN_PARTNER"
+    fi
     result=0
     for mode in psk certificate eap-tls eap-mschapv2 chacha20-poly1305 aes-cbc-sha256; do
         echo "Testing strongSwan $mode"
@@ -212,9 +217,41 @@ done
 swanctl --load-all --noprompt
 swanctl --list-conns | tee conns.log
 grep -q '^edge: IKEv2' conns.log
+# The optional Go partner owns only the opposite test IP. Any challenge
+# returned here must have crossed Alice's kernel XFRM policies in both directions.
+test_data() {
+    [[ -n "${TAUEDGE_SWAN_PARTNER:-}" && $mode == psk && $cipher == aes-gcm ]] || return 0
+    ip route replace 10.23.0.2/32 dev lo src 10.23.0.1
+    "$TAUEDGE_SWAN_PARTNER" --partner 14500 bob.psk >partner.log 2>&1 &
+    local peer=$!
+    for attempt in {1..100}; do
+        grep -q 'partner ready' partner.log && break
+        kill -0 "$peer" 2>/dev/null || { cat partner.log; return 1; }
+        sleep 0.02
+    done
+    grep -q 'partner ready' partner.log
+    python3 -I - <<'PYTHON'
+import os
+import socket
+with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    udp.settimeout(2)
+    udp.bind(("10.23.0.1", 0))
+    udp.connect(("10.23.0.2", 10987))
+    for i in range(3):
+        challenge = os.urandom(16)
+        udp.send(challenge)
+        if udp.recv(2048) != challenge:
+            raise RuntimeError("wrong reply over ESP")
+PYTHON
+    grep -q 'authenticated ESP challenge echoed' partner.log
+    kill "$peer" 2>/dev/null || :
+    wait "$peer" || :
+    echo "PASS Linux kernel bidirectional ESP $1"
+}
 swanctl --initiate --child net --timeout 12
 swanctl --list-sas | tee sas.log
 grep -q 'INSTALLED, TUNNEL-in-UDP' sas.log
+test_data initial
 # A rekey inherits authentication. A reauthentication has to rebuild
 # the IKE and Child SAs and verify the peer's credentials again.
 for stage in rekey reauth; do
@@ -236,6 +273,7 @@ for stage in rekey reauth; do
     done
     cat sas.log
     test "$i" -lt 100
+    test_data "$stage"
 done
 if [[ $mode == psk && $cipher == aes-gcm ]]; then
     # A fresh authentication reset both timers. Wait for the responder to
@@ -253,6 +291,7 @@ if [[ $mode == psk && $cipher == aes-gcm ]]; then
     done
     cat sas.log
     test "$i" -lt 70
+    test_data node-rekey
     echo "PASS tauEDGE-initiated ESP and IKE rekey with strongSwan role reversal"
 fi
 swanctl --terminate --ike edge --timeout 8

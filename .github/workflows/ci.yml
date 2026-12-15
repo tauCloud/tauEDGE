@@ -95,7 +95,6 @@ jobs:
               python3 -I scripts/e2e_archive.py "$4" --small-tmpfs "$3"
           ' _ "$(id -u)" "$(id -g)" "$volume" "$binary"
       - uses: actions/setup-go@v5
-        if: runner.os != 'Windows'
         with:
           go-version: '1.25.x'
           cache-dependency-path: scripts/wireguard-interop/go.sum
@@ -108,11 +107,11 @@ jobs:
           export TAUEDGE_BIN="$PWD/$binary"
           cd scripts/wireguard-interop
           go test -mod=readonly -count=1 -timeout 50s -v .
-      - name: IKEv2 NAT-T, PSK, signatures, EAP-TLS, ESP, IKE and Child rekey (POSIX loopback)
-        if: runner.os != 'Windows'
-        timeout-minutes: 3
+      - name: IKEv2 NAT-T, PSK, signatures, EAP-TLS, ESP, IKE and Child rekey (Go loopback)
+        timeout-minutes: 4
+        shell: bash
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=$(find build -type f \( -name tauedge -o -name tauedge.exe \) -print -quit)
           test -n "$binary"
           go run scripts/ikev2-interop/main.go "$binary"
       # The TUN inbound engine on a real device at MTU 9000: kernel TCP/UDP echoed by an in-process handler.
@@ -353,14 +352,19 @@ jobs:
         run: |
           xmake f -m release --tests=n -y --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
           xmake build -y tauedge
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.x'
+          cache: false
       - name: Install strongSwan and its cryptographic providers
-        run: sudo apt-get install -y --no-install-recommends strongswan-charon strongswan-swanctl libcharon-extauth-plugins libcharon-extra-plugins libstrongswan-standard-plugins libstrongswan-extra-plugins
+        run: sudo apt-get install -y --no-install-recommends acl strongswan-charon strongswan-swanctl libcharon-extauth-plugins libcharon-extra-plugins libstrongswan-standard-plugins libstrongswan-extra-plugins
       - name: strongSwan initiator (isolated Linux network namespace)
         timeout-minutes: 2
         run: |
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
-          sudo bash scripts/e2e_strongswan.sh "$binary"
+          go build -o "$RUNNER_TEMP/ike-partner" scripts/ikev2-interop/main.go
+          sudo bash scripts/e2e_strongswan.sh "$binary" "$RUNNER_TEMP/ike-partner"
       - name: Fetch sing-box, Xray and hysteria
         run: |
           set -euo pipefail
@@ -382,10 +386,6 @@ jobs:
           interop-bin/sing-box version | head -1
           interop-bin/xray version | head -1
           interop-bin/hysteria version | grep Version
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.26.x'
-          cache: false
       - name: Build frpc and frps and test both tunnel roles
         run: |
           set -euo pipefail
@@ -436,6 +436,11 @@ jobs:
           # Xray sends UDP to port 53 with the udp command: let the echo there bind without root.
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
           bash scripts/interop.sh "$binary" interop-bin
+      - name: Android platform IKEv2 and ESP on an ephemeral API 35 AVD
+        timeout-minutes: 10
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          bash scripts/ikev2-interop/android/run.sh "$binary" "$RUNNER_TEMP/ike-partner"
 
   # libFuzzer with ASan/UBSan over everything that reads packets from the device (libs/tau_tun/fuzz).
   fuzz:

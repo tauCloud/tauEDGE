@@ -686,6 +686,44 @@ void check_rejection(bytes proposal, bytes source, bytes destination, bytes expe
     CHECK_FALSE(server.has_child());
 }
 
+TEST_CASE("IKEv2 configuration: accept one trailing CFG_REQUEST and reject duplicate requests")
+{
+    const auto cp = hex("0100000000010000");
+    for (const bool duplicate : {false, true})
+    {
+        psk_responder server(aes_gcm_16::aes_128, spi_r, peer, ipv4_policy);
+        const auto client = start_exchange(server);
+        const auto proof = make_psk_auth(psk, {client.request, client.nr(), client.keys.sk_pi, idi});
+        std::vector<payload_view> inner{
+            {payload_type::idi, idi},
+            {payload_type::auth, proof},
+            {payload_type::sa, child},
+            {payload_type::tsi, tsi},
+            {payload_type::tsr, tsr},
+            {payload_type::configuration, cp}
+        };
+        if (duplicate)
+        {
+            inner.insert(inner.begin() + 2, payload_view{payload_type::configuration, cp});
+        }
+        const auto response = server.respond_auth(sk_sender(client.keys.sk_ei).seal(request_fields, inner).value());
+        if (duplicate)
+        {
+            CHECK_FALSE(response);
+            CHECK_FALSE(server.has_child());
+            continue;
+        }
+        REQUIRE(response);
+        const auto clear = open_sk(client.keys.sk_er, response->packet);
+        REQUIRE(clear);
+        const auto& fields = clear->view().payloads;
+        REQUIRE(fields.size() == 6);
+        CHECK(fields[2].type == payload_type::configuration);
+        CHECK(std::ranges::equal(fields[2].body, hex("02000000000100040a000001")));
+        CHECK(server.has_child());
+    }
+}
+
 TEST_CASE("IKEv2 configuration: an address request cannot expand a host pair or accept a malformed range")
 {
     const auto request = hex("0100000000010000");
