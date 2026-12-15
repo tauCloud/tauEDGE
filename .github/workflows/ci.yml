@@ -395,18 +395,22 @@ jobs:
           interop-bin/sing-box version | head -1
           interop-bin/xray version | head -1
           interop-bin/hysteria version | grep Version
-      - name: Find the preceding push's Linux CLI for a release comparison
+      - name: Find the last successful release build on this branch for comparison
         if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
         env:
           GH_TOKEN: ${{ github.token }}
-          BEFORE: ${{ github.event.before }}
         run: |
-          # A normal development push may not have collected a release binary.
-          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$BEFORE&event=push&status=success" |
-            jq -r --arg branch "$GITHUB_REF_NAME" '[.workflow_runs[] | select(.head_branch == $branch and .path == ".github/workflows/ci.yml")][0].id // empty')
+          # Skip failed pushes and development builds that do not collect the CLI.
+          candidate=$(gh api -X GET "repos/$GITHUB_REPOSITORY/actions/runs" \
+            -f branch="$GITHUB_REF_NAME" -f event=push -f status=success |
+            jq -r --arg branch "$GITHUB_REF_NAME" --arg sha "$GITHUB_SHA" '
+              first(.workflow_runs[] | select(.path == ".github/workflows/ci.yml" and
+                .head_branch == $branch and .head_sha != $sha and
+                (.head_commit.message // "" | startswith("release:"))) | [.id, .head_sha] | @tsv) // empty')
+          read -r previous revision <<< "$candidate"
           if [[ -n "$previous" ]] && gh run download "$previous" -n tauedge-Linux-X64 -D "$RUNNER_TEMP/previous"; then
             chmod +x "$RUNNER_TEMP/previous/tauedge"
-            echo "Comparing with $BEFORE from CI run $previous"
+            echo "Comparing with $revision from CI run $previous"
           fi
       - name: Loopback proxy downloads with a fixed sing-box client
         if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')

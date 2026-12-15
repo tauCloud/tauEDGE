@@ -52,6 +52,90 @@ TEST_CASE("relay handler: TCP session through the direct outbound, with half-clo
     );
 }
 
+#ifndef TAUEDGE_GATEWAY_ONLY
+TEST_CASE("relay handler: AnyTLS drains a large reply after the request FIN")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            tau::edge::direct_outbound direct;
+            tau::edge::relay_handler handler(direct);
+            auto [app, inbound] = tau::edge::testing::make_stream_pair(io);
+            const session_meta session{
+                .inbound_type = "anytls",
+                .destination = {"127.0.0.1", listener.local_endpoint().port},
+            };
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto done = group.spawn(handler.handle_stream(session, std::move(inbound)));
+                    auto origin = co_await listener.accept();
+                    co_await app->write_all(pace::as_bytes("get"));
+                    co_await app->shutdown_write();
+                    CHECK(to_text(co_await pace::read_exact(origin, 3)) == "get");
+                    std::array<std::byte, 1> end{};
+                    CHECK(co_await origin.read_some(end) == 0);
+                    std::vector<std::byte> reply(512 * 1024 + 19);
+                    for (std::size_t i = 0; i < reply.size(); ++i)
+                    {
+                        reply[i] = static_cast<std::byte>(i % 251);
+                    }
+                    auto send = group.spawn(origin.write_all(reply));
+                    const auto received = co_await pace::read_exact(*app, reply.size());
+                    CHECK(received == reply);
+                    co_await std::move(send);
+                    co_await origin.shutdown_write();
+                    CHECK(co_await app->read_some(end) == 0);
+                    co_await std::move(done);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("relay handler: AnyTLS idle and half-close timers release both pumps")
+{
+    for (bool half_close : {false, true})
+    {
+        pace::run(
+            [half_close](pace::io_context& io) -> pace::task<void>
+            {
+                auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+                tau::edge::direct_outbound direct;
+                tau::edge::relay_handler_options options;
+                if (half_close)
+                {
+                    options.tcp.linger = 50ms;
+                }
+                else
+                {
+                    options.tcp.idle_timeout = 50ms;
+                }
+                tau::edge::relay_handler handler(direct, options);
+                auto [app, inbound] = tau::edge::testing::make_stream_pair(io);
+                const session_meta session{
+                    .inbound_type = "anytls",
+                    .destination = {"127.0.0.1", listener.local_endpoint().port},
+                };
+                if (half_close)
+                {
+                    co_await app->shutdown_write();
+                }
+                co_await pace::with_deadline(
+                    pace::deadline::after(5s),
+                    [&]() -> pace::task<void> { co_await handler.handle_stream(session, std::move(inbound)); }
+                );
+                auto origin = co_await listener.accept();
+                std::array<std::byte, 1> end{};
+                CHECK(co_await origin.read_some(end) == 0);
+                CHECK(co_await app->read_some(end) == 0);
+            }
+        );
+    }
+}
+#endif
+
 TEST_CASE("relay handler: a failed connect closes the client and does not throw")
 {
     pace::run(

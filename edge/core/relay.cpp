@@ -11,6 +11,9 @@
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/relay.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
+#include <tau/proxy/anytls/protocol.hpp>
+#endif
 
 namespace tau::edge
 {
@@ -20,6 +23,110 @@ using clock = std::chrono::steady_clock;
 
 /// The largest UDP payload over IPv4 or IPv6 without jumbograms.
 constexpr std::size_t max_datagram = 65535;
+
+#ifndef TAUEDGE_GATEWAY_ONLY
+// PACE 1.2's ordinary relay has a fixed 16 KiB copy buffer. AnyTLS adds a PSH
+// header per write and TLS can seal four records per TCP write. Grow only
+// after a full read, never wait for more bytes to fill a record.
+pace::task<void> copy_anytls(
+    stream& from,
+    stream& to,
+    bool download,
+    std::uint64_t& transferred,
+    pace::relay_access::state& state
+)
+{
+    constexpr std::size_t record = 16 * 1024;
+    constexpr auto header = tau::proxy::anytls::frame_header_size;
+    constexpr auto bulk = 4 * record - header;
+    static_assert(bulk <= tau::proxy::anytls::max_frame_data);
+    auto size = download ? record - header : record;
+    auto buffer = std::make_unique_for_overwrite<std::byte[]>(size);
+    std::size_t quantum = 0;
+    for (;;)
+    {
+        const auto count = co_await from.read_some({buffer.get(), size});
+        if (!count)
+        {
+            state.eof();
+            co_await to.shutdown_write();
+            co_return;
+        }
+        if (count > size)
+        {
+            throw std::length_error("AnyTLS relay read exceeded its buffer");
+        }
+        state.progress();
+        co_await to.write_all({buffer.get(), count});
+        state.progress();
+        transferred += count;
+        if (download && count == size && size < bulk)
+        {
+            size = bulk;
+            buffer = std::make_unique_for_overwrite<std::byte[]>(size);
+        }
+        quantum += count;
+        if (quantum >= 256 * 1024)
+        {
+            quantum = 0;
+            co_await state.io.yield();
+        }
+    }
+}
+
+pace::task<pace::relay_result> relay_anytls(stream& client, stream& remote, pace::relay_options options)
+{
+    auto& io = pace::this_context();
+    if (&client.context() != &io || &remote.context() != &io || &client == &remote)
+    {
+        throw std::logic_error("invalid AnyTLS relay endpoints");
+    }
+    if ((options.idle_timeout && options.idle_timeout->count() <= 0)
+        || (options.linger && options.linger->count() <= 0))
+    {
+        throw std::invalid_argument("relay timeouts must be positive");
+    }
+
+    // Share PACE's idle and half-close timers across both directions.
+    pace::relay_access::state state{io, options, pace::cancellation_source{}, {}, {}, {}, false};
+    pace::relay_result result;
+    if (options.idle_timeout)
+    {
+        state.progress();
+        state.arm_idle();
+    }
+    pace::io_context::cancellation_handle close;
+    try
+    {
+        co_await pace::with_task_group(
+            {.cancellation = state.timeout.token()},
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                close = io.on_cancel(
+                    group.token(),
+                    [&](std::error_code)
+                    {
+                        client.close();
+                        remote.close();
+                    }
+                );
+                (void)group.spawn(copy_anytls(client, remote, false, result.a_to_b, state));
+                (void)group.spawn(copy_anytls(remote, client, true, result.b_to_a, state));
+                co_await group.join();
+            }
+        );
+    }
+    catch (...)
+    {
+        if (auto reason = state.timeout.token().error())
+        {
+            throw std::system_error(reason);
+        }
+        throw;
+    }
+    co_return result;
+}
+#endif
 
 struct pump_state
 {
@@ -210,7 +317,17 @@ pace::task<bool> relay_handler::try_stream(const session_meta& session, stream& 
     }
     try
     {
-        const auto moved = co_await pace::relay(client, *remote, options_.tcp);
+        auto transfer = [&]()
+        {
+#ifndef TAUEDGE_GATEWAY_ONLY
+            if (session.inbound_type == "anytls")
+            {
+                return relay_anytls(client, *remote, options_.tcp);
+            }
+#endif
+            return pace::relay(client, *remote, options_.tcp);
+        };
+        const auto moved = co_await transfer();
         log::debug(
             "[{}] tcp {} closed: {} bytes up, {} down",
             session.id,

@@ -4,8 +4,10 @@
 #include <pace/net/tcp.hpp>
 #include <pace/net/udp.hpp>
 
+#include <algorithm>
 #include <cstdlib>
 #include <string_view>
+#include <vector>
 
 #include <doctest/doctest.h>
 #include <edge/core/tun/tun_inbound.hpp>
@@ -56,6 +58,10 @@ TEST_CASE("tun engine on a real device: kernel TCP echo and UDP at MTU 9000 (TAU
                     {
                         co_await pace::yield();
                     }
+                    // The host can also send unrelated traffic through the new adapter.
+                    // Match each probe by its transport, local port and routed destination.
+                    using namespace tau::edge;
+                    std::vector<session_meta> probes;
                     co_await pace::with_deadline(
                         pace::deadline::after(120s),
                         [&]() -> pace::task<void>
@@ -63,6 +69,11 @@ TEST_CASE("tun engine on a real device: kernel TCP echo and UDP at MTU 9000 (TAU
                             for (const char* address : {"10.93.0.1", "fd00:93::1"})
                             {
                                 auto client = co_await pace::tcp::connect({address, port::echo}, {.context = &io});
+                                probes.push_back({
+                                    .transport = network::tcp,
+                                    .source = {"", client.local_endpoint().port},
+                                    .destination = {address, port::echo},
+                                });
                                 bool ok = false;
                                 co_await echo_transfer(client, 8 << 20, 256 * 1024, ok);
                                 CHECK_MESSAGE(ok, address);
@@ -72,13 +83,33 @@ TEST_CASE("tun engine on a real device: kernel TCP echo and UDP at MTU 9000 (TAU
                                 const auto payload = bytes("datagram through the engine");
                                 (void)co_await socket.send(payload, {address, 53});
                                 auto reply = co_await socket.receive();
+                                probes.push_back({
+                                    .transport = network::udp,
+                                    .source = {"", socket.local_endpoint().port},
+                                    .destination = {address, 53},
+                                });
                                 CHECK(text(reply.data) == "datagram through the engine");
                                 CHECK(reply.sender.port == 53);
                             }
                         }
                     );
                     CHECK(handler.streams_finished == 2);
-                    CHECK(handler.sessions.size() == 4);
+                    for (const auto& probe : probes)
+                    {
+                        INFO(
+                            probe.destination.host << ":" << probe.destination.port << " from port "
+                                                   << probe.source.port
+                        );
+                        const auto matches = std::ranges::count_if(
+                            handler.sessions,
+                            [&](const session_meta& session)
+                            {
+                                return session.transport == probe.transport && session.source.port == probe.source.port
+                                       && session.destination == probe.destination;
+                            }
+                        );
+                        CHECK(matches == 1);
+                    }
                     engine.stop();
                 }
             );
