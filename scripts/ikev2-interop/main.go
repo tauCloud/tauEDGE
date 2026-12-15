@@ -488,7 +488,13 @@ func exercise(loopback string, port int, alicePSK, bobPSK []byte) {
 	alice.write(alice.esp(ping(alice.ip, bob.ip, 17)))
 	bob.expectSilence()
 	alice.info(4, unhex("01000000"), nil)
-	bob.info(3, unhex("01000000"), nil)
+	// Keep receiving across a maintenance tick. Require the first response
+	// and the cached retransmission for every authenticated request.
+	for id := uint32(3); id < 83; id++ {
+		bob.info(id, nil, nil)
+		time.Sleep(15 * time.Millisecond)
+	}
+	bob.info(83, unhex("01000000"), nil)
 }
 
 func expire(port int, psk []byte) {

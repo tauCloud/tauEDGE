@@ -567,7 +567,7 @@ tauEDGE/
 | M6 ✅ | 增量策略、管理 API、账期、归档、恢复、离线换钥和上报 URL 迁移 | 换钥后在途批次按原文重试。36 个账期乱序恢复后账本逐字节相同。[管理写操作](MANAGEMENT.md#安全重试写操作)已通过换签、乱序、并发、崩溃重启及撤权测试 |
 | M7 ✅ | 原生反向 TCP/UDP、多标签动态注册、撤销、重连和 frp v1 双向互通 | 官方 frpc/frps 0.71.0、0.72.1 各 45 项。验证 128 流满载、背压隔离、重连、静默中断后恢复和共享端点注册隔离 |
 | M8 ✅ | 独立 WireGuard 服务、双栈地址池、租约、账号隔离、子网、指定设备出口、节点 TCP/UDP 出口和代理分流 | [Linux 内核测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289)验证双栈直连出网、未授权拒绝和代理离线时禁止回退直连。wireguard-go 核对 SOCKS5 回程、撤销、持久化流量和配额。 |
-| M9 进行中 | IKEv2 PSK、双向证书、两种 EAP、地址分配、NAT-T、MOBIKE、ESP、主动 DPD 与双向换钥 | 独立 Go 发起方验证双栈、跨族转发、密钥重叠、重传、硬期限和错误凭据。[strongSwan](https://github.com/tauCloud/tauEDGE/actions/runs/49381365897) 已验证 PSK、证书、两种 EAP、三类加密套件、节点主动换钥和重认证。[Linux 内核双向 ESP](https://github.com/tauCloud/tauEDGE/actions/runs/49439331691) 通过首次连接和三种换钥或重认证场景。Android 15 模拟器已观测到系统 VPN 的 PSK 接入、断开重连及双向 UDP。其余原生验收见下表 |
+| M9 进行中 | IKEv2 PSK、双向证书、两种 EAP、地址分配、NAT-T、MOBIKE、ESP、主动 DPD 与双向换钥 | 独立 Go 发起方验证双栈、跨族转发、密钥重叠、重传、硬期限和错误凭据。[strongSwan](https://github.com/tauCloud/tauEDGE/actions/runs/49381365897) 已验证 PSK、证书、两种 EAP、三类加密套件、节点主动换钥和重认证。[Linux 内核双向 ESP](https://github.com/tauCloud/tauEDGE/actions/runs/49439331691) 通过首次连接和三种换钥或重认证场景。[Android 15 模拟器](https://github.com/tauCloud/tauEDGE/actions/runs/49446945740) 通过系统 VPN 的 PSK 接入、断开重连及双向 UDP 测试。其余原生验收见下表 |
 
 **并行支线。** v3 的 M4 归入 TUN 客户端与 SDK，保留 §6 的设备、协议栈、桌面实现和移动端编译成果，补足 Android 与 iOS 真机验证及内存预算。v3 的 M5 已交付 VLESS REALITY 客户端，其他 uTLS 指纹预设仍为可选扩展。FreeBSD 整机、导入导出、P2 和多节点互联单独评估。拆仓不作为发布条件。
 

@@ -82,7 +82,7 @@ python3 -I scripts/ikev2_native_lab.py /path/to/tauedge /private/tmp/ike-lab --a
 
 已在 macOS 验证证书链、两个 PKCS#12 的密码与完整性、描述文件的 plist 语法和身份引用、节点配置及文件权限。以上检查不代表系统已接受配置或建立 VPN。iOS 27.2 模拟器可加载 VPN 偏好设置，临时签名的测试应用未能启动，未建立隧道。使用 NEVPNManager 管理配置需要 [Personal VPN 权限](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.vpn.api)。iOS、macOS 和 Windows 的原生连接仍待验证。
 
-[Android CI 探针](../scripts/ikev2-interop/android/Probe.java) 通过系统 VpnManager 建立 IKEv2 隧道，要求分配到指定地址，并在断开重连前后各完成三次随机 UDP 往返。[运行脚本](../scripts/ikev2-interop/android/run.sh) 仅使用 Linux CI 预置的 SDK 和许可，在临时 API 35 模拟器中测试，退出时删除本次创建的设备、密钥和新增镜像。在 Android 15 上使用 PSK、AES-256-GCM、DH 14 和 `pair_route = true`，设备获得 `10.23.0.1`，经隧道访问伙伴 `10.23.0.2:10987`。不间断的 MOBIKE 切网和在线换钥仍需单独验收。
+[Android CI 探针](../scripts/ikev2-interop/android/Probe.java) 通过系统 VpnManager 建立 IKEv2 隧道，要求分配到指定地址，并在断开重连前后各完成三次随机 UDP 往返。[运行脚本](../scripts/ikev2-interop/android/run.sh) 仅使用 Linux CI 预置的 SDK 和许可，在临时 API 35 模拟器中测试，退出时删除本次创建的设备、密钥和新增镜像。在 [Android 15 模拟器测试](https://github.com/tauCloud/tauEDGE/actions/runs/49446945740) 中使用 PSK、AES-256-GCM、DH 14 和 `pair_route = true`，设备获得 `10.23.0.1`，经隧道访问伙伴 `10.23.0.2:10987`。两轮共六次往返通过，日志确认新增镜像已删除。不间断的 MOBIKE 切网和在线换钥仍需单独验收。
 
 ## 收发报文
 

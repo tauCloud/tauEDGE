@@ -857,20 +857,15 @@ result ikev2_server::receive(
 
 namespace
 {
-pace::task<void> listen_ike(
-    ikev2_server& server,
-    std::size_t mtu,
-    pace::udp::socket& socket,
-    pace::udp::socket* other,
-    pace::async_mutex& writer,
-    bool init_only
-)
+struct ike_writer
 {
-    const auto bound = socket.local_endpoint();
+    pace::udp::socket& primary;
+    pace::udp::socket* other;
+    pace::async_mutex mutex{primary.context()};
+    const endpoint bound = primary.local_endpoint();
     const bool wildcard = bound.address == "0.0.0.0" || bound.address == "::";
-    const auto cancelled = co_await pace::this_task::cancellation();
-    std::vector<std::byte> buffer(std::max(max_ike + 4, mtu + 57));
-    auto send = [&](const ikev2_server::output& reply) -> pace::task<void>
+
+    pace::task<void> send(const ikev2_server::output& reply)
     {
         pace::udp::packet_info source;
         if (wildcard)
@@ -878,35 +873,51 @@ pace::task<void> listen_ike(
             source.local_address = reply.local_address;
         }
         // The receiving device may have a different outer address family.
-        auto& target = other && (reply.local_address.contains(':') != bound.address.contains(':')) ? *other : socket;
-        const auto guard = co_await writer.scoped_lock();
+        auto& target = other && (reply.local_address.contains(':') != bound.address.contains(':')) ? *other : primary;
+        const auto guard = co_await mutex.scoped_lock();
         (void)co_await target.send_to(pace::as_result, reply.payload, reply.destination, std::move(source));
-    };
-    auto sweep = pace::deadline::after(1s);
+    }
+};
+
+// One timer for both families. Cancelling a pending UDP receive at each tick
+// can discard a datagram that completes concurrently with the timeout.
+pace::task<void> maintain_ike(ikev2_server& server, ike_writer& writer, bool init_only)
+{
+    for (;;)
+    {
+        co_await pace::sleep_for(1s);
+        if (init_only)
+        {
+            server.expire(ikev2_server::clock::now());
+            continue;
+        }
+        const auto pending = server.poll(ikev2_server::clock::now());
+        for (const auto& packet : pending)
+        {
+            co_await writer.send(packet);
+        }
+    }
+}
+
+pace::task<void> listen_ike(
+    ikev2_server& server,
+    std::size_t mtu,
+    pace::udp::socket& socket,
+    ike_writer& writer,
+    bool init_only
+)
+{
+    const auto bound = socket.local_endpoint();
+    const auto cancelled = co_await pace::this_task::cancellation();
+    std::vector<std::byte> buffer(std::max(max_ike + 4, mtu + 57));
     for (;;)
     {
         cancelled.throw_if_cancelled();
-        if (sweep.expired())
-        {
-            if (!init_only)
-            {
-                const auto pending = server.poll(ikev2_server::clock::now());
-                for (const auto& packet : pending)
-                {
-                    co_await send(packet);
-                }
-            }
-            else
-            {
-                server.expire(ikev2_server::clock::now());
-            }
-            sweep = pace::deadline::after(1s);
-        }
         pace::udp::packet_info info;
         pace::udp::datagram incoming;
         try
         {
-            incoming = co_await pace::with_deadline(sweep, socket.receive_from(buffer, info));
+            incoming = co_await socket.receive_from(buffer, info);
         }
         catch (const std::system_error& error)
         {
@@ -917,11 +928,11 @@ pace::task<void> listen_ike(
             }
             throw;
         }
-        if (incoming.truncated || (wildcard && info.local_address.empty()))
+        if (incoming.truncated || (writer.wildcard && info.local_address.empty()))
         {
             continue;
         }
-        const endpoint local{wildcard ? info.local_address : bound.address, bound.port};
+        const endpoint local{writer.wildcard ? info.local_address : bound.address, bound.port};
         auto reply = server.receive(
             std::span(buffer).first(incoming.size),
             local,
@@ -931,7 +942,7 @@ pace::task<void> listen_ike(
         );
         if (reply)
         {
-            co_await send(*reply);
+            co_await writer.send(*reply);
         }
     }
 }
@@ -939,15 +950,16 @@ pace::task<void> listen_ike(
 
 pace::task<void> ikev2_server::run(pace::udp::socket socket, std::optional<pace::udp::socket> other, bool init_only)
 {
-    pace::async_mutex writer(socket.context());
+    ike_writer writer{socket, other ? &*other : nullptr};
     co_await pace::with_task_group(
         [&](pace::task_group& group) -> pace::task<void>
         {
+            (void)group.spawn(maintain_ike(*this, writer, init_only));
             if (other)
             {
-                (void)group.spawn(listen_ike(*this, state_->config.mtu, *other, &socket, writer, init_only));
+                (void)group.spawn(listen_ike(*this, state_->config.mtu, *other, writer, init_only));
             }
-            co_await listen_ike(*this, state_->config.mtu, socket, other ? &*other : nullptr, writer, init_only);
+            co_await listen_ike(*this, state_->config.mtu, socket, writer, init_only);
         }
     );
 }
