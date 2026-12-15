@@ -31,15 +31,25 @@ hysteria2_inbound::hysteria2_inbound(pace::io_context& io, hysteria2_inbound_opt
     // The server joins its handler tasks, so sessions run where it spawns them.
     , bridge_(std::make_shared<detail::proxy_bridge>(tag_, "hysteria2", handler))
     , server_(std::make_unique<tau::proxy::hysteria2::server>(std::move(options.server), *bridge_))
-    , listener_(server_->listen(io, options.listen))
-    , ipv4_(options.dual_stack ? server_->listen(io, {"0.0.0.0", listener_->local_endpoint().port}) : nullptr)
 {
+    listeners_.push_back(server_->bind(io, options.listen));
+    if (options.dual_stack)
+    {
+        listeners_.push_back(server_->bind(io, {"0.0.0.0", bound_address().port}));
+    }
 }
 
 hysteria2_inbound::~hysteria2_inbound()
 {
     bridge_->detach();
-    listener_.reset(); // before the server whose settings it uses
+}
+
+void hysteria2_inbound::close_listeners() noexcept
+{
+    for (auto& listener : listeners_)
+    {
+        std::visit([](auto& socket) { socket->close(); }, listener);
+    }
 }
 
 pace::task<void> hysteria2_inbound::run()
@@ -50,11 +60,7 @@ pace::task<void> hysteria2_inbound::run()
     }
     if (stop_requested_.load(std::memory_order_relaxed))
     {
-        listener_->close();
-        if (ipv4_)
-        {
-            ipv4_->close();
-        }
+        close_listeners();
         co_return;
     }
     std::exception_ptr failure;
@@ -67,11 +73,12 @@ pace::task<void> hysteria2_inbound::run()
                 return pace::with_task_group(
                     [this](pace::task_group& group)
                     {
-                        if (ipv4_)
+                        const auto accept = [&](auto& socket) { return accept_loop(group, *socket); };
+                        if (listeners_.size() == 2)
                         {
-                            (void)group.spawn(accept_loop(group, *ipv4_));
+                            (void)group.spawn(std::visit(accept, listeners_.back()));
                         }
-                        return accept_loop(group, *listener_);
+                        return std::visit(accept, listeners_.front());
                     }
                 );
             }
@@ -88,11 +95,7 @@ pace::task<void> hysteria2_inbound::run()
     {
         failure = std::current_exception();
     }
-    listener_->close();
-    if (ipv4_)
-    {
-        ipv4_->close();
-    }
+    close_listeners();
     if (failure)
     {
         std::rethrow_exception(failure);
@@ -107,7 +110,7 @@ void hysteria2_inbound::stop() noexcept
 
 target hysteria2_inbound::bound_address() const
 {
-    auto endpoint = listener_->local_endpoint();
+    auto endpoint = std::visit([](auto& socket) { return socket->local_endpoint(); }, listeners_.front());
     return target{.host = detail::unmap_ipv4(std::move(endpoint.address)), .port = endpoint.port};
 }
 
@@ -121,7 +124,8 @@ std::size_t hysteria2_inbound::connections() const noexcept
     return active_;
 }
 
-pace::task<void> hysteria2_inbound::accept_loop(pace::task_group& group, tau::proxy::hysteria2::quic_listener& socket)
+template <class Listener>
+pace::task<void> hysteria2_inbound::accept_loop(pace::task_group& group, Listener& socket)
 {
     log::debug("{}: listening on {}/udp", tag_, detail::format_target(bound_address()));
     while (true)
@@ -146,7 +150,8 @@ pace::task<void> hysteria2_inbound::accept_loop(pace::task_group& group, tau::pr
     }
 }
 
-pace::task<void> hysteria2_inbound::connection(tau::proxy::hysteria2::quic_connection accepted)
+template <class Connection>
+pace::task<void> hysteria2_inbound::connection(Connection accepted)
 {
     struct count
     {

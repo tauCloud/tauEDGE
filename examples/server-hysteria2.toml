@@ -22,6 +22,7 @@ listen = "[::]:443/udp"
 # The most the server sends to and accepts from each client, in Mbps; a client asking for more gets this.
 up_mbps = 500
 down_mbps = 500
+# congestion_control = "cubic"     # fallback when no rate was negotiated, or "bbr"
 # ignore_client_bandwidth = true   # BBR both ways, whatever clients announce
 
 [[inbound.users]]

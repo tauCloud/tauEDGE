@@ -116,7 +116,6 @@ private:
 
 static_assert(pace::quic::cc::controller<brutal>);
 
-/// The controller of Hysteria 2 connections: BBR until authentication selects Brutal (when a bandwidth was
-/// negotiated), as the reference does for "auto".
-using congestion_controller = pace::quic::cc::select<pace::quic::cc::bbr_v1, brutal>;
+/// BBR during the handshake. Authentication can select CUBIC or a negotiated Brutal rate.
+using congestion_controller = pace::quic::cc::select<pace::quic::cc::bbr_v1, pace::quic::cc::cubic, brutal>;
 } // namespace tau::proxy::hysteria2

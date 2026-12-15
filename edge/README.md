@@ -210,7 +210,7 @@ sing-box, Xray, mihomo and the official clients, and speaks them as `[[outbound]
 | all three | `listen` (anytls, vless: TCP; hysteria2: UDP, `"[::]:443/udp"`), `users` (at least one), `sniff*` |
 | `anytls` | `users = [{ name, password }]`, `[inbound.tls]` (required), `padding_scheme` (lines), `handshake_timeout` |
 | `vless` | `users = [{ name, uuid, flow }]` (`flow = "xtls-rprx-vision"` needs REALITY or TLS 1.3), `[inbound.tls]` or `[inbound.reality]` or neither (plain TCP), `fallback = "host:port"`, `handshake_timeout` |
-| `hysteria2` | `users = [{ name, password }]`, `[inbound.tls]` (required), `up_mbps`, `down_mbps`, `ignore_client_bandwidth`, `obfs = { type = "salamander", password }`, `masquerade` (`type = "string"` with `status_code`, `content`, `content_type`; or `type = "proxy"` with `url`) |
+| `hysteria2` | `users = [{ name, password }]`, `[inbound.tls]` (required), `up_mbps`, `down_mbps`, `congestion_control` (default `"cubic"`, also `"bbr"`), `ignore_client_bandwidth`, `obfs = { type = "salamander", password }`, `masquerade` (`type = "string"` with `status_code`, `content`, `content_type`; or `type = "proxy"` with `url`) |
 
 - `[inbound.tls]`: `certificate` or `certificate_path`, `key` or `key_path` (PEM text or files; relative paths are
   relative to the file that names them), `alpn`.

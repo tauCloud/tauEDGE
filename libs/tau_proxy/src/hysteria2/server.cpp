@@ -62,6 +62,10 @@ pace::task<void> guarded(pace::task<void> work)
 pace::quic::transport_options server_options::default_transport()
 {
     pace::quic::transport_options options;
+    // A stream may fill a larger bandwidth-delay product, but all buffered
+    // unacknowledged sends still share the 4 MiB connection budget.
+    options.initial_max_stream_data = 1024 * 1024;
+    options.request_ack_frequency = true;
     options.max_datagram_frame_size = 1200;
     // The official client may omit this parameter with Chrome emulation disabled. UDP is only
     // dispatched after Hysteria authentication. Explicit peer limits, including zero, still win.
@@ -140,7 +144,7 @@ struct server::impl : std::enable_shared_from_this<impl>
     {
         if (!options.ignore_client_bandwidth)
         {
-            // actual tx = min(client rx, server max tx); 0 (unknown) keeps BBR.
+            // actual tx = min(client rx, server max tx); 0 (unknown) uses the configured fallback.
             auto tx = parse_cc_rx(request.header(header_cc_rx)).value_or(0);
             if (options.up > 0 && tx > options.up)
             {
@@ -149,6 +153,10 @@ struct server::impl : std::enable_shared_from_this<impl>
             if (tx > 0)
             {
                 congestion.use<brutal>(tx, !options.disable_loss_compensation);
+            }
+            else if (options.use_cubic)
+            {
+                congestion.use<pace::quic::cc::cubic>();
             }
         }
         pace::http::response response;
@@ -240,7 +248,8 @@ struct server::impl : std::enable_shared_from_this<impl>
         }
     }
 
-    pace::task<void> serve_connection(quic_connection connection)
+    template <class Connection>
+    pace::task<void> serve_connection(Connection connection)
     {
         auto self = shared_from_this();
         connection_info from;
@@ -333,6 +342,15 @@ std::unique_ptr<quic_listener> server::listen(pace::io_context& io, pace::udp::e
     );
 }
 
+server::listener server::bind(pace::io_context& io, pace::udp::endpoint local) const
+{
+    if (impl_->transform.enabled())
+    {
+        return listen(io, std::move(local));
+    }
+    return std::make_unique<plain_listener>(io, std::move(local), impl_->tls, impl_->options.transport);
+}
+
 pace::task<void> server::serve(quic_listener& listener)
 {
     auto self = impl_;
@@ -359,6 +377,12 @@ pace::task<void> server::serve(quic_listener& listener)
 }
 
 pace::task<void> server::serve_connection(quic_connection connection)
+{
+    auto self = impl_;
+    co_await self->serve_connection(std::move(connection));
+}
+
+pace::task<void> server::serve_connection(plain_connection connection)
 {
     auto self = impl_;
     co_await self->serve_connection(std::move(connection));

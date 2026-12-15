@@ -207,6 +207,10 @@ tls = {{ server_name = "proxy.example.com", insecure = true }}
     CHECK(hysteria2.server.up == 100u * 125000u);
     CHECK(hysteria2.server.down == 200u * 125000u);
     CHECK(hysteria2.server.ignore_client_bandwidth);
+    CHECK(hysteria2.server.use_cubic);
+    auto bbr = inbounds[3];
+    bbr.congestion_control = "bbr";
+    CHECK_FALSE(node::make_hysteria2_inbound_options(bbr).server.use_cubic);
     CHECK(hysteria2.server.obfs_password == "obfs-password");
     CHECK(static_cast<bool>(hysteria2.server.masquerade));
     REQUIRE(hysteria2.server.users.size() == 1);
@@ -324,6 +328,7 @@ max_time_difference = "soon"
 tag = "hy2-in"
 type = "hysteria2"
 listen = "127.0.0.1:443/tcp"
+congestion_control = "invalid"
 users = []
 obfs = { type = "xor", password = "abc" }
 masquerade = { type = "file", url = "/var/www" }
@@ -374,6 +379,7 @@ up_mbps = 10
     CHECK(message_at(problems, "inbound[3].tls.enabled") == "hysteria2 always runs over TLS");
     CHECK(has_problem(problems, "inbound[3].tls.certificate"));
     CHECK(message_at(problems, "inbound[3].tls.alpn") == "hysteria2 always uses h3");
+    CHECK(has_problem(problems, "inbound[3].congestion_control"));
     CHECK(has_problem(problems, "inbound[3].obfs.type"));
     CHECK(message_at(problems, "inbound[3].obfs.password") == "at least 4 bytes");
     CHECK(has_problem(problems, "inbound[3].masquerade.type"));

@@ -246,9 +246,31 @@ TEST_CASE("hysteria2 supplies the peer fallback only on its dedicated server tra
 {
     const auto options = hy2::server_options::default_transport();
     CHECK(options.assume_peer_max_datagram_frame_size == 1200);
+    CHECK(options.request_ack_frequency);
+    CHECK(options.initial_max_stream_data == 1024 * 1024);
+    CHECK(options.initial_max_data == 4 * 1024 * 1024);
     CHECK(options.max_datagram_frame_size == 1200);
     CHECK(hy2::client_options{}.transport.assume_peer_max_datagram_frame_size == 0);
     CHECK(pace::quic::transport_options{}.assume_peer_max_datagram_frame_size == 0);
+}
+
+TEST_CASE("hysteria2 native packet processing is limited to servers without Salamander")
+{
+    echo_handler handler;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto options = server_settings();
+            hy2::server plain(options, handler);
+            auto native = plain.bind(io, loopback(0));
+            CHECK(std::holds_alternative<std::unique_ptr<hy2::plain_listener>>(native));
+            options.obfs_password = "test-password";
+            hy2::server obfuscated(std::move(options), handler);
+            auto transformed = obfuscated.bind(io, loopback(0));
+            CHECK(std::holds_alternative<std::unique_ptr<hy2::quic_listener>>(transformed));
+            co_return;
+        }
+    );
 }
 
 TEST_CASE("hysteria2 UDP over loopback, fragmented datagrams included")

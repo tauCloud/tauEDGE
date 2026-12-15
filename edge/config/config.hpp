@@ -374,6 +374,7 @@ struct inbound_config
     std::optional<obfs_config> obfs;
     /// hysteria2: ignore the bandwidth clients announce and use BBR both ways.
     std::optional<bool> ignore_client_bandwidth;
+    std::optional<std::string> congestion_control{};
     /// hysteria2: the answer to anything but an authentication. Unset: 404 Not Found.
     std::optional<masquerade_config> masquerade;
 

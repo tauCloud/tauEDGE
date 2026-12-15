@@ -29,7 +29,7 @@ public:
 static_assert(pace::byte_stream<stream>);
 
 /// Wraps any pace::byte_stream (pace::tcp::stream, pace::tls::stream, …) as a stream.
-template <pace::byte_stream Stream>
+template <pace::byte_stream Stream, std::size_t ReadLimit = std::dynamic_extent>
 class stream_adapter final : public stream
 {
 public:
@@ -40,6 +40,14 @@ public:
 
     pace::task<std::size_t> read_some(std::span<std::byte> buffer) override
     {
+        static_assert(ReadLimit > 0);
+        if constexpr (ReadLimit != std::dynamic_extent)
+        {
+            if (buffer.size() > ReadLimit)
+            {
+                buffer = buffer.first(ReadLimit);
+            }
+        }
         return inner_.read_some(buffer);
     }
 

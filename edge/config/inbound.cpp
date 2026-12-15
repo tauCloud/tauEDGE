@@ -64,6 +64,7 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
         {"up_mbps", inbound.up_mbps.has_value(), {"hysteria2"}},
         {"down_mbps", inbound.down_mbps.has_value(), {"hysteria2"}},
         {"obfs", inbound.obfs.has_value(), {"hysteria2"}},
+        {"congestion_control", inbound.congestion_control.has_value(), {"hysteria2"}},
         {"ignore_client_bandwidth", inbound.ignore_client_bandwidth.has_value(), {"hysteria2"}},
         {"masquerade", inbound.masquerade.has_value(), {"hysteria2"}},
     };
@@ -75,6 +76,11 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
                 {std::format("{}.{}", path, field.key), std::format("not used by {} inbounds", inbound.type)}
             );
         }
+    }
+    if (inbound.type == "hysteria2" && inbound.congestion_control && *inbound.congestion_control != "cubic"
+        && *inbound.congestion_control != "bbr")
+    {
+        out.push_back({path + ".congestion_control", "expected cubic or bbr"});
     }
     if (inbound.type == "reverse_proxy" && inbound.tls)
     {

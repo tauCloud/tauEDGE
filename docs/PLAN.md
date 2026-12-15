@@ -548,7 +548,7 @@ tauEDGE/
 - **Fuzz**：所有面向公网的解析器，以及 IP/TCP 包解析。
 - **共享库独立性**：每个共享库单独构建、单独测试；CI 检查共享库之间没有 include，也不引用 `edge/`。
 - **平台 CI**：Linux、macOS、Windows 整体构建与单测，FreeBSD 单测和设备测试限 `tau_tun`。Android/iOS 已做交叉编译，内存预算测试待补。
-- **性能基线**：与 sing-box 对比吞吐、延迟、CPU 和内存。
+- **性能基线**。在同一台服务器上运行 `python3 -I scripts/bench_download.py /path/to/tauedge /path/to/sing-box --baseline /path/to/previous`。固定 sing-box 客户端、TLS 测试证书和回环数据源，分别测三个服务端。单流和 8 路并发都先预热，再统计 5 次总下载吞吐中位数（MiB/s）。VLESS 和 AnyTLS 每次 256 MiB，Hysteria 2 每次 64 MiB，不设置带宽和混淆。连接建立时间不计入。不同机器的绝对值不能直接对比。延迟、CPU 和内存另测。
 
 ---
 

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <variant>
 #include <vector>
 
 #include <tau/proxy/hysteria2/quic.hpp>
@@ -58,6 +59,9 @@ struct server_options
     /// A peer's explicit limit always wins. Set assume_peer_max_datagram_frame_size to zero to require it.
     pace::quic::transport_options transport = default_transport();
 
+    /// Choose CUBIC for downloads when no Brutal rate was negotiated. Forced auto uses BBR.
+    bool use_cubic = false;
+
     /// The transport defaults of a Hysteria 2 endpoint.
     [[nodiscard]] static pace::quic::transport_options default_transport();
 };
@@ -75,11 +79,15 @@ public:
 
     /// Binds a QUIC listener (ALPN h3, the server certificate, Salamander when configured) on `local`.
     [[nodiscard]] std::unique_ptr<quic_listener> listen(pace::io_context& io, pace::udp::endpoint local) const;
+    using listener = std::variant<std::unique_ptr<plain_listener>, std::unique_ptr<quic_listener>>;
+    /// Select the native QUIC transport when no Salamander password is configured.
+    [[nodiscard]] listener bind(pace::io_context& io, pace::udp::endpoint local) const;
     /// Accepts and serves connections until `listener` closes or the task is cancelled; returns after every
     /// connection it accepted has ended.
     pace::task<void> serve(quic_listener& listener);
     /// Serves one connection the caller accepted on a listener from listen(); returns when it ends.
     pace::task<void> serve_connection(quic_connection connection);
+    pace::task<void> serve_connection(plain_connection connection);
 
 private:
     struct impl;

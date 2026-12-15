@@ -7,10 +7,18 @@
 
 namespace tau::proxy::hysteria2
 {
-/// The PACE QUIC policies of Hysteria 2 endpoints: BBR switchable to Brutal, and Salamander (or no) obfuscation.
-struct quic_policies : pace::quic::default_policies
+/// An identity transform lets PACE use packet batching and path MTU discovery.
+struct plain_policies : pace::quic::default_policies
 {
     using congestion_control = congestion_controller;
+};
+
+using plain_listener = pace::quic::basic_listener<plain_policies>;
+using plain_connection = pace::quic::basic_connection<plain_policies>;
+
+/// Hysteria 2 with optional Salamander obfuscation.
+struct quic_policies : plain_policies
+{
     using packet_transform = obfuscator;
 };
 
@@ -23,3 +31,5 @@ using quic_listener = pace::quic::basic_listener<quic_policies>;
 // Instantiated once in tau_proxy (src/hysteria2/quic.cpp), like PACE's default_policies.
 extern template class pace::quic::basic_connection<tau::proxy::hysteria2::quic_policies>;
 extern template class pace::quic::basic_listener<tau::proxy::hysteria2::quic_policies>;
+extern template class pace::quic::basic_connection<tau::proxy::hysteria2::plain_policies>;
+extern template class pace::quic::basic_listener<tau::proxy::hysteria2::plain_policies>;

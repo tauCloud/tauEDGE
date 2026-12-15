@@ -48,7 +48,10 @@ or the caller's masquerade `pace::http::handler`. TCP streams (frame 0x401) go t
 QUIC DATAGRAMs (fragmented and reassembled as the reference does) to `handle_datagram`. The client keeps one
 connection per server, reopened after loss, with fast open, keep-alive, certificate pinning, port hopping and
 chaining over a `datagram_session`. Both ends support Salamander obfuscation (a PACE packet transform) and bandwidth
-negotiation: Brutal (a PACE congestion controller) at the negotiated rate, BBR otherwise. PACE 1.2.0 provides HTTP/3 handoff,
+negotiation. A negotiated rate selects Brutal. Without one, the CLI server defaults to CUBIC and the client
+uses BBR. Set `congestion_control = "bbr"` on the inbound to restore BBR, or `ignore_client_bandwidth = true`
+to force automatic bandwidth detection on both ends. Library users can opt into CUBIC with `server_options::use_cubic`.
+Use `server::bind` for a native PACE listener without obfuscation or a Salamander listener when configured. PACE 1.2.0 provides HTTP/3 handoff,
 QUIC PINGs and port switching. Bidirectional UDP and fragmented replies are covered in `scripts/interop.sh`.
 The Hysteria 2 server sets a fallback peer frame limit of 1200 bytes when the official client omits it
 with Chrome emulation disabled. Explicit limits take precedence. The client keeps standard negotiation

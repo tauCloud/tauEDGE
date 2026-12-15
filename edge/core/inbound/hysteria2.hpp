@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
@@ -60,14 +61,17 @@ public:
     [[nodiscard]] std::size_t connections() const noexcept;
 
 private:
-    pace::task<void> accept_loop(pace::task_group& group, tau::proxy::hysteria2::quic_listener& socket);
-    pace::task<void> connection(tau::proxy::hysteria2::quic_connection accepted);
+    template <class Listener>
+    pace::task<void> accept_loop(pace::task_group& group, Listener& socket);
+    template <class Connection>
+    pace::task<void> connection(Connection accepted);
+    void close_listeners() noexcept;
 
     std::string tag_;
     std::size_t max_connections_;
     std::shared_ptr<detail::proxy_bridge> bridge_;
     std::unique_ptr<tau::proxy::hysteria2::server> server_;
-    std::unique_ptr<tau::proxy::hysteria2::quic_listener> listener_, ipv4_;
+    std::vector<tau::proxy::hysteria2::server::listener> listeners_;
     pace::cancellation_source stop_source_;
     std::atomic<bool> stop_requested_{false};
     bool ran_ = false;

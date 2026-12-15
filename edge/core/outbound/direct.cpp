@@ -16,6 +16,9 @@
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/outbound/direct.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
+#include <tau/proxy/anytls/protocol.hpp>
+#endif
 #include <tau/tun/address.hpp>
 #include <tau/tun/route.hpp>
 
@@ -527,6 +530,15 @@ pace::task<std::unique_ptr<stream>> direct_outbound::connect(const session_meta&
     {
         // Latency tuning only; the connection works without it.
     }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    if (session.inbound_type == "anytls")
+    {
+        // Leave room for PSH in one 16 KiB TLS record. A full 16 KiB relay
+        // read otherwise creates a second record carrying just seven bytes.
+        constexpr auto payload = 16 * 1024 - tau::proxy::anytls::frame_header_size;
+        co_return std::make_unique<stream_adapter<pace::tcp::stream, payload>>(std::move(connection));
+    }
+#endif
     co_return make_stream(std::move(connection));
 }
 

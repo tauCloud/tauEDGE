@@ -26,9 +26,9 @@ void append_frame(std::vector<std::byte>& out, command cmd, std::uint32_t stream
         throw std::length_error("anytls: frame data exceeds 65535 bytes");
     }
     const auto offset = out.size();
-    out.resize(offset + frame_header_size + data.size());
+    out.resize(offset + frame_header_size);
     encode_frame_header(std::span(out).subspan(offset), cmd, stream_id, static_cast<std::uint16_t>(data.size()));
-    std::ranges::copy(data, out.begin() + static_cast<std::ptrdiff_t>(offset + frame_header_size));
+    out.insert(out.end(), data.begin(), data.end());
 }
 
 std::optional<frame_header> decode_frame_header(std::span<const std::byte> in) noexcept

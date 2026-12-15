@@ -395,6 +395,29 @@ jobs:
           interop-bin/sing-box version | head -1
           interop-bin/xray version | head -1
           interop-bin/hysteria version | grep Version
+      - name: Find the preceding push's Linux CLI for a release comparison
+        if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          # A normal development push may not have collected a release binary.
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$BEFORE&event=push&status=success" |
+            jq -r --arg branch "$GITHUB_REF_NAME" '[.workflow_runs[] | select(.head_branch == $branch and .path == ".github/workflows/ci.yml")][0].id // empty')
+          if [[ -n "$previous" ]] && gh run download "$previous" -n tauedge-Linux-X64 -D "$RUNNER_TEMP/previous"; then
+            chmod +x "$RUNNER_TEMP/previous/tauedge"
+            echo "Comparing with $BEFORE from CI run $previous"
+          fi
+      - name: Loopback proxy downloads with a fixed sing-box client
+        if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
+        timeout-minutes: 6
+        run: |
+          binary=$(find build -type f -name tauedge -print -quit)
+          args=()
+          if [[ -x "$RUNNER_TEMP/previous/tauedge" ]]; then
+            args+=(--baseline "$RUNNER_TEMP/previous/tauedge")
+          fi
+          python3 -I scripts/bench_download.py "$binary" interop-bin/sing-box "${args[@]}"
       - name: Build frpc and frps and test both tunnel roles
         run: |
           set -euo pipefail

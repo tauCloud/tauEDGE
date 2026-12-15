@@ -287,6 +287,7 @@ hysteria2_inbound_options make_hysteria2_inbound_options(const config::inbound_c
     options.server.up = std::uint64_t{inbound.up_mbps.value_or(0)} * bytes_per_mbps;
     options.server.down = std::uint64_t{inbound.down_mbps.value_or(0)} * bytes_per_mbps;
     options.server.ignore_client_bandwidth = inbound.ignore_client_bandwidth.value_or(false);
+    options.server.use_cubic = inbound.congestion_control.value_or("cubic") == "cubic";
     if (inbound.masquerade)
     {
         options.server.masquerade = masquerade_handler(*inbound.masquerade);
