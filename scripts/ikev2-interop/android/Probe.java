@@ -45,7 +45,7 @@ public final class Probe extends Activity {
             .addIkeOption(IkeSessionParams.IKE_OPTION_MOBIKE)
             .build();
         TunnelModeChildSessionParams tunnel = new TunnelModeChildSessionParams.Builder()
-            .addSaProposal(child)
+            .addChildSaProposal(child)
             .addInternalAddressRequest(OsConstants.AF_INET)
             .build();
         return new Ikev2VpnProfile.Builder(new IkeTunnelConnectionParams(params, tunnel))
