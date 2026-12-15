@@ -25,22 +25,21 @@ using clock = std::chrono::steady_clock;
 constexpr std::size_t max_datagram = 65535;
 
 #ifndef TAUEDGE_GATEWAY_ONLY
-// PACE 1.2's ordinary relay has a fixed 16 KiB copy buffer. AnyTLS adds a PSH
-// header per write and TLS can seal four records per TCP write. Grow only
-// after a full read, never wait for more bytes to fill a record.
-pace::task<void> copy_anytls(
+// PACE 1.2's relay copies 16 KiB at a time. A TLS TCP write can seal four
+// records, and a QUIC write can enqueue a batch of packets. Grow only after
+// a full download read and never wait to fill the batch.
+pace::task<void> copy_proxy(
     stream& from,
     stream& to,
-    bool download,
+    std::size_t record_count,
+    std::size_t header,
     std::uint64_t& transferred,
     pace::relay_access::state& state
 )
 {
     constexpr std::size_t record = 16 * 1024;
-    constexpr auto header = tau::proxy::anytls::frame_header_size;
-    constexpr auto bulk = 4 * record - header;
-    static_assert(bulk <= tau::proxy::anytls::max_frame_data);
-    auto size = download ? record - header : record;
+    auto size = record - header;
+    const auto limit = record_count * record - header;
     auto buffer = std::make_unique_for_overwrite<std::byte[]>(size);
     std::size_t quantum = 0;
     for (;;)
@@ -54,15 +53,15 @@ pace::task<void> copy_anytls(
         }
         if (count > size)
         {
-            throw std::length_error("AnyTLS relay read exceeded its buffer");
+            throw std::length_error("proxy relay read exceeded its buffer");
         }
         state.progress();
         co_await to.write_all({buffer.get(), count});
         state.progress();
         transferred += count;
-        if (download && count == size && size < bulk)
+        if (count == size && size < limit)
         {
-            size = bulk;
+            size = limit;
             buffer = std::make_unique_for_overwrite<std::byte[]>(size);
         }
         quantum += count;
@@ -74,12 +73,16 @@ pace::task<void> copy_anytls(
     }
 }
 
-pace::task<pace::relay_result> relay_anytls(stream& client, stream& remote, pace::relay_options options)
+pace::task<pace::relay_result> relay_proxy(stream& client, stream& remote, pace::relay_options options, bool anytls)
 {
+    constexpr auto header = tau::proxy::anytls::frame_header_size;
+    constexpr std::size_t batch = 64 * 1024;
+    static_assert(batch - header <= tau::proxy::anytls::max_frame_data);
+    const auto overhead = anytls ? header : 0;
     auto& io = pace::this_context();
     if (&client.context() != &io || &remote.context() != &io || &client == &remote)
     {
-        throw std::logic_error("invalid AnyTLS relay endpoints");
+        throw std::logic_error("invalid proxy relay endpoints");
     }
     if ((options.idle_timeout && options.idle_timeout->count() <= 0)
         || (options.linger && options.linger->count() <= 0))
@@ -110,8 +113,8 @@ pace::task<pace::relay_result> relay_anytls(stream& client, stream& remote, pace
                         remote.close();
                     }
                 );
-                (void)group.spawn(copy_anytls(client, remote, false, result.a_to_b, state));
-                (void)group.spawn(copy_anytls(remote, client, true, result.b_to_a, state));
+                (void)group.spawn(copy_proxy(client, remote, 1, 0, result.a_to_b, state));
+                (void)group.spawn(copy_proxy(remote, client, batch / (16 * 1024), overhead, result.b_to_a, state));
                 co_await group.join();
             }
         );
@@ -320,9 +323,10 @@ pace::task<bool> relay_handler::try_stream(const session_meta& session, stream& 
         auto transfer = [&]()
         {
 #ifndef TAUEDGE_GATEWAY_ONLY
-            if (session.inbound_type == "anytls")
+            if (session.inbound_type == "anytls" || session.inbound_type == "vless"
+                || session.inbound_type == "hysteria2")
             {
-                return relay_anytls(client, *remote, options_.tcp);
+                return relay_proxy(client, *remote, options_.tcp, session.inbound_type == "anytls");
             }
 #endif
             return pace::relay(client, *remote, options_.tcp);

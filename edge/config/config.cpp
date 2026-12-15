@@ -504,6 +504,16 @@ std::vector<std::string> effective_services(const edge_config& config)
 std::vector<problem> validate(const edge_config& config)
 {
     std::vector<problem> out;
+    if (config.node.proxy_workers && (*config.node.proxy_workers < 1 || *config.node.proxy_workers > 32))
+    {
+        out.push_back({"node.proxy_workers", "must be between 1 and 32"});
+    }
+#ifdef _WIN32
+    if (config.node.proxy_workers.value_or(1) > 1)
+    {
+        out.push_back({"node.proxy_workers", "multiple TCP workers require POSIX"});
+    }
+#endif
     if (config.node.id.empty())
     {
         out.push_back({"node.id", "required"});

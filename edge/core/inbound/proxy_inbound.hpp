@@ -42,6 +42,7 @@ struct proxy_inbound_options
     /// socks and mixed: serve SOCKS5 UDP ASSOCIATE. Ignored by the http inbound.
     bool udp = true;
     bool dual_stack = false;
+    bool worker = false; ///< Receives accepted TCP sockets from the primary listener.
 };
 
 /// Adds proxy options and a per-connection handshake deadline to the TCP listener. Multiplexed protocol

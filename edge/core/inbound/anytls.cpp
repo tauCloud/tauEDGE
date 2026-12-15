@@ -59,7 +59,16 @@ anytls_inbound::anytls_inbound(pace::io_context& io, anytls_inbound_options opti
 
 anytls_inbound::~anytls_inbound()
 {
-    bridge_->detach();
+    on_stopped();
+}
+
+void anytls_inbound::on_stopped() noexcept
+{
+    if (bridge_)
+    {
+        bridge_->detach();
+        bridge_.reset();
+    }
 }
 
 void anytls_inbound::update_users(const std::vector<tau::proxy::anytls::user>& users)

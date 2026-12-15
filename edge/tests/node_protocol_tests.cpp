@@ -708,72 +708,93 @@ fallback = "127.0.0.1:{3}"
 
 TEST_CASE("node: a reload that changes only the users keeps the listener and its sessions")
 {
-    pace::run(
-        [](pace::io_context& io) -> pace::task<void>
+    pace::runtime workers(3);
+    auto test = [&](pace::io_context& io) -> pace::task<void>
+    {
+        struct finish
         {
-            const auto tcp_echo = start_tcp_echo(io);
-            const auto inbound = [](std::string_view users)
+            pace::runtime& runtime;
+            ~finish()
             {
-                return server_config(
-                    std::format(
-                        "[[inbound]]\ntag = \"anytls-in\"\ntype = \"anytls\"\nlisten = \"127.0.0.1:0\"\nusers = {}\n",
-                        users
-                    )
-                    + server_tls()
-                );
-            };
-            auto server = make_node(parse_valid(inbound("[{ name = \"alice\", password = \"alice-secret\" }]")));
-            co_await with_node(
-                *server,
-                "anytls-in",
-                [&]() -> pace::task<void>
-                {
-                    const auto port = port_of(*server, "anytls-in");
-                    const auto client = [&](std::string password)
-                    {
-                        tau::edge::anytls_options options;
-                        options.server = {"127.0.0.1", port};
-                        options.password = std::move(password);
-                        options.tls = trusted_tls();
-                        return std::make_unique<tau::edge::anytls_outbound>("client", options);
-                    };
-                    auto alice = client("alice-secret");
-                    auto existing = co_await alice->connect(tcp_session("127.0.0.1", tcp_echo));
-                    CHECK(co_await round_trip(*existing, "before") == "before");
-
-                    const auto result =
-                        co_await server->apply(parse_valid(inbound("[{ name = \"bob\", password = \"bob-secret\" }]")));
-                    CHECK(result.applied);
-                    CHECK(result.updated == std::vector<std::string>{"anytls-in"});
-                    CHECK(result.restarted.empty());
-                    CHECK(port_of(*server, "anytls-in") == port);
-
-                    // The authenticated session keeps going; a new session needs a current password.
-                    CHECK(co_await round_trip(*existing, "after") == "after");
-                    auto bob = client("bob-secret");
-                    auto fresh = co_await bob->connect(tcp_session("127.0.0.1", tcp_echo));
-                    CHECK(co_await round_trip(*fresh, "bob") == "bob");
-                    auto late = client("alice-secret");
-                    const auto refused = co_await failure_of(
-                        [&]() -> pace::task<std::string>
-                        {
-                            auto attempt = co_await late->connect(tcp_session("127.0.0.1", tcp_echo));
-                            co_return co_await round_trip(*attempt, "x");
-                        }()
-                    );
-                    CHECK(refused);
-
-                    // Another change than the users restarts the listener.
-                    auto changed = parse_valid(inbound("[{ name = \"bob\", password = \"bob-secret\" }]"));
-                    auto edited = std::make_shared<config::edge_config>(*changed);
-                    edited->inbound[0].handshake_timeout = "5s";
-                    const auto restart = co_await server->apply(edited);
-                    CHECK(restart.restarted == std::vector<std::string>{"anytls-in"});
-                    CHECK(restart.updated.empty());
-                }
+                runtime.stop();
+            }
+        } stop{workers};
+        const auto tcp_echo = start_tcp_echo(io);
+        const auto inbound = [](std::string_view users)
+        {
+            return server_config(
+                std::format(
+                    "[[inbound]]\ntag = \"anytls-in\"\ntype = \"anytls\"\nlisten = \"127.0.0.1:0\"\nusers = {}\n",
+                    users
+                )
+                + server_tls()
             );
-        }
-    );
+        };
+        auto server = make_node(parse_valid(inbound("[{ name = \"alice\", password = \"alice-secret\" }]")));
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                auto served = group.spawn(server->run(workers));
+                while (!server->listening("anytls-in"))
+                {
+                    co_await pace::yield();
+                }
+                const auto port = port_of(*server, "anytls-in");
+                const auto client = [&](std::string password)
+                {
+                    tau::edge::anytls_options options;
+                    options.server = {"127.0.0.1", port};
+                    options.password = std::move(password);
+                    options.tls = trusted_tls();
+                    return std::make_unique<tau::edge::anytls_outbound>("client", options);
+                };
+                auto alice = client("alice-secret");
+                auto existing = co_await alice->connect(tcp_session("127.0.0.1", tcp_echo));
+                CHECK(co_await round_trip(*existing, "before") == "before");
+
+                const auto result =
+                    co_await server->apply(parse_valid(inbound("[{ name = \"bob\", password = \"bob-secret\" }]")));
+                CHECK(result.applied);
+                CHECK(result.updated == std::vector<std::string>{"anytls-in"});
+                CHECK(result.restarted.empty());
+                CHECK(port_of(*server, "anytls-in") == port);
+
+                // The authenticated session keeps going; a new session needs a current password.
+                CHECK(co_await round_trip(*existing, "after") == "after");
+                // Exercise every context after the same in-place credential change.
+                for (int i = 0; i < 3; ++i)
+                {
+                    auto client_instance = client("bob-secret");
+                    auto stream = co_await client_instance->connect(tcp_session("127.0.0.1", tcp_echo));
+                    CHECK(co_await round_trip(*stream, "reloaded") == "reloaded");
+                }
+                auto bob = client("bob-secret");
+                auto fresh = co_await bob->connect(tcp_session("127.0.0.1", tcp_echo));
+                CHECK(co_await round_trip(*fresh, "bob") == "bob");
+                auto late = client("alice-secret");
+                const auto refused = co_await failure_of(
+                    [&]() -> pace::task<std::string>
+                    {
+                        auto attempt = co_await late->connect(tcp_session("127.0.0.1", tcp_echo));
+                        co_return co_await round_trip(*attempt, "x");
+                    }()
+                );
+                CHECK(refused);
+
+                // Another change than the users restarts the listener.
+                auto changed = parse_valid(inbound("[{ name = \"bob\", password = \"bob-secret\" }]"));
+                auto edited = std::make_shared<config::edge_config>(*changed);
+                edited->inbound[0].handshake_timeout = "5s";
+                const auto restart = co_await server->apply(edited);
+                CHECK(restart.restarted == std::vector<std::string>{"anytls-in"});
+                CHECK(restart.updated.empty());
+                server->stop();
+                co_await std::move(served);
+            }
+        );
+    };
+    workers.context(0).spawn(test(workers.context(0)));
+    workers.run_on_current_thread();
 }
 
 TEST_CASE("node: VLESS + REALITY + XTLS Vision through a server node to a TLS 1.3 destination")

@@ -65,12 +65,15 @@ def run(binary, config):
                 print(log.read().decode(errors="replace")[-1600:])
                 raise
             finally:
+                running = proc.poll() is None
                 proc.terminate()
                 try:
                     proc.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     proc.kill()
                     proc.wait()
+                if running and proc.returncode:
+                    raise RuntimeError(f"{binary} exited with status {proc.returncode}")
 
 
 def configs(proto, server, local, sing_server):

@@ -118,7 +118,7 @@ public:
     edge_node(const edge_node&) = delete;
     edge_node& operator=(const edge_node&) = delete;
 
-    /// The contexts run() wants (the TUN client's engines; else 1).
+    /// The contexts run() wants (the maximum needed for the TUN and TCP workers).
     [[nodiscard]] std::size_t workers() const noexcept;
 
     /// Starts the listeners (on context 0) and the TUN client, and runs until stop() or the caller's
@@ -225,6 +225,7 @@ private:
     std::shared_ptr<const config::edge_config> local_;
     std::optional<backend::policy> policy_;
     std::optional<pace::async_mutex> updates_;
+    pace::runtime* runtime_ = nullptr;
     pace::task_group* group_ = nullptr; ///< run()'s group while it runs.
     std::vector<std::shared_ptr<listener>> listeners_;
     upstream_table upstreams_;

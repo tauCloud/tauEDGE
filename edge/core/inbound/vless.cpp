@@ -227,7 +227,16 @@ vless_inbound::vless_inbound(pace::io_context& io, vless_inbound_options options
 
 vless_inbound::~vless_inbound()
 {
-    bridge_->detach();
+    on_stopped();
+}
+
+void vless_inbound::on_stopped() noexcept
+{
+    if (bridge_)
+    {
+        bridge_->detach();
+        bridge_.reset();
+    }
 }
 
 void vless_inbound::set_users(std::vector<tau::proxy::vless::user> users)

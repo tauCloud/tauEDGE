@@ -200,6 +200,13 @@ The node tries to restore it on failure and logs any restoration error. Connecti
 
 ## Protocol servers and clients (M2)
 
+On POSIX, AnyTLS and VLESS (except REALITY) distribute accepted TCP connections across
+up to four runtime contexts by default. Set `proxy_workers = 1` in `[node]` to disable this,
+or choose 1–32 at startup. A multi-queue TUN determines the available context count when
+enabled. A runtime created without these proxy listeners may have only one context until restart.
+The connection cap and accounting are shared. Each transport and all its multiplexed streams
+stay on the same worker. Windows uses one TCP context. Adjusting this option requires restart.
+
 `tauedge run` serves AnyTLS, VLESS (+REALITY, +XTLS Vision) and Hysteria 2 from `tau_proxy` as `[[inbound]]`s, for
 sing-box, Xray, mihomo and the official clients, and speaks them as `[[outbound]]`s (see `examples/server-*.toml` and
 `examples/client-*.toml`). Field names follow sing-box's JSON in snake_case; REALITY keeps Xray's `dest` and

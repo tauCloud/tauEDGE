@@ -8,7 +8,10 @@
 
 #include <atomic>
 #include <cstddef>
+#include <memory>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
@@ -48,6 +51,14 @@ public:
     [[nodiscard]] const std::string& tag() const noexcept override;
     [[nodiscard]] pace::io_context& context() const noexcept;
 
+    /// Before run(), attach a context-local protocol handler without a second listening socket.
+    void add_worker(std::unique_ptr<tcp_inbound> worker);
+
+    [[nodiscard]] const auto& workers() const noexcept
+    {
+        return workers_;
+    }
+
 protected:
     /// Throws std::invalid_argument for a zero limit and std::system_error if binding fails.
     tcp_inbound(
@@ -56,8 +67,14 @@ protected:
         pace::tcp::endpoint listen,
         session_handler& handler,
         std::size_t max_connections = default_max_connections,
-        bool dual_stack = false
+        bool dual_stack = false,
+        bool worker = false
     );
+
+    /// Runs on this handler's own context once all connection tasks have joined.
+    virtual void on_stopped() noexcept
+    {
+    }
 
     /// Serve one accepted connection. An exception ends only that connection.
     virtual pace::task<void> handle_connection(pace::tcp::stream client) = 0;
@@ -81,12 +98,15 @@ private:
     std::string tag_;
     std::size_t max_connections_;
     session_handler& handler_;
-    pace::tcp::listener listener_;
+    struct inbox;
+    std::optional<pace::tcp::listener> listener_;
+    std::unique_ptr<inbox> queue_;
+    std::vector<std::unique_ptr<tcp_inbound>> workers_;
     pace::cancellation_source stop_source_;
     std::atomic<bool> stop_requested_{false};
     bool ran_ = false;
     bool running_ = false;
-    std::size_t active_ = 0;
+    std::shared_ptr<std::atomic_size_t> active_ = std::make_shared<std::atomic_size_t>(0);
     std::size_t sessions_ = 0;
     pace::task_group* group_ = nullptr; ///< run()'s group while it accepts.
 };

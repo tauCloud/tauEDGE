@@ -44,7 +44,8 @@ proxy_inbound::proxy_inbound(
           options.listen,
           handler,
           options.max_connections,
-          options.dual_stack
+          options.dual_stack,
+          options.worker
       )
     , options_(std::move(options))
     , type_(type)

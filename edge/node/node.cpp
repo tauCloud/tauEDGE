@@ -4,6 +4,7 @@
 #include <format>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
 
 #include <edge/config/diff.hpp>
@@ -23,6 +24,18 @@ namespace tau::edge::node
 {
 namespace
 {
+#if !defined(TAUEDGE_GATEWAY_ONLY) && !defined(_WIN32)
+bool parallel_proxy(const config::inbound_config& settings)
+{
+    return settings.type == "anytls" || (settings.type == "vless" && !settings.reality);
+}
+
+std::size_t proxy_workers(const config::node_config& config)
+{
+    return config.proxy_workers.value_or(std::clamp(std::thread::hardware_concurrency(), 1u, 4u));
+}
+#endif
+
 const config::inbound_config* find_inbound(const config::edge_config& config, std::string_view tag)
 {
     const auto found = std::ranges::find(config.inbound, tag, &config::inbound_config::tag);
@@ -295,7 +308,16 @@ std::expected<std::unique_ptr<edge_node>, std::string> edge_node::create(
 std::size_t edge_node::workers() const noexcept
 {
 #ifndef TAUEDGE_GATEWAY_ONLY
-    return tun_ ? tun_->workers() : 1;
+    std::size_t count = tun_ ? tun_->workers() : 1;
+#ifndef _WIN32
+    // Multi-queue TUN opens one device queue per runtime context. Respect its
+    // explicitly configured count when the two services share a runtime.
+    if (count == 1 && std::ranges::any_of(current()->configuration().inbound, parallel_proxy))
+    {
+        count = std::max(count, proxy_workers(initial_node_));
+    }
+#endif
+    return count;
 #else
     return 1;
 #endif
@@ -444,6 +466,29 @@ std::shared_ptr<edge_node::listener> edge_node::bind_listener(
     auto settings = inbound;
     settings.dual_stack = inbound.dual_stack.value_or(current()->configuration().node.dual_stack);
     entry->running = make_listener(pace::this_context(), settings, *listener_handler_, upstreams);
+#if !defined(TAUEDGE_GATEWAY_ONLY) && !defined(_WIN32)
+    if (runtime_ && parallel_proxy(settings))
+    {
+        auto& tcp = dynamic_cast<tcp_inbound&>(*entry->running);
+        const auto count = std::min(runtime_->size(), proxy_workers(initial_node_));
+        for (std::size_t i = 1; i < count; ++i)
+        {
+            auto& context = runtime_->context(i);
+            if (settings.type == "anytls")
+            {
+                auto options = make_anytls_inbound_options(settings);
+                options.listener.worker = true;
+                tcp.add_worker(std::make_unique<anytls_inbound>(context, std::move(options), *listener_handler_));
+            }
+            else
+            {
+                auto options = make_vless_inbound_options(settings);
+                options.listener.worker = true;
+                tcp.add_worker(std::make_unique<vless_inbound>(context, std::move(options), *listener_handler_));
+            }
+        }
+    }
+#endif
     return entry;
 }
 
@@ -526,6 +571,7 @@ pace::task<void> edge_node::run(pace::runtime& workers, config::config_source* s
                             ~detach()
                             {
                                 owner.group_ = nullptr;
+                                owner.runtime_ = nullptr;
                             }
                         } guard{*this};
 
@@ -533,6 +579,7 @@ pace::task<void> edge_node::run(pace::runtime& workers, config::config_source* s
                         {
                             co_await bootstrap_control();
                         }
+                        runtime_ = &workers;
                         group_ = &group;
                         auto generation = current();
                         auto prepared = prepare_upstreams(generation->configuration(), {});
@@ -730,6 +777,11 @@ pace::task<apply_result> edge_node::apply_configuration(
     }
     auto before = current();
     const auto& old_config = before->configuration();
+    if (next->node.proxy_workers != old_config.node.proxy_workers)
+    {
+        result.error = "restart required to change node.proxy_workers";
+        co_return result;
+    }
     if (next->node.dual_stack != old_config.node.dual_stack)
     {
         result.error = "restart required to change node.dual_stack";

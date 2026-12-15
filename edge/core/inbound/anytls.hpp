@@ -41,6 +41,7 @@ public:
     void update_users(const std::vector<tau::proxy::anytls::user>& users);
 
 protected:
+    void on_stopped() noexcept override;
     pace::task<void> serve(pace::tcp::stream client, pace::deadline handshake) override;
 
 private:

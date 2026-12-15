@@ -327,11 +327,25 @@ std::function<void()> prepare_listener_update(
 #ifndef TAUEDGE_GATEWAY_ONLY
     if (auto* anytls = dynamic_cast<anytls_inbound*>(&running))
     {
-        return [anytls, users = make_anytls_users(next)] { anytls->update_users(users); };
+        return [anytls, users = make_anytls_users(next)]
+        {
+            anytls->update_users(users);
+            for (auto& worker : anytls->workers())
+            {
+                dynamic_cast<anytls_inbound&>(*worker).update_users(users);
+            }
+        };
     }
     if (auto* vless = dynamic_cast<vless_inbound*>(&running))
     {
-        return [vless, users = make_vless_users(next)]() mutable { vless->set_users(std::move(users)); };
+        return [vless, users = make_vless_users(next)]() mutable
+        {
+            for (auto& worker : vless->workers())
+            {
+                dynamic_cast<vless_inbound&>(*worker).set_users(users);
+            }
+            vless->set_users(std::move(users));
+        };
     }
 #endif
     throw std::logic_error("listener does not support in-place updates");

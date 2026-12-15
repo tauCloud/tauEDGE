@@ -58,6 +58,7 @@ public:
     void set_users(std::vector<tau::proxy::vless::user> users);
 
 protected:
+    void on_stopped() noexcept override;
     pace::task<void> serve(pace::tcp::stream client, pace::deadline handshake) override;
 
 private:

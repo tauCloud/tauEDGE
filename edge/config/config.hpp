@@ -32,6 +32,7 @@ struct node_config
     std::optional<std::vector<std::string>> services;
 
     bool dual_stack = true;
+    std::optional<std::uint32_t> proxy_workers;
 
     friend bool operator==(const node_config&, const node_config&) = default;
 };
