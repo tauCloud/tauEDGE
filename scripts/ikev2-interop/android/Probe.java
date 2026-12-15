@@ -1,7 +1,6 @@
 package test.tauedge.ike;
 
 import android.app.Activity;
-import android.content.Intent;
 import android.net.ConnectivityManager;
 import android.net.Ikev2VpnProfile;
 import android.net.LinkProperties;
@@ -19,9 +18,11 @@ import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Arrays;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 // Disposable emulator only. Android's platform VPN owns IKE negotiation, ESP and the IP interface.
 public final class Probe extends Activity {
+    private static final AtomicBoolean started = new AtomicBoolean();
     private static final String TAG = "TauEdgeIKE";
 
     private static IkeKeyIdIdentification identity(String name) {
@@ -88,6 +89,11 @@ public final class Probe extends Activity {
     private void runProbe() {
         VpnManager vpn = getSystemService(VpnManager.class);
         try {
+            try (java.io.InputStream secret = getAssets().open("alice.psk")) {
+                if (vpn.provisionVpnProfile(profile(secret.readAllBytes())) != null) {
+                    throw new IllegalStateException("Missing platform VPN grant on AVD");
+                }
+            }
             for (int round = 1; round <= 2; round++) {
                 vpn.startProvisionedVpnProfileSession();
                 checkTunnel();
@@ -95,39 +101,21 @@ public final class Probe extends Activity {
                 vpn.stopProvisionedVpnProfile();
                 Thread.sleep(1500);
             }
+            vpn.deleteProvisionedVpnProfile();
             Log.i(TAG, "PASS Android platform IKEv2, ESP and reconnect");
         } catch (Exception e) {
             Log.e(TAG, "FAIL Android platform IKEv2", e);
         } finally {
-            vpn.deleteProvisionedVpnProfile();
             finish();
         }
     }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
-        VpnManager vpn = getSystemService(VpnManager.class);
-        try (java.io.InputStream secret = getAssets().open("alice.psk")) {
-            Intent consent = vpn.provisionVpnProfile(profile(secret.readAllBytes()));
-            if (consent == null) {
-                new Thread(this::runProbe).start();
-            } else {
-                startActivityForResult(consent, 1);
-                Log.i(TAG, "Waiting for VPN consent");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "FAIL Android profile setup", e);
-            finish();
-        }
-    }
-
-    @Override protected void onActivityResult(int request, int result, Intent data) {
-        super.onActivityResult(request, result, data);
-        if (request == 1 && result == RESULT_OK) {
+        // Configuration changes during first boot can recreate the activity.
+        // This process owns just one test session and one VPN profile.
+        if (started.compareAndSet(false, true)) {
             new Thread(this::runProbe).start();
-        } else {
-            Log.e(TAG, "FAIL Android VPN consent");
-            finish();
         }
     }
 }

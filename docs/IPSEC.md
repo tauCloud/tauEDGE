@@ -80,9 +80,9 @@ python3 -I scripts/ikev2_native_lab.py /path/to/tauedge /private/tmp/ike-lab --a
 - Windows 和 Android 可用根证书 `ca.cer` 和设备的 `device.p12` 测试证书接入。比对系统实际发送的 IKE 标识、证书和提案。目标参数为 AES-256-CBC、SHA-256、DH 19、ESP HMAC-SHA-256-128，Child 不额外协商 DH。Windows 参数名见 [Microsoft VPNClient 文档](https://learn.microsoft.com/en-us/powershell/module/vpnclient/set-vpnconnectionipsecconfiguration)。若系统强制其他标识或套件，请登记差异，不能绕过身份校验。
 - 分别记录平台及版本、认证方式、分配地址、双向业务包、无关地址拒绝、切网和断线重连。保持会话超过 4 分钟，检查 2 分钟的 Child 换钥与 4 分钟的 IKE 换钥后业务是否连续。测试完毕清除本次测试的身份、根证书和私钥。
 
-已在 macOS 验证证书链、两个 PKCS#12 的密码与完整性、描述文件的 plist 语法和身份引用、节点配置及文件权限。以上检查不代表系统已接受配置或建立 VPN。iOS 27.2 模拟器可加载 VPN 偏好设置，临时签名的测试应用未能启动，未建立隧道。使用 NEVPNManager 管理配置需要 [Personal VPN 权限](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.vpn.api)。iOS、macOS、Windows 和 Android 的原生连接仍需分别验证。
+已在 macOS 验证证书链、两个 PKCS#12 的密码与完整性、描述文件的 plist 语法和身份引用、节点配置及文件权限。以上检查不代表系统已接受配置或建立 VPN。iOS 27.2 模拟器可加载 VPN 偏好设置，临时签名的测试应用未能启动，未建立隧道。使用 NEVPNManager 管理配置需要 [Personal VPN 权限](https://developer.apple.com/documentation/bundleresources/entitlements/com.apple.developer.networking.vpn.api)。iOS、macOS 和 Windows 的原生连接仍待验证。
 
-[Android CI 探针](../scripts/ikev2-interop/android/Probe.java) 通过系统 VpnManager 建立 IKEv2 隧道，要求分配到指定地址，并在断开重连前后各完成三次随机 UDP 往返。[运行脚本](../scripts/ikev2-interop/android/run.sh) 仅使用 Linux CI 预置的 SDK 和许可，在临时 API 35 模拟器中测试，退出时删除本次创建的设备、密钥和新增镜像。重连与不断线的 MOBIKE 切网分别验收。
+[Android CI 探针](../scripts/ikev2-interop/android/Probe.java) 通过系统 VpnManager 建立 IKEv2 隧道，要求分配到指定地址，并在断开重连前后各完成三次随机 UDP 往返。[运行脚本](../scripts/ikev2-interop/android/run.sh) 仅使用 Linux CI 预置的 SDK 和许可，在临时 API 35 模拟器中测试，退出时删除本次创建的设备、密钥和新增镜像。在 Android 15 上使用 PSK、AES-256-GCM、DH 14 和 `pair_route = true`，设备获得 `10.23.0.1`，经隧道访问伙伴 `10.23.0.2:10987`。不间断的 MOBIKE 切网和在线换钥仍需单独验收。
 
 ## 收发报文
 

@@ -30,6 +30,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -802,6 +803,7 @@ type scenario int
 
 const (
 	forwarding scenario = iota
+	idleExpiry
 	rotatePSKs
 	hardDeadline
 	overlapDeadline
@@ -850,7 +852,7 @@ auth=%q
 certificate_path="edge.pem"
 key_path="edge.key"
 `, method)
-	case forwarding:
+	case idleExpiry:
 		config += "idle_timeout=\"2s\"\n"
 	case activeIKEMode:
 		config += "ike_rekey_interval=\"1s\"\n"
@@ -1027,9 +1029,8 @@ address=%q
 			activeDPD(port, alice)
 		case forwarding:
 			exercise(loopback, port, alice, bob)
-			if loopback == "127.0.0.1" {
-				expire(port, alice)
-			}
+		case idleExpiry:
+			expire(port, alice)
 		case rotatePSKs:
 			rotation(port, alice, bob, cmd, events)
 		case hardDeadline:
@@ -1093,6 +1094,7 @@ func main() {
 	defer func() {
 		if err := recover(); err != nil {
 			fmt.Fprintln(os.Stderr, "IKEv2 test failed:", err)
+			debug.PrintStack()
 			os.Exit(1)
 		}
 	}()
@@ -1116,6 +1118,9 @@ func main() {
 	run(os.Args[1], "::1", eapMode)
 	fmt.Println("IKEv2 EAP-TLS 1.3, fragmented records, invalid MSK and cross-family ESP passed")
 	run(os.Args[1], "127.0.0.1", forwarding)
+	// The two-second idle policy belongs only to the expiry test. A busy runner
+	// may pause either end during the multi-stage IPv4 or IPv6 exchange.
+	run(os.Args[1], "127.0.0.1", idleExpiry)
 	fmt.Println("IKEv2 IPv4 loopback passed (PSK, NAT-T, ESP, IKE and Child rekey, retransmissions, DPD, Delete and idle expiry)")
 	if runtime.GOOS != "windows" {
 		run(os.Args[1], "127.0.0.1", rotatePSKs)

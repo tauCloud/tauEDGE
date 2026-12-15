@@ -93,6 +93,8 @@ adb shell getprop ro.build.version.release
 adb shell pm list features | grep android.software.ipsec_tunnels
 adb install --no-incremental lab.apk
 adb shell wm dismiss-keyguard
+# Keep the default network stable while the emulator finishes booting.
+adb shell svc wifi disable
 adb shell appops set --uid test.tauedge.ike ACTIVATE_PLATFORM_VPN allow
 adb shell appops get --uid test.tauedge.ike ACTIVATE_PLATFORM_VPN
 "$node" run -c node.toml >node.log 2>&1 &
@@ -107,38 +109,12 @@ adb logcat -c
 adb shell am start -n test.tauedge.ike/.Probe
 for i in {1..80}; do
     adb logcat -d -s TauEdgeIKE:I >result.log
+    if grep -q 'FAIL Android' result.log; then break; fi
     if grep -q 'PASS Android' result.log; then
         cat result.log
+        test "$(grep -c 'UDP challenge round .* passed' result.log)" -eq 2
         test "$(grep -c 'authenticated ESP challenge echoed' partner.log)" -eq 6
         exit 0
-    fi
-    if grep -q 'FAIL Android' result.log; then break; fi
-    # Only the disposable AVD's system VPN dialog for this exact test app.
-    if [[ -z ${confirmed:-} ]] && grep -q 'Waiting for VPN consent' result.log; then
-        adb shell uiautomator dump /sdcard/dialog.xml >/dev/null
-        adb exec-out cat /sdcard/dialog.xml >dialog.xml
-        if point=$(python3 -I - <<'PYTHON'
-import re
-import xml.etree.ElementTree as ET
-nodes = ET.parse("dialog.xml").findall(".//node[@package='com.android.vpndialogs']")
-if not any("tauEDGE IKEv2 lab" in n.get("text", "") for n in nodes):
-    raise SystemExit(1)
-for node in nodes:
-    if node.get("resource-id") == "android:id/button1" and node.get("enabled") == "true":
-        left, top, right, bottom = map(int, re.findall(r"\d+", node.get("bounds")))
-        print((left + right) // 2, (top + bottom) // 2)
-        break
-else:
-    raise SystemExit(1)
-PYTHON
-        ); then
-            read -r x y <<<"$point"
-            adb shell input tap "$x" "$y"
-            confirmed=yes
-        elif ((i > 5)); then
-            echo "No matching system VPN prompt"
-            break
-        fi
     fi
     sleep 1
 done
