@@ -26,6 +26,7 @@ enum class child_notify : std::uint16_t
 };
 
 std::vector<std::byte> host_selector(std::span<const std::byte> ip);
+std::vector<std::byte> responder_selector(const first_child_policy& policy);
 void validate(const first_child_policy& policy);
 
 std::expected<child_selection, child_notify> select_child(

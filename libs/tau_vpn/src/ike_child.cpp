@@ -213,6 +213,19 @@ std::vector<std::byte> wire::host_selector(bytes ip)
     return selector(ip);
 }
 
+std::vector<std::byte> wire::responder_selector(const first_child_policy& policy)
+{
+    if (!policy.pair_route)
+    {
+        return selector(policy.responder_ip);
+    }
+    // Android 15 rejects a route with identical start and end addresses.
+    const auto [first, last] = std::minmax(policy.initiator_ip, policy.responder_ip);
+    auto result = selector(first);
+    std::ranges::copy(last, result.begin() + 12 + first.size());
+    return result;
+}
+
 void wire::validate(const first_child_policy& policy)
 {
     if ((policy.cipher != cipher_suite::aes_128 && policy.cipher != cipher_suite::aes_256
@@ -222,6 +235,23 @@ void wire::validate(const first_child_policy& policy)
         || !unicast(policy.initiator_ip) || !unicast(policy.responder_ip))
     {
         throw std::invalid_argument("invalid IKEv2 first Child SA policy");
+    }
+    if (policy.pair_route)
+    {
+        const auto [first, last] = std::minmax(policy.initiator_ip, policy.responder_ip);
+        auto next = first;
+        for (auto it = next.rbegin(); it != next.rend(); ++it)
+        {
+            *it = static_cast<std::byte>(std::to_integer<unsigned>(*it) + 1U);
+            if (*it != std::byte{})
+            {
+                break;
+            }
+        }
+        if (next != last)
+        {
+            throw std::invalid_argument("IKEv2 pair_route requires consecutive peer addresses");
+        }
     }
 }
 
@@ -246,7 +276,7 @@ std::expected<wire::child_selection, wire::child_notify> wire::select_child(
         choice->peer_spi,
         std::move(choice->response),
         selector(policy->initiator_ip),
-        selector(policy->responder_ip)
+        responder_selector(*policy)
     };
     if (configuration)
     {
@@ -255,7 +285,8 @@ std::expected<wire::child_selection, wire::child_notify> wire::select_child(
         {
             return std::unexpected(child_notify::internal_address_failure);
         }
-        if (!includes_host(tsi, policy->initiator_ip) || !includes_host(tsr, policy->responder_ip))
+        if (!includes_host(tsi, policy->initiator_ip) || !includes_host(tsr, policy->responder_ip)
+            || (policy->pair_route && !includes_host(tsr, policy->initiator_ip)))
         {
             return std::unexpected(child_notify::ts_unacceptable);
         }

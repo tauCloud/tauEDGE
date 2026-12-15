@@ -73,6 +73,8 @@ struct first_child_policy
     std::vector<std::byte> responder_ip;
     bool mobike = false;
     bool partner_dns = false;
+    /// Advertise both adjacent hosts in TSr. ESP still admits only the exact source and destination.
+    bool pair_route = false;
 };
 
 enum class child_send_error

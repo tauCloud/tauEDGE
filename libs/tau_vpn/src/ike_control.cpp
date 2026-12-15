@@ -254,7 +254,7 @@ std::span<const std::byte> psk_responder::request_child_rekey(std::uint32_t inbo
         return {};
     }
     // TSi and TSr are relative to the initiator of this exchange, not IKE_SA_INIT.
-    const auto tsi = wire::host_selector(policy_->responder_ip);
+    const auto tsi = wire::responder_selector(*policy_);
     const auto tsr = wire::host_selector(policy_->initiator_ip);
     const auto proposal = wire::child_offer(policy_->cipher, inbound_spi);
     std::array<std::byte, 8> notify{};

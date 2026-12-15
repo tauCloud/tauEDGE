@@ -163,7 +163,8 @@ struct ikev2_server::state
             device.address,
             config.peers[device.partner].address,
             config.mobike,
-            config.partner_dns
+            config.partner_dns,
+            device.pair_route
         };
     }
 

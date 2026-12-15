@@ -24,6 +24,7 @@ python3 -c 'import secrets; open("bob.psk","x").write(secrets.token_hex(32)+"\n"
 - `psk_file` 相对声明它的配置文件解析。去掉一处行尾换行后，按原始 32 至 256 字节使用，不解码十六进制文本，不允许内嵌换行或 NUL。原路径更新后，用 `SIGHUP` 或已签名的本机管理重载请求生效。任一密钥无效、重复或占用另一设备当前的密钥，整次更新失败。成功轮换会清理未完成的握手和换钥设备的旧会话，其余设备保留会话和回放窗。修改路径、监听、身份、设备表或其他 IKE 配置均须重启。
 - `cipher` 默认 `"aes-gcm"`，另支持 `"chacha20-poly1305"` 和 `"aes-cbc-sha256"`。AES 使用 `aes_bits` 选择 128 或 256 位，ChaCha20 使用 256 位，省略 `aes_bits`。节点为 IKE 和 ESP 配置同一套件，不自动降级。`mtu` 为内层包上限，范围 1280 至 65467，CBC 上限为 65450。示例使用 256 位和 1400 字节。待认证握手保留 15 秒，每个源 IP 最多 8 个，节点共 64 个。初始交换按每秒 16 次补充、突发 64 次限流。IKE 数据最多 8192 字节，不含零标记。
 - `mobike = true` 启用 [RFC 4555](https://www.rfc-editor.org/rfc/rfc4555.html) 的对端地址更新，默认关闭。双方在认证阶段协商后，节点只接受已认证的 `UPDATE_SA_ADDRESSES`。切换前通过候选地址发送独立的 `COOKIE2` 探测，最多发送四次，收到来自该路径的正确应答才切换。验证期间原路径继续转发。支持 IPv4 与 IPv6 间切换，仍使用 UDP 封装。一次只处理一条候选路径，不主动发布其他地址。
+- Android 15 系统 VPN 在安装起止地址相同的路由时会报 `Invalid range`。仅在对应的 `[[ikev2.peers]]` 中设置 `pair_route = true`，并给两个伙伴分配同一地址族中数值连续的地址，例如 `10.23.0.1` 和 `10.23.0.2`。节点会在 TSr 中返回这两个地址的闭区间，TSi 仍限定为客户端自身。两地址不连续时节点拒绝加载配置。ESP 和账号网继续逐包检查固定的源、目的及配对关系，不能通过此项转发到第三个地址。默认关闭。
 - 客户端请求内部地址和掩码时，IPv4 返回 /32，IPv6 返回 /128。若指定伙伴确实提供 DNS，可设置 `partner_dns = true`，客户端请求同族 DNS 时会收到伙伴的隧道地址。默认关闭。此选项不启动解析器，也不放宽流量选择器。
 - `ike_rekey_interval = "45m"` 可选。节点使用新 SPI、随机数和 ECP-256 发起 IKE 换钥，间隔至少 1 秒且短于 `lifetime`。成功后节点成为新 SA 的发起方，双方的请求编号重新从零开始，ESP 仍保留原有序号和回放窗口。旧 IKE SA 的删除在原来的加密通道中完成。连续两次成功换钥至少间隔 15 秒。
 - `child_rekey_interval = "30m"` 可选。启用后节点主动发起 Child SA 换钥，间隔至少 1 秒且短于 `lifetime`。一次只发起一项交换。节点验证响应中的 SPI、套件和方向相反的选择器，成功后请求删除旧 SA。超时以同一密文退避重试，五次发送后仍无应答则需要重新认证。换钥不会延长身份认证期限。
@@ -63,7 +64,7 @@ certificate_path = "keys/phone.pem"
 - `auth` 默认为 `"psk"`。选择 `"certificate"` 后，双方发送 X.509 CERT，使用 [RFC 7427](https://datatracker.ietf.org/doc/html/rfc7427#appendix-A.3.2) 方法 14、ECDSA P-256 和 SHA-256。在 INIT 声明签名哈希算法时必须包含 SHA-256。省略该通知的对端使用 [RFC 4754](https://www.rfc-editor.org/rfc/rfc4754.html) 方法 9，签名为两个 32 字节大端整数，仍使用相同的 P-256、SHA-256 和叶证书校验。每个文件只放一张有效的 PEM 叶证书，DER 上限 4096 字节。服务端使用匹配的未加密 PEM 私钥。每台设备必须使用不同的密钥，不能与服务端共用。固定整张设备叶证书，不接受其他 CA 签发的替代证书。更换证书需重启，原路径证书发生变化时在线重载会被拒绝。
 - 改为 `auth = "eap-tls"` 时，服务端仍用签名证明身份。客户端在 EAP-TLS 内提交固定的设备证书。支持 TLS 1.3、分片、受保护成功指示和[密钥导出](https://www.rfc-editor.org/rfc/rfc9190.html#section-2.3)，禁用会话恢复。每个 TLS 片段组最多 64 KiB，一次认证最多 128 个 IKE_AUTH 请求。按 [RFC 7296 §2.16](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.16) 验证 MSK 生成的最后一次 AUTH 后才安装 ESP。此模式不接受账号口令。TLS 导出适配器在完整版 VPN 服务内使用 PACE 依赖的 OpenSSL 3。
 - 为兼容密码型客户端，可选 `auth = "eap-mschapv2"`。保留服务端证书、私钥和 `id_type = "fqdn"`，设备改用独立的 `password_file`，不要同时设置设备证书或 PSK。EAP 用户名须与设备的 `key_id` 完全相同。密码文件只含一行 32 至 256 字节可打印 ASCII（不含空格），建议使用独立随机值，变更后重启。客户端必须校验网关证书和域名。该兼容模式使用 [RFC 2759](https://www.rfc-editor.org/rfc/rfc2759.html) 和 [RFC 3079](https://www.rfc-editor.org/rfc/rfc3079.html) 的旧算法，仅在独立 OpenSSL 上下文加载 legacy 模块。模块不可用时配置检查失败。新部署优先选用双向证书或 EAP-TLS。
-- 可在首个 IKE_AUTH 的 SA 前发送 [CFG_REQUEST](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.15)。请求包含设备对应的地址族时，CFG_REPLY 返回预配置的唯一 IPv4 地址或 IPv6 地址和 /128 前缀。地址提示不能覆盖授权。支持从包含这对主机、覆盖全部端口和协议的候选范围中缩小选择器。仅在明确设置 `partner_dns` 后返回伙伴地址作为 DNS，不分配额外子网。
+- 可在首个 IKE_AUTH 的 SA 前或 TSr 后发送 [CFG_REQUEST](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.15)。请求包含设备对应的地址族时，CFG_REPLY 返回预配置的唯一 IPv4 地址或 IPv6 地址和 /128 前缀。地址提示不能覆盖授权。支持从包含这对主机、覆盖全部端口和协议的候选范围中缩小选择器。仅在明确设置 `partner_dns` 后返回伙伴地址作为 DNS，不分配额外子网。
 
 ## 原生客户端验收
 
@@ -122,13 +123,13 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 ```
 
 - 只支持隧道模式。地址为网络字节序的 4 或 16 字节，必须同族且不同。拒绝未指定地址、回环、组播和映射的 IPv4 地址等。ESP SPI 各为 256 至 0xffffffff，调用方保证本端入站 SPI 在有效期内唯一。请求携带发起方的入站 SPI，响应填写响应方的入站 SPI。`initiator_spi` 为 0 时，从已验证身份的请求中读取该值，仍会拒绝报文中小于 256 的 SPI。非零时必须精确匹配。两方向分别使用独立密钥。
-- ESP 选择首个包含以下变换且 SPI 符合策略的提案，要求策略指定的套件和 `NO_ESN`。使用所选提案的发起方 SPI，回复本端分配的 SPI。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，TSi、TSr 在没有地址请求时各须精确匹配一个主机，起止地址相等，协议为 0，端口为 0 到 65535。带 CFG_REQUEST 时可以提交多个候选范围，最终仍仅允许这两个主机。选择器不匹配返回 `TS_UNACCEPTABLE`。
+- ESP 选择首个包含以下变换且 SPI 符合策略的提案，要求策略指定的套件和 `NO_ESN`。使用所选提案的发起方 SPI，回复本端分配的 SPI。密钥位数可与 IKE SA 不同。未配置策略或提案不匹配时，返回 `NO_PROPOSAL_CHOSEN`。按 [RFC 7296 §3.13](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.13)，没有地址请求时，TSi、TSr 各须精确匹配配置的选择器，默认起止地址相等，启用 `pair_route` 时 TSr 覆盖相邻的两个地址，协议为 0，端口为 0 到 65535。带 CFG_REQUEST 时可以提交多个候选范围，最终仍仅允许这两个主机。选择器不匹配返回 `TS_UNACCEPTABLE`。
 - 身份和策略均通过时，响应中附带选中的 `SA, TSi, TSr`。首次安装后，逐字节重传只取回缓存，不重置序号或回放窗。`seal_ip(packet)` 检查响应方到发起方的地址后封装 ESP，`open_ip(packet)` 验证 ESP 和回放窗，再核对内层协议及发起方到响应方的地址。收发均只接受直接承载 TCP、UDP 或 ICMP 的未分片 IP 报文，拒绝 IPv4 选项和 IPv6 扩展头。检查 IP 长度、IPv4 头校验和及基本传输层长度，传输层校验和留给协议栈。
 - `open_ip` 遇到无效输入返回空值。`seal_ip` 返回 `not_established`、`invalid_packet`、`packet_too_large` 或 `rekey_required` 时不得发送。调用方控制实际路径 MTU、有效期和流量上限。对端应在出站序号耗尽前主动发起换钥。
 
 ## ESP Child SA 在线换钥
 
-`respond_rekey(request, new_inbound_spi)` 接受已认证的原发起方发来的 `CREATE_CHILD_SA`。按 [RFC 7296 §1.3.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.3.3) 处理 `N(REKEY_SA), SA, Ni, TSi, TSr`，不进行额外 DH。通知携带发起方旧的入站 ESP SPI，提案需提供不同的新 SPI。沿用协商的算法和单主机选择器，不能扩大授权范围。错误 SPI、不可用提案和选择器不匹配不会替换旧密钥。
+`respond_rekey(request, new_inbound_spi)` 接受已认证的原发起方发来的 `CREATE_CHILD_SA`。按 [RFC 7296 §1.3.3](https://www.rfc-editor.org/rfc/rfc7296.html#section-1.3.3) 处理 `N(REKEY_SA), SA, Ni, TSi, TSr`，不进行额外 DH。通知携带发起方旧的入站 ESP SPI，提案需提供不同的新 SPI。沿用协商的算法和流量选择器，不能扩大授权范围。错误 SPI、不可用提案和选择器不匹配不会替换旧密钥。
 
 - 节点为新入站方向分配未使用的 SPI，生成 32 字节随机数，使用本次交换的两份新随机数和原 IKE SA 的 `SK_d` 派生两方向密钥。消息 ID 与 `INFORMATIONAL` 共用，重传返回原响应，不重装密钥或重置回放窗。
 - 按 [RFC 7296 §2.8](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.8) 保留新旧两对 ESP 状态。收到通过验证的新版 ESP、收到旧 Child 删除请求或节点等待 30 秒后，出站使用新密钥。切换后迟到的旧包不能让出站回退。每个方向的旧状态在旧 Child 删除或 30 秒期限到达时释放。

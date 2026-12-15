@@ -32,7 +32,9 @@ The responder checks KEY_ID or FQDN and supports PSK, pinned ECDSA signatures or
 It caches exact retransmissions throughout authentication. By default it
 declines the first Child SA. An explicit
 `first_child_policy` can authorize one tunnel-mode ESP pair for a fixed IPv4 or IPv6 host at each end.
-The cipher suite and both single-host selectors must match. A zero configured initiator SPI
+The cipher suite and selectors must match. By default both selectors name a single host.
+For clients requiring a range, `pair_route` permits TSr to cover the two configured addresses
+only when they are consecutive. ESP still checks the exact source and destination in each direction. A zero configured initiator SPI
 accepts the authenticated peer’s non-reserved SPI. Check `has_child()` before using `seal_ip` and `open_ip`.
 
 Shared listeners can use `pending_identity` as a lookup hint, then `bind_peer` once and verify AUTH.

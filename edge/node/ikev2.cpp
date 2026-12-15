@@ -178,7 +178,8 @@ std::shared_ptr<ikev2_server> prepare(const config::ikev2_config& settings)
              {bytes.begin(), bytes.end()},
              devices.at({peer.account_id, peer.partner}),
              std::move(certificate),
-             std::move(password_tag)}
+             std::move(password_tag),
+             peer.pair_route}
         );
     }
     return std::make_shared<ikev2_server>(std::move(options));

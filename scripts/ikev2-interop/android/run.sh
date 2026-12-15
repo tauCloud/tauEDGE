@@ -57,6 +57,7 @@ device_id="phone"
 key_id="alice"
 psk_file="assets/alice.psk"
 partner="peer"
+pair_route=true
 address="10.23.0.1"
 [[ikev2.peers]]
 account_id="lab"

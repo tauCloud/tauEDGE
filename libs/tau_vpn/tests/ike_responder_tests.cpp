@@ -686,6 +686,60 @@ void check_rejection(bytes proposal, bytes source, bytes destination, bytes expe
     CHECK_FALSE(server.has_child());
 }
 
+TEST_CASE("IKEv2 pair route: negotiate only the two adjacent hosts without loosening ESP checks")
+{
+    auto policy = ipv4_policy;
+    policy.pair_route = true;
+    auto invalid = policy;
+    invalid.responder_ip.back() = std::byte{3};
+    CHECK_THROWS_AS(psk_responder(aes_gcm_16::aes_128, spi_r, peer, invalid), std::invalid_argument);
+    const auto cp = hex("0100000000010000");
+    const auto any = hex("01000000070000100000ffff00000000ffffffff");
+    const auto pair = hex("01000000070000100000ffff0a0000010a000002");
+    for (const bool offered : {false, true})
+    {
+        psk_responder server(aes_gcm_16::aes_128, spi_r, peer, policy);
+        const auto client = start_exchange(server);
+        const auto proof = make_psk_auth(psk, {client.request, client.nr(), client.keys.sk_pi, idi});
+        const std::array inner{
+            payload_view{payload_type::idi, idi},
+            payload_view{payload_type::auth, proof},
+            payload_view{payload_type::sa, child},
+            payload_view{payload_type::tsi, any},
+            payload_view{payload_type::tsr, offered ? any : tsr},
+            payload_view{payload_type::configuration, cp}
+        };
+        const auto response = server.respond_auth(sk_sender(client.keys.sk_ei).seal(request_fields, inner).value());
+        REQUIRE(response);
+        const auto clear = open_sk(client.keys.sk_er, response->packet);
+        REQUIRE(clear);
+        const auto& fields = clear->view().payloads;
+        if (!offered)
+        {
+            CHECK_FALSE(server.has_child());
+            REQUIRE(fields.size() == 3);
+            CHECK(std::ranges::equal(fields.back().body, hex("00000026")));
+            continue;
+        }
+        REQUIRE(server.has_child());
+        REQUIRE(fields.size() == 6);
+        CHECK(std::ranges::equal(fields[4].body, tsi));
+        CHECK(std::ranges::equal(fields[5].body, pair));
+        const auto keys = derive_first_child_keys(policy.cipher, client.keys.sk_d, client.ni(), client.nr());
+        tau::vpn::esp::outbound_sa send(policy.responder_spi, keys.initiator_to_responder);
+        auto self = from_initiator;
+        self[19] = std::byte{1};
+        self[11] = std::byte{0xca}; // Recompute the checksum after changing the destination.
+        CHECK_FALSE(server.open_ip(send.seal(self, 4).value()));
+        CHECK(server.open_ip(send.seal(from_initiator, 4).value()) == from_initiator);
+        const auto rekey = server.request_child_rekey(0x10203040);
+        const auto decoded = open_sk(client.keys.sk_er, rekey);
+        REQUIRE(decoded);
+        REQUIRE(decoded->view().payloads.size() == 5);
+        CHECK(std::ranges::equal(decoded->view().payloads[3].body, pair));
+    }
+}
+
 TEST_CASE("IKEv2 configuration: accept one trailing CFG_REQUEST and reject duplicate requests")
 {
     const auto cp = hex("0100000000010000");
