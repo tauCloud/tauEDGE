@@ -395,6 +395,12 @@ jobs:
           interop-bin/sing-box version | head -1
           interop-bin/xray version | head -1
           interop-bin/hysteria version | grep Version
+      - name: Two virtual networks and per-device sing-box subscriptions
+        run: |
+          binary=$(find build -type f -name tauedge -print -quit)
+          export TAUEDGE_BIN="$PWD/$binary"
+          export SING_BOX_BIN="$PWD/interop-bin/sing-box"
+          go test -C scripts/wireguard-interop -mod=readonly -count=1 -timeout 60s -run '^TestEnrollment$' -v .
       - name: Find the last successful release build on this branch for comparison
         if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
         env:

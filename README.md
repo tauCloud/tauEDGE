@@ -13,6 +13,8 @@ To forward encrypted datagrams to an existing VPN server, use the UDP gateway. T
 its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the full CLI. [WireGuard](docs/WIREGUARD.md)
 supports [persistent address leases](docs/WIREGUARD.md#离线维护地址租约) and opt-in
 [userspace TCP/UDP egress and proxy routing](docs/WIREGUARD.md#由节点出网或接入代理链).
+The full CLI on this branch includes [device registration and sing-box subscriptions](docs/ENROLLMENT.md)
+for multiple account-isolated networks. Run `tauedge enroll` for the available actions.
 The experimental [IKEv2 responder](docs/IPSEC.md) authenticates paired devices with PSK, pinned
 certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address updates, active
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).

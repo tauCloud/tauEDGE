@@ -1,0 +1,19 @@
+{
+  "outbounds": [
+    {"type": "selector", "tag": "proxy", "outbounds": ["server-1", "server-2", "server-3"]},
+    {
+      "type": "anytls", "tag": "server-1", "server": "192.0.2.21", "server_port": 443,
+      "password": "replace-1", "tls": {"enabled": true, "server_name": "one.example.org"}
+    },
+    {
+      "type": "vless", "tag": "server-2", "server": "192.0.2.22", "server_port": 443,
+      "uuid": "1e751541-77b9-42ec-aed7-99489df00551",
+      "tls": {"enabled": true, "server_name": "two.example.org"}
+    },
+    {
+      "type": "hysteria2", "tag": "server-3", "server": "192.0.2.23", "server_port": 443,
+      "password": "replace-3", "tls": {"enabled": true, "server_name": "three.example.org"}
+    }
+  ],
+  "route": {"final": "proxy"}
+}

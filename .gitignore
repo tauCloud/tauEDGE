@@ -13,3 +13,8 @@ compile_commands.json
 
 # standalone tau_tun builds (CI and fuzzing)
 build-*/
+
+# Device enrollment state contains private keys and bearer links.
+enrollment-state.json
+enrollment-state.json.lock
+enrollment-state.json.tmp-*

@@ -25,6 +25,8 @@
 #include <edge/core/version.hpp>
 #include <edge/node/node.hpp>
 #ifndef TAUEDGE_GATEWAY_ONLY
+#include "enroll.hpp"
+
 #include <edge/backend/json.hpp>
 #include <edge/node/wireguard.hpp>
 #include <glaze/base64/base64.hpp>
@@ -69,7 +71,8 @@ constexpr std::string_view usage =
                                    merged configuration as TOML)
 )"
 #ifndef TAUEDGE_GATEWAY_ONLY
-    R"(  tauedge check -c <file> --addresses   show the WireGuard address plan as JSON
+    R"(  tauedge enroll <action> <settings.json>  device registration and sing-box profiles (run tauedge enroll for actions)
+  tauedge check -c <file> --addresses   show the WireGuard address plan as JSON
   tauedge leases -c <file> [--init]  refresh offline WireGuard leases, or create a new file with --init
   tauedge generate reality-keypair a REALITY X25519 key pair and a short id (the server's reality.private_key and
                                    short_id; clients configure the public key)
@@ -557,6 +560,18 @@ int main(int argc, char** argv)
     if (arguments.size() == 2 && std::string_view(arguments.front()) == "generate")
     {
         return generate(arguments[1]);
+    }
+    if (!arguments.empty() && std::string_view(arguments.front()) == "enroll")
+    {
+        try
+        {
+            return tau::edge::cli::enroll(arguments.subspan(1));
+        }
+        catch (const std::exception& error)
+        {
+            std::println(stderr, "enrollment: {}", error.what());
+            return 1;
+        }
     }
 #endif
     const auto opts = parse_arguments(arguments);
