@@ -249,6 +249,31 @@ jobs:
         run: |
           xmake f -o build-release -m release -y ${{ matrix.toolchain }}
           xmake build -y tauedge_tun_bench
+      # Reuse the native release objects before the Apple build switches to iOS.
+      - name: Verify release CLI
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
+        shell: bash
+        run: |
+          xmake build -y tauedge
+          binary=$(find build-release -type f \( -name tauedge -o -name tauedge.exe \) -print -quit)
+          test -n "$binary"
+          version=$("$binary" --version | tr -d '\r')
+          echo "$version"
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$version" = "tauedge ${GITHUB_REF_NAME#v}"
+          fi
+          "$binary" check -c examples/gateway.toml
+          "$binary" check -c examples/ikev2.toml
+          mkdir release-cli
+          cp "$binary" release-cli/
+      - name: Collect release CLI
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauedge-${{ runner.os }}-${{ runner.arch }}
+          path: release-cli/
+          if-no-files-found: error
+          retention-days: 7
       - name: TUN engine throughput (POSIX)
         if: runner.os != 'Windows'
         run: |

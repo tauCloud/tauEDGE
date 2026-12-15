@@ -2,7 +2,7 @@
 -- Layout: libs/ holds shared libraries that only depend on PACE and permissive third-party code;
 -- edge/ holds tauEDGE-only logic (tauedge_core); apps/ holds the executables.
 set_project("tauedge")
-set_version("0.1.0")
+set_version("0.1.0-alpha.1")
 set_xmakever("3.0.0")
 
 add_rules("mode.debug", "mode.release", "mode.releasedbg")

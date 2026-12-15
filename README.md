@@ -1,5 +1,9 @@
 # tauEDGE
 
+**0.1.0-alpha.1** is a preview for testing. Start with the loopback [gateway example](examples/gateway.toml).
+Configuration and APIs may change. The included sample credentials are public. Replace them before using
+any listener outside a private test environment. Native OS IKEv2 client compatibility is still under test.
+
 tauEDGE forwards TCP connections and UDP datagrams to configured upstreams, publishes HTTP services and
 routes TLS by server name. The full build also includes proxy protocols, reverse tunnels, opt-in VPN
 services and a TUN client SDK.
