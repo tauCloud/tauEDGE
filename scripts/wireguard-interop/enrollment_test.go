@@ -29,11 +29,17 @@ type profile struct {
 		Address []string
 		Private string `json:"private_key"`
 		Peers   []struct {
-			Public string `json:"public_key"`
+			Public  string   `json:"public_key"`
+			Allowed []string `json:"allowed_ips"`
 		}
 	}
 	Outbounds []struct{ Tag string }
-	Route     struct{ Rules []struct{ Outbound string } }
+	Route     struct {
+		Rules []struct {
+			Outbound string
+			CIDR     []string `json:"ip_cidr"`
+		}
+	}
 }
 
 func TestEnrollment(t *testing.T) {
@@ -70,7 +76,7 @@ func TestEnrollment(t *testing.T) {
 	settings := func(first, second uint16) string {
 		return fmt.Sprintf(`{"public_url":"https://enroll.example","port":%d,"state_file":"state.json",
         "accounts":[{"id":"alice","capacity":2,"profile":"alice.json","share_tcp_ports":[%d]},{"id":"bob","capacity":1,"profile":"bob.json"}],
-        "networks":[{"tag":"one","subnet":"10.23.0.0/24","server":"127.0.0.1","server_port":%d,"public_key":"%s"},
+        "networks":[{"tag":"one","subnet":"10.23.0.0/24","upstream_routes":["10.77.1.0/24"],"server":"127.0.0.1","server_port":%d,"public_key":"%s"},
         {"tag":"two","subnet":"10.23.1.0/24","server":"127.0.0.1","server_port":%d,"public_key":"%s"}]}`,
 			port, servicePort, first, b64(servers[0].PublicKey().Bytes()), second, b64(servers[1].PublicKey().Bytes()))
 	}
@@ -101,6 +107,9 @@ func TestEnrollment(t *testing.T) {
 		paths[n] = filepath.Join(peerDir, "node.toml")
 		config := prefix + admin("peers", tag)
 		check(t, os.WriteFile(filepath.Join(peerDir, "node.toml"), []byte(config), 0600))
+		if strings.Contains(config, "node_routes") != (n == 0) {
+			t.Fatal("upstream grants must be scoped to the selected network")
+		}
 		nodes[n] = startNode(t, binary, peerDir)
 	}
 	write("settings.json", settings(netip.MustParseAddrPort(nodes[0].address).Port(), netip.MustParseAddrPort(nodes[1].address).Port()))
@@ -190,6 +199,9 @@ func TestEnrollment(t *testing.T) {
 		if len(p.Endpoints) != 2 || p.Endpoints[0].Private == p.Endpoints[1].Private ||
 			p.Route.Rules[offset].Outbound != "tau-vnet-one" || p.Route.Rules[offset+1].Outbound != "tau-vnet-two" {
 			t.Fatal("incomplete device profile")
+		}
+		if strings.Join(p.Endpoints[0].Peers[0].Allowed, ",") != "10.23.0.0/24,10.77.1.0/24" || strings.Join(p.Route.Rules[offset].CIDR, ",") != "10.23.0.0/24,10.77.1.0/24" {
+			t.Fatal("upstream routes missing from client")
 		}
 		if i < 2 && (len(p.Outbounds) != 4 || p.Route.Rules[offset+2].Outbound != "third") || i == 2 && p.Outbounds[0].Tag != "bob" {
 			t.Fatal("account template changed")

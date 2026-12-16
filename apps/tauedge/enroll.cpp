@@ -46,6 +46,7 @@ struct network
     std::string server;
     std::uint16_t server_port = 0;
     std::string public_key;
+    std::vector<std::string> upstream_routes;
 };
 
 struct account
@@ -231,6 +232,19 @@ settings read_settings(const fs::path& file)
             "invalid VPN server"
         );
         (void)key_bytes(net.public_key);
+        require(net.upstream_routes.size() <= 32, "too many upstream routes");
+        for (const auto& route : net.upstream_routes)
+        {
+            const auto prefix = tau::tun::ip_prefix::parse(route);
+            require(
+                prefix && prefix->length == 24 && prefix->address.size() == 4 && prefix->network().to_string() == route
+                    && pools.insert(route).second
+                    && (route.starts_with("10.") || route.starts_with("192.168.")
+                        || (prefix->address.bytes[0] == 172 && prefix->address.bytes[1] >= 16
+                            && prefix->address.bytes[1] <= 31)),
+                "expected distinct private upstream /24 networks"
+            );
+        }
     }
     unsigned total = 0;
     for (auto& user : cfg.accounts)
@@ -404,9 +418,11 @@ std::string profile(const settings& cfg, const account& user, const device& slot
         endpoint.address.push_back(address(net, index) + "/32");
         inbound.push_back(tag);
         endpoint.private_key = slot.private_keys[i];
-        endpoint.peers.push_back({net.server, net.server_port, net.public_key, {net.subnet}});
+        auto destinations = net.upstream_routes;
+        destinations.insert(destinations.begin(), net.subnet);
+        endpoint.peers.push_back({net.server, net.server_port, net.public_key, destinations});
         endpoints.emplace_back(encode(endpoint));
-        rules.insert(rules.begin() + static_cast<std::ptrdiff_t>(i), glz::raw_json{encode(rule{{net.subnet}, tag})});
+        rules.insert(rules.begin() + static_cast<std::ptrdiff_t>(i), glz::raw_json{encode(rule{destinations, tag})});
     }
     // An incoming connection must never fall through to the proxy, or loop
     // back into the same endpoint. Publishing a local service is opt-in.
@@ -458,6 +474,15 @@ void peers(const settings& cfg, const registry& state, std::string_view tag)
                 address(*it, i),
                 public_key(user.devices[i].private_keys[n])
             );
+            if (!it->upstream_routes.empty())
+            {
+                std::println(
+                    "egress_tag = \"wg-{}-{}\"\nnode_routes = {}\n",
+                    id,
+                    device_id(i),
+                    encode(it->upstream_routes)
+                );
+            }
         }
     }
 }

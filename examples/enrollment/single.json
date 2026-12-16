@@ -1,0 +1,20 @@
+{
+  "public_url": "https://join.example.org",
+  "port": 18081,
+  "state_file": "single-state.json",
+  "accounts": [
+    {"id": "alice", "capacity": 8, "profile": "profile.json"},
+    {"id": "bob",   "capacity": 8, "profile": "profile.json"},
+    {"id": "carol", "capacity": 8, "profile": "profile.json"},
+    {"id": "dave",  "capacity": 8, "profile": "profile.json"},
+    {"id": "eve",   "capacity": 8, "profile": "profile.json"}
+  ],
+  "networks": [
+    {
+      "tag": "access", "subnet": "10.77.0.0/24",
+      "upstream_routes": ["10.77.1.0/24", "10.77.2.0/24"],
+      "server": "192.0.2.11", "server_port": 51820,
+      "public_key": "pNNsinwgOqHr4An+QBWVyUjRlRuUdbHthFWv+FefxRw="
+    }
+  ]
+}

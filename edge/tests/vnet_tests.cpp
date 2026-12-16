@@ -537,3 +537,15 @@ TEST_CASE("node egress is explicit, external, bound to one device and subordinat
     client.node_routes = {*ip_prefix::parse("127.0.0.0/8")};
     CHECK_THROWS_AS(switch_table({client, peer}), std::invalid_argument);
 }
+
+TEST_CASE("node egress needs an explicit private grant for upstream networks")
+{
+    auto client = phone;
+    client.node_routes = {*ip_prefix::parse("10.77.1.0/24")};
+    const switch_table table({client, laptop});
+    const auto remote = ip_address::v4(10, 77, 1, 12);
+    CHECK(table.node_egress(0, udp(phone4, remote), false));
+    CHECK(table.node_egress(0, udp(remote, phone4), true));
+    CHECK_FALSE(table.node_egress(0, udp(phone4, ip_address::v4(10, 77, 2, 12)), false));
+    CHECK_FALSE(table.node_egress(1, udp(laptop4, remote), false));
+}

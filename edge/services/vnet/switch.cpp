@@ -99,11 +99,13 @@ switch_table::switch_table(const std::vector<device>& devices)
         for (const auto& network : device.node_routes)
         {
             if (port.node_routes.size() >= 32 || !families.contains(network.address.version)
-                || network != network.network() || (network.length && !external_prefix(network))
+                || network != network.network()
+                || (network.length && !external_prefix(network) && !detail::private_network(network))
                 || std::ranges::any_of(port.node_routes, [&](const auto& prior) { return overlaps(network, prior); }))
             {
                 throw std::invalid_argument(
-                    "vnet: node routes require disjoint external or default prefixes matching a device address family"
+                    "vnet: node routes require disjoint external, private or default prefixes matching a device "
+                    "address family"
                 );
             }
             port.node_routes.push_back(network);
@@ -250,11 +252,16 @@ bool switch_table::node_egress(std::size_t sender, std::span<const std::byte> pa
     const auto owner = lookup(port.account, local);
     // A denied virtual peer, LAN or selected exit must never fall through to a host socket.
     if (!owner || owner->owner != sender || owner->routed || lookup(port.account, remote) || port.uses_exit_for(remote)
-        || !external_prefix({remote, static_cast<std::uint8_t>(remote.size() * 8)}))
+        || !unicast(remote))
     {
         return false;
     }
-    return std::ranges::any_of(port.node_routes, [&](const auto& grant) { return grant.contains(remote); });
+    // A default Internet grant never authorizes private or special-use addresses.
+    const bool external = external_prefix({remote, static_cast<std::uint8_t>(remote.size() * 8)});
+    return std::ranges::any_of(
+        port.node_routes,
+        [&](const auto& grant) { return grant.contains(remote) && (external || detail::private_network(grant)); }
+    );
 }
 
 std::optional<std::size_t> switch_table::forward(std::size_t sender, std::span<const std::byte> packet) const
