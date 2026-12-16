@@ -441,7 +441,19 @@ jobs:
       - name: Build frpc and frps and test both tunnel roles
         run: |
           set -euo pipefail
-          go build -C scripts/h3check -mod=readonly -o "$PWD/interop-bin/h3check" .
+          # Transitive modules are fetched lazily during go build. Retry only
+          # transport failures and keep -mod=readonly and all checksum checks.
+          build_interop_tool() {
+            local attempt log="$RUNNER_TEMP/interop-build.log"
+            for attempt in 1 2 3; do
+              if go build "$@" 2>&1 | tee "$log"; then return 0; fi
+              if [[ "$attempt" == 3 ]] || ! grep -Eiq 'https?://.*(stream error|unexpected EOF|connection reset|TLS handshake timeout|i/o timeout|50[0234] |429 )' "$log"; then
+                return 1
+              fi
+              sleep $((attempt * 5))
+            done
+          }
+          build_interop_tool -C scripts/h3check -mod=readonly -o "$PWD/interop-bin/h3check" .
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           for version in v0.71.0 v0.72.1; do
@@ -469,7 +481,7 @@ jobs:
           print(module["Dir"])
           PY
             )
-            go build -C "$frp_dir" -mod=readonly -tags noweb -o "$PWD/interop-bin/" ./cmd/frpc ./cmd/frps
+            build_interop_tool -C "$frp_dir" -mod=readonly -tags noweb -o "$PWD/interop-bin/" ./cmd/frpc ./cmd/frps
             python3 -I scripts/e2e_frp.py "$binary" interop-bin
           done
       - name: frp stream capacity, reconnect and silent transport loss
