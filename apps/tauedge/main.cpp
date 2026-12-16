@@ -26,6 +26,7 @@
 #include <edge/node/node.hpp>
 #ifndef TAUEDGE_GATEWAY_ONLY
 #include "enroll.hpp"
+#include "vnet.hpp"
 
 #include <edge/backend/json.hpp>
 #include <edge/node/wireguard.hpp>
@@ -72,6 +73,7 @@ constexpr std::string_view usage =
 )"
 #ifndef TAUEDGE_GATEWAY_ONLY
     R"(  tauedge enroll <action> <settings.json>  device registration and sing-box profiles (run tauedge enroll for actions)
+  tauedge vnet serve|join <settings.json>  dynamic account-scoped IP network over TLS
   tauedge check -c <file> --addresses   show the WireGuard address plan as JSON
   tauedge leases -c <file> [--init]  refresh offline WireGuard leases, or create a new file with --init
   tauedge generate reality-keypair a REALITY X25519 key pair and a short id (the server's reality.private_key and
@@ -560,6 +562,18 @@ int main(int argc, char** argv)
     if (arguments.size() == 2 && std::string_view(arguments.front()) == "generate")
     {
         return generate(arguments[1]);
+    }
+    if (!arguments.empty() && std::string_view(arguments.front()) == "vnet")
+    {
+        try
+        {
+            return tau::edge::cli::vnet(arguments.subspan(1));
+        }
+        catch (const std::exception& error)
+        {
+            std::println(stderr, "vnet: {}", error.what());
+            return 1;
+        }
     }
     if (!arguments.empty() && std::string_view(arguments.front()) == "enroll")
     {
