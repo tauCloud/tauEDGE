@@ -484,6 +484,12 @@ outbound = "direct"
                 "anytls-in",
                 [&]() -> pace::task<void>
                 {
+                    const auto initial = server->current();
+                    auto invalid = std::make_shared<config::edge_config>(initial->configuration());
+                    invalid->route->rules->front().lookup = "removed";
+                    const auto rejected = co_await server->apply(invalid);
+                    CHECK_FALSE(rejected.applied);
+                    CHECK(server->current() == initial);
                     auto client = make_node(parse_valid(client_config(
                         std::format(
                             "[[outbound]]\ntag = \"proxy\"\ntype = \"anytls\"\nserver = \"127.0.0.1:{}\"\n"

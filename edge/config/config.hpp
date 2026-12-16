@@ -481,7 +481,8 @@ struct outbound_config
     /// Direct, block, proxy, selector, urltest or a Linux wireguard/ipsec VPN link.
     std::string type;
 
-    // ---- dialing: direct, socks, http (without detour) ----
+    // ---- dialing: direct, socks, http (without detour), wireguard, ipsec ----
+    /// System VPN outbounds require a specific Linux interface, with an optional explicit mark.
     /// The interface sockets leave through, whatever the routing table says. "auto" follows the system's default
     /// interface across network changes (the default for direct with a TUN inbound); "none" binds nothing.
     std::optional<std::string> bind_interface;

@@ -8,7 +8,7 @@ target("tauedge_core")
         add_files("core/inbound/tcp_inbound.cpp")
         add_files("core/outbound/block.cpp", "core/outbound/direct.cpp", "core/outbound/registry.cpp",
                   "core/outbound/selector.cpp", "core/outbound/urltest.cpp", "core/outbound/proxy_io.cpp",
-                  "core/outbound/tls.cpp")
+                  "core/outbound/tls.cpp", "core/outbound/vpn.cpp")
         add_files("node/build.cpp", "node/control.cpp", "node/credentials.cpp", "node/listeners.cpp", "node/management.cpp", "node/node.cpp", "node/pipeline.cpp")
         add_deps("tauedge_addresses", "tau_transfer_core", {public = true})
     else

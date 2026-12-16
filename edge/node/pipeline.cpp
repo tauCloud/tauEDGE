@@ -455,7 +455,6 @@ void pipeline::build(problems* found)
                 {
                     outbounds_.emplace<block_outbound>(entry.tag);
                 }
-#ifndef TAUEDGE_GATEWAY_ONLY
                 else if (entry.type == "wireguard" || entry.type == "ipsec")
                 {
                     auto options = vpn_options(entry.type, entry.bind_interface.value_or(""), !list);
@@ -466,6 +465,7 @@ void pipeline::build(problems* found)
                     options.egress.mark = entry.routing_mark;
                     outbounds_.emplace<direct_outbound>(entry.tag, std::move(options));
                 }
+#ifndef TAUEDGE_GATEWAY_ONLY
                 else if (entry.type == "socks")
                 {
                     outbounds_.emplace<socks_outbound>(entry.tag, make_socks_options(entry), detour_of(entry));
@@ -616,19 +616,19 @@ void pipeline::build(problems* found)
         {
             entry.outbound->set_name_resolver(dns_.get());
         }
-#ifndef TAUEDGE_GATEWAY_ONLY
         for (auto* entry : outbounds_.all())
         {
             if (auto* vpn = dynamic_cast<direct_outbound*>(entry); vpn && vpn->options().require_configured_dns)
             {
                 vpn->set_name_resolver(dns_.get());
             }
+#ifndef TAUEDGE_GATEWAY_ONLY
             if (auto* hysteria2 = dynamic_cast<hysteria2_outbound*>(entry))
             {
                 hysteria2->set_name_resolver(dns_.get());
             }
-        }
 #endif
+        }
     }
 
     // ---- the TUN inbound's dns_hijack upstreams ----------------------------------------------------------------

@@ -49,7 +49,7 @@ constexpr std::string_view known_inbound_types[] = {
 };
 constexpr std::string_view known_outbound_types[] =
     {"direct", "block", "socks", "http", "anytls", "vless", "hysteria2", "selector", "urltest", "wireguard", "ipsec"};
-constexpr std::string_view gateway_outbound_types[] = {"direct", "block", "selector", "urltest"};
+constexpr std::string_view gateway_outbound_types[] = {"direct", "block", "selector", "urltest", "wireguard", "ipsec"};
 constexpr std::string_view known_dns_modes[] = {"global", "split"};
 constexpr std::string_view known_managed[] = {"users", "limits", "routes"};
 constexpr std::string_view known_levels[] = {"debug", "info", "warn", "error"};

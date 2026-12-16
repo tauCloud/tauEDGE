@@ -4,6 +4,7 @@ Use the xmake target `tau_transfer` for the proxy and VPN libraries together, or
 
 | Header under `tau/transfer/` | Contract |
 |---|---|
+| `capabilities.hpp` | `describe(type)` declares dial, accept, reverse-open and payload support. An IP tunnel or a full-duplex stream alone grants no reverse-open capability. |
 | `stream.hpp` | `stream` satisfies `pace::byte_stream`. Use `make_stream` to wrap a concrete stream once. |
 | `datagram.hpp` | `datagram_session<Peer>` names the peer on each message. Protocol and node addresses retain their own representations. |
 | `packet.hpp` | `packet` owns bytes. The synchronous `packet_route` callback borrows a decrypted IP packet and maps an authenticated ingress index to an optional destination index. |
