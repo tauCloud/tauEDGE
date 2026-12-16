@@ -10,6 +10,7 @@
 #include <edge/core/outbound/block.hpp>
 #include <edge/core/outbound/selector.hpp>
 #include <edge/core/outbound/urltest.hpp>
+#include <edge/core/outbound/vpn.hpp>
 #include <edge/node/build.hpp>
 #include <edge/node/pipeline.hpp>
 
@@ -455,6 +456,16 @@ void pipeline::build(problems* found)
                     outbounds_.emplace<block_outbound>(entry.tag);
                 }
 #ifndef TAUEDGE_GATEWAY_ONLY
+                else if (entry.type == "wireguard" || entry.type == "ipsec")
+                {
+                    auto options = vpn_options(entry.type, entry.bind_interface.value_or(""), !list);
+                    if (entry.connect_timeout)
+                    {
+                        options.connect_timeout = config::parse_duration(*entry.connect_timeout).value();
+                    }
+                    options.egress.mark = entry.routing_mark;
+                    outbounds_.emplace<direct_outbound>(entry.tag, std::move(options));
+                }
                 else if (entry.type == "socks")
                 {
                     outbounds_.emplace<socks_outbound>(entry.tag, make_socks_options(entry), detour_of(entry));
@@ -608,6 +619,10 @@ void pipeline::build(problems* found)
 #ifndef TAUEDGE_GATEWAY_ONLY
         for (auto* entry : outbounds_.all())
         {
+            if (auto* vpn = dynamic_cast<direct_outbound*>(entry); vpn && vpn->options().require_configured_dns)
+            {
+                vpn->set_name_resolver(dns_.get());
+            }
             if (auto* hysteria2 = dynamic_cast<hysteria2_outbound*>(entry))
             {
                 hysteria2->set_name_resolver(dns_.get());

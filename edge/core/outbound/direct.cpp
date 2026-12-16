@@ -219,6 +219,7 @@ public:
         , names_(names)
         , strategy_(options.domain_strategy)
         , fixed_(std::move(fixed))
+        , configured_only_(options.require_configured_dns)
     {
     }
 
@@ -342,7 +343,7 @@ private:
         {
             co_return host;
         }
-        if (host.empty())
+        if (host.empty() || (configured_only_ && !names_))
         {
             co_return std::nullopt;
         }
@@ -456,6 +457,7 @@ private:
     resolver* names_;
     std::optional<query_strategy> strategy_;
     std::optional<target> fixed_;
+    bool configured_only_;
     std::optional<std::string> resolved_;
     bool closed_ = false;
     std::optional<pace::dns::resolver> resolver_;
@@ -514,10 +516,15 @@ pace::task<std::unique_ptr<stream>> direct_outbound::connect(const session_meta&
     }
     // One snapshot per connection: a concurrent set_egress() affects the next connection, never half of this one.
     const auto egress = this->egress();
+    auto* names = name_resolver();
+    if (options_.require_configured_dns && !names && !detail::is_numeric_host(host))
+    {
+        throw std::system_error(std::make_error_code(std::errc::host_unreachable), "VPN requires configured DNS");
+    }
     pace::client_options options{.transport = connect_options_for(*egress)};
     auto connection = co_await pace::with_deadline(
         pace::deadline::after(options_.connect_timeout),
-        connect_tcp(std::move(host), port, std::move(options), name_resolver(), options_.domain_strategy)
+        connect_tcp(std::move(host), port, std::move(options), names, options_.domain_strategy)
     );
     try
     {

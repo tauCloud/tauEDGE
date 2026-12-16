@@ -478,7 +478,7 @@ struct outbound_tls_config
 struct outbound_config
 {
     std::string tag;
-    /// "direct", "block", "socks", "http", "anytls", "vless", "hysteria2", "selector" or "urltest".
+    /// Direct, block, proxy, selector, urltest or a Linux wireguard/ipsec VPN link.
     std::string type;
 
     // ---- dialing: direct, socks, http (without detour) ----

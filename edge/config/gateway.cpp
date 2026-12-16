@@ -75,7 +75,7 @@ void check_health(std::vector<problem>& out, const std::string& path, const upst
         if (!can_probe)
         {
             out.push_back(
-                {path + ".health_interval", "direct TCP probes cannot run with proxy outbounds or a tun inbound"}
+                {path + ".health_interval", "direct TCP probes cannot run with proxy/VPN outbounds or a tun inbound"}
             );
         }
     }
@@ -293,7 +293,10 @@ void check_gateway(std::vector<problem>& out, const edge_config& config)
 {
     const bool proxy = has_proxy_egress(config);
     const bool tun = std::ranges::find(config.inbound, "tun", &inbound_config::type) != config.inbound.end();
-    const auto groups = check_groups(out, config, !proxy && !tun);
+    const bool vpn = config.outbound && std::ranges::any_of(
+        *config.outbound, [](const auto& entry) { return entry.type == "wireguard" || entry.type == "ipsec"; }
+    );
+    const auto groups = check_groups(out, config, !proxy && !tun && !vpn);
     const bool override_destination = config.route && config.route->sniff_override_destination.value_or(false);
     for (std::size_t i = 0; i < config.inbound.size(); ++i)
     {

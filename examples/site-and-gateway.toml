@@ -1,0 +1,49 @@
+# Loopback demo. Replace both the test credentials and the test certificates.
+[node]
+id = "site-gateway"
+services = ["gateway", "proxy"]
+
+[[inbound]]
+tag = "front"
+type = "tls_passthrough"
+listen = "127.0.0.1:18443"
+routes = [
+    { host = "localhost", target = "127.0.0.1:18444" },
+    { host = "proxy.example.org", target = "127.0.0.1:18445" },
+]
+
+[[inbound]]
+tag = "site"
+type = "reverse_proxy"
+listen = "127.0.0.1:18444"
+target = "127.0.0.1:8080"
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+alpn = ["http/1.1"]
+
+[[inbound]]
+tag = "proxy"
+type = "anytls"
+listen = "127.0.0.1:18445"
+users = [{name = "alice", password = "change-me-tcp"}]
+
+[inbound.tls]
+# Use a certificate covering proxy.example.org in a deployment.
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+
+[[inbound]]
+tag = "quic"
+type = "hysteria2"
+listen = "127.0.0.1:18443/udp"
+users = [{name = "alice", password = "change-me-udp"}]
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+
+[[outbound]]
+tag = "direct"
+type = "direct"

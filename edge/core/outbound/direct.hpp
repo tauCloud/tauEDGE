@@ -52,6 +52,8 @@ struct direct_options
     resolver* name_resolver = nullptr;
     /// With name_resolver: the strategy passed to it (sing-box `domain_strategy`); nothing uses the resolver's own.
     std::optional<query_strategy> domain_strategy{};
+    /// VPNs must not silently resolve names through an unbound system socket.
+    bool require_configured_dns = false;
 };
 
 /// Connects straight to the destination from this host. TCP names resolve through PACE's resolver (or

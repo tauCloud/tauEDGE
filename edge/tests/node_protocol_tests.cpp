@@ -461,8 +461,23 @@ TEST_CASE("node: an anytls server node and a client node chained through mixed")
             const auto udp_echo = start_udp_echo(io);
             auto server = make_node(parse_valid(server_config(
                 "[[inbound]]\ntag = \"anytls-in\"\ntype = \"anytls\"\nlisten = \"127.0.0.1:0\"\n"
-                "users = [{ name = \"alice\", password = \"alice-secret\" }]\n"
-                + server_tls()
+                "users = [{ name = \"alice\", password = \"alice-secret\", account_id = \"east\" }]\n"
+                + server_tls() + R"(
+[[account]]
+id = "east"
+[[outbound]]
+tag = "deny"
+type = "block"
+[route]
+final = "deny"
+[[route.rules]]
+account_id = ["east"]
+lookup = "east-net"
+[[route.rules]]
+table = "east-net"
+ip_cidr = ["127.0.0.0/8"]
+outbound = "direct"
+)"
             )));
             co_await with_node(
                 *server,

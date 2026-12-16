@@ -66,6 +66,7 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
+          sudo bash scripts/e2e_vpn_outbound.sh "$binary"
       - name: Test
         run: xmake test -v
       - name: Backend, local management and reverse tunnels (POSIX loopback)

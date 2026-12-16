@@ -48,7 +48,7 @@ constexpr std::string_view known_inbound_types[] = {
     "tun"
 };
 constexpr std::string_view known_outbound_types[] =
-    {"direct", "block", "socks", "http", "anytls", "vless", "hysteria2", "selector", "urltest"};
+    {"direct", "block", "socks", "http", "anytls", "vless", "hysteria2", "selector", "urltest", "wireguard", "ipsec"};
 constexpr std::string_view gateway_outbound_types[] = {"direct", "block", "selector", "urltest"};
 constexpr std::string_view known_dns_modes[] = {"global", "split"};
 constexpr std::string_view known_managed[] = {"users", "limits", "routes"};
@@ -306,6 +306,14 @@ void check_outbound(std::vector<problem>& out, const std::string& path, const ou
         out.push_back(
             {path + ".type", std::format("{} outbounds are unavailable in the gateway-only build", outbound.type)}
         );
+    }
+    if (outbound.type == "wireguard" || outbound.type == "ipsec")
+    {
+        const auto name = outbound.bind_interface.value_or("");
+        if (name.empty() || name == "none" || name == "auto" || name.size() > 15 || name.contains('\0'))
+        {
+            out.push_back({path + ".bind_interface", "requires a specific Linux VPN link name"});
+        }
     }
     if (outbound.bind_interface && outbound.bind_interface->empty())
     {

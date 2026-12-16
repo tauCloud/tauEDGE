@@ -14,6 +14,7 @@
 #include <edge/config/config.hpp>
 #include <edge/config/detail/checks.hpp>
 #include <edge/core/detail/route_tables.hpp>
+#include <tau/transfer/capabilities.hpp>
 #include <tau/tun/address.hpp>
 
 namespace tau::edge::config::detail
@@ -322,12 +323,13 @@ struct field_use
 
 void check_outbound_fields(std::vector<problem>& out, const std::string& path, const outbound_config& outbound)
 {
-    const std::vector<std::string_view> dialers = {"direct", "socks", "http", "anytls", "vless", "hysteria2"};
+    const std::vector<std::string_view> dialers =
+        {"direct", "socks", "http", "anytls", "vless", "hysteria2", "wireguard", "ipsec"};
     const std::vector<std::string_view> proxies = {"socks", "http", "anytls", "vless", "hysteria2"};
     const std::vector<std::string_view> groups = {"selector", "urltest"};
     const field_use fields[] = {
-        {"bind_interface", outbound.bind_interface.has_value(), {"direct", "socks", "http"}},
-        {"routing_mark", outbound.routing_mark.has_value(), {"direct", "socks", "http"}},
+        {"bind_interface", outbound.bind_interface.has_value(), {"direct", "socks", "http", "wireguard", "ipsec"}},
+        {"routing_mark", outbound.routing_mark.has_value(), {"direct", "socks", "http", "wireguard", "ipsec"}},
         {"connect_timeout", outbound.connect_timeout.has_value(), dialers},
         {"server", outbound.server.has_value(), proxies},
         {"server_port", outbound.server_port.has_value(), proxies},
@@ -602,7 +604,8 @@ tag_set outbound_tag_set(const edge_config& config)
 
 bool is_proxy_protocol(std::string_view type) noexcept
 {
-    return type == "socks" || type == "http" || contains(protocol_inbound_types, type);
+    const auto caps = transfer::describe(type);
+    return caps.dial && caps.accept && caps.stream && !caps.reverse_open;
 }
 
 bool has_proxy_egress(const edge_config& config)

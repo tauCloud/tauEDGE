@@ -8,6 +8,14 @@
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
 #include <edge/node/build.hpp>
+#include <tau/transfer/capabilities.hpp>
+
+static_assert(tau::transfer::describe("tunnel").reverse_open);
+static_assert(!tau::transfer::describe("anytls").reverse_open);
+static_assert(tau::transfer::describe("wireguard").ip_packet);
+static_assert(tau::transfer::describe("ipsec").dial);
+static_assert(!tau::transfer::describe("mixed").dial);
+static_assert(!tau::transfer::describe("unknown").accept);
 
 using namespace tau::edge::config;
 
@@ -772,4 +780,18 @@ lookup = "lan"
 )"),
         {"route.rules[0].rules[0]"}
     );
+}
+
+TEST_CASE("VPN outbounds require an explicit interface and reject proxy credentials")
+{
+    for (const auto* name : {"wireguard", "ipsec"})
+    {
+        const auto base = std::string("[[outbound]]\ntag = \"private\"\ntype = \"") + name + "\"\n";
+        CHECK(problems_of(base + "bind_interface = \"private0\"\n").empty());
+        for (const auto* extra : {"", "bind_interface = \"none\"\n", "bind_interface = \"auto\"\n"})
+        {
+            check_paths(problems_of(base + extra), {"outbound[0].bind_interface"});
+        }
+        check_paths(problems_of(base + "bind_interface = \"private0\"\npassword = \"no\"\n"), {"outbound[0].password"});
+    }
 }
