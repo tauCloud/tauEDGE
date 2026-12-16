@@ -12,6 +12,7 @@
 #include <span>
 #include <vector>
 
+#include <tau/transfer/packet.hpp>
 #include <tau/vpn/esp.hpp>
 #include <tau/vpn/ike_keys.hpp>
 #include <tau/vpn/ike_sk.hpp>
@@ -235,10 +236,10 @@ public:
     }
 
     /// Responder to initiator. Check the inner IP packet before consuming an ESP sequence number.
-    [[nodiscard]] std::expected<std::vector<std::byte>, child_send_error> seal_ip(std::span<const std::byte> packet);
+    [[nodiscard]] std::expected<transfer::packet, child_send_error> seal_ip(transfer::packet_view packet);
 
     /// Initiator to responder. Authenticate and reject replays before checking the exact inner IP pair.
-    [[nodiscard]] std::optional<std::vector<std::byte>> open_ip(std::span<const std::byte> packet);
+    [[nodiscard]] std::optional<transfer::packet> open_ip(transfer::packet_view packet);
 
 private:
     struct child_pair

@@ -216,7 +216,10 @@ def exercise(api, proxy, target, config):
         path = "/api/v1/users/kick"
         body = json.dumps(PHONE).encode()
         api.request("POST", path, 401, body, sign("POST", path, b"{}"))
-        require(len(api.items("connections")) == 3, "invalid signature changed the active sessions")
+        live = api.items("connections")
+        require(len(live) == 3, "invalid signature changed the active sessions")
+        carriers = {item["connection_id"] for item in live}
+        require(len(carriers) == 3 and min(carriers) > 0, "connections using shared credentials were merged")
         # A missing device means all devices. Malformed selectors must never broaden the cancellation.
         for invalid in ({"account_id": "team", "device_id": None}, {"account_id": None},
                         {"account_id": "team", "device": "phone"}):
@@ -247,7 +250,7 @@ def exercise(api, proxy, target, config):
 
         # Rejected changes must preserve the active generation, including the management listener.
         text = config.read_text(encoding="utf-8")
-        config.write_text(text.replace('final = "direct"', 'final = "missing"'), encoding="utf-8")
+        config.write_text(text.replace('lookup = "team-lan"', 'lookup = "missing"'), encoding="utf-8")
         api.request("POST", "/api/v1/config/reload", 422)
         require(api.status()["generation"] == original, "rejected configuration was published")
         check_echo(*reconnected)
@@ -330,8 +333,18 @@ device_id = "tablet"
 [[outbound]]
 tag = "direct"
 type = "direct"
+[[outbound]]
+tag = "deny"
+type = "block"
 [route]
-final = "direct"
+final = "deny"
+[[route.rules]]
+account_id = ["team"]
+lookup = "team-lan"
+[[route.rules]]
+table = "team-lan"
+ip_cidr = ["127.0.0.1/32"]
+outbound = "direct"
 """, encoding="utf-8")
     with running(binary, root, config) as (api, proxy, proc, log):
         exercise(api, proxy, target, config)

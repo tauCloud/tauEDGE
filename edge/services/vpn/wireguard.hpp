@@ -11,6 +11,7 @@
 #include <vector>
 
 #include <edge/core/outbound.hpp>
+#include <tau/transfer/packet.hpp>
 #include <tau/vpn/wireguard.hpp>
 
 namespace tau::edge::services::vpn
@@ -21,7 +22,7 @@ namespace wg = tau::vpn::wireguard;
 class wireguard
 {
 public:
-    using route = std::function<std::optional<std::size_t>(std::size_t, std::span<const std::byte>)>;
+    using route = transfer::packet_route;
     using address_plan = std::vector<std::vector<std::string>>;
     wireguard(const wg::key& private_key, std::size_t mtu, route forward);
 

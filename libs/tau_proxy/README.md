@@ -3,7 +3,7 @@
 Encrypted proxy protocols for tauCloud projects. The current library implements AnyTLS, VLESS with server-side
 REALITY and Vision, Hysteria 2 and frp v1 with optional yamux. See [the roadmap](../../docs/PLAN.md) for planned protocols and transports.
 
-Depends only on [PACE](https://github.com/TabNahida/PACE). It has no configuration format, no accounts and no
+Uses [tauTransfer](../tau_transfer/README.md) and [PACE](https://github.com/TabNahida/PACE). It has no configuration format, no accounts and no
 routing: callers pass C++ structs and receive callbacks. Namespace `tau::proxy`, xmake target `tau_proxy`.
 
 ## Contents

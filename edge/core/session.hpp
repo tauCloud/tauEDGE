@@ -49,6 +49,8 @@ struct session_meta
     /// Trusted local mapping of (inbound_tag, user). Empty for unmapped and anonymous clients.
     std::string account_id;
     std::string device_id;
+    /// Shared by multiplexed flows on one accepted transport. Zero if unavailable.
+    std::uint64_t connection_id = 0;
 };
 
 /// A process-wide unique session_meta::id, shared by every inbound. Starts at 1.

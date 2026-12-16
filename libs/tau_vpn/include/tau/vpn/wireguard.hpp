@@ -3,14 +3,14 @@
 #include <array>
 #include <chrono>
 #include <memory>
-#include <vector>
 
+#include <tau/transfer/packet.hpp>
 #include <tau/vpn/wireguard_message.hpp>
 
 namespace tau::vpn::wireguard
 {
 using key = std::array<std::byte, 32>;
-using packet = std::vector<std::byte>;
+using transfer::packet;
 
 [[nodiscard]] key public_key(const key& private_key);
 

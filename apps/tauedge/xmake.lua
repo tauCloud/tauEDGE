@@ -5,7 +5,7 @@ target("tauedge")
     add_tests("version", {runargs = "--version", plain = true, pass_outputs = "tauedge 0.1.0-alpha.1\n"})
     local examples = {"gateway", "gateway-pool", "gateway-web"}
     if not has_config("gateway_only") then
-        for _, name in ipairs({"tauedge", "client-tun", "client-proxy", "proxy-access", "server-anytls", "server-vless-reality",
+        for _, name in ipairs({"tauedge", "client-tun", "client-proxy", "proxy-access", "account-routing", "server-anytls", "server-vless-reality",
                               "server-hysteria2", "client-anytls", "client-vless", "client-hysteria2",
                               "tunnel-server", "tunnel-client", "tunnel-udp-server", "tunnel-udp-client",
                               "frp-server", "frp-client", "ikev2"}) do

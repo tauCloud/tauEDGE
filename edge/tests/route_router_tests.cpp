@@ -457,38 +457,105 @@ TEST_CASE("router: hijack-dns answers sniffed DNS from the resolver; other datag
 
 TEST_CASE("router: a UDP association cannot reuse the first peer's route for rejected or differently routed peers")
 {
+    for (const bool named : {false, true})
+    {
+        CAPTURE(named);
+        pace::run(
+            [named](pace::io_context& io) -> pace::task<void>
+            {
+                recording_outbound direct(io, "direct");
+                outbound_table table{{{"direct", &direct}}};
+                auto options = sample_rules();
+                options.sniff.enabled = true;
+                if (named)
+                {
+                    for (auto& rule : options.rules)
+                    {
+                        rule.table = "udp";
+                    }
+                    options.rules.push_back(
+                        {.condition = {.ip_cidr = {"203.0.113.0/24"}}, .action = {.outbound = "direct"}, .table = "udp"}
+                    );
+                    options.rules.push_back({.condition = {.network = {network::udp}}, .lookup = "udp"});
+                }
+                router routing(std::move(options), table.lookup());
+                auto client = std::make_unique<tau::edge::testing::fake_datagram_session>(io);
+                auto& fake = *client;
+                fake.inject({"203.0.113.7", 4000}, to_bytes("first"));
+                fake.inject({"blocked.example", 4000}, to_bytes("reject"));
+                fake.inject({"10.1.1.1", 4000}, to_bytes("different outbound"));
+                if (named)
+                {
+                    fake.inject({"192.0.2.2", 4000}, to_bytes("no match in udp table"));
+                }
+                fake.inject({"203.0.113.8", 5000}, to_bytes("allowed"));
+                fake.inject({"203.0.113.7", 4000}, to_bytes("original"));
+                co_await pace::with_task_group(
+                    {.deadline = pace::deadline::after(3s)},
+                    [&](pace::task_group& group) -> pace::task<void>
+                    {
+                        auto done =
+                            group.spawn(routing.handle_datagram(udp_session("203.0.113.7", 4000), std::move(client)));
+                        for (const std::string_view expected : {"first", "allowed", "original"})
+                        {
+                            const auto echoed = co_await fake.next_sent();
+                            REQUIRE(echoed);
+                            CHECK(tau::edge::testing::to_text(echoed->payload) == expected);
+                        }
+                        fake.close();
+                        co_await std::move(done);
+                    }
+                );
+                CHECK(direct.sessions.size() == 1);
+            }
+        );
+    }
+}
+
+TEST_CASE("router: account-scoped tables use the selected path only and reject a miss")
+{
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
             recording_outbound direct(io, "direct");
-            outbound_table table{{{"direct", &direct}}};
-            auto options = sample_rules();
-            options.sniff.enabled = true;
-            router routing(std::move(options), table.lookup());
-            auto client = std::make_unique<tau::edge::testing::fake_datagram_session>(io);
-            auto& fake = *client;
-            fake.inject({"203.0.113.7", 4000}, to_bytes("first"));
-            fake.inject({"blocked.example", 4000}, to_bytes("reject"));
-            fake.inject({"10.1.1.1", 4000}, to_bytes("different outbound"));
-            fake.inject({"203.0.113.8", 5000}, to_bytes("allowed"));
-            fake.inject({"203.0.113.7", 4000}, to_bytes("original"));
-            co_await pace::with_task_group(
-                {.deadline = pace::deadline::after(3s)},
-                [&](pace::task_group& group) -> pace::task<void>
-                {
-                    auto done =
-                        group.spawn(routing.handle_datagram(udp_session("203.0.113.7", 4000), std::move(client)));
-                    for (const std::string_view expected : {"first", "allowed", "original"})
-                    {
-                        const auto echoed = co_await fake.next_sent();
-                        REQUIRE(echoed);
-                        CHECK(tau::edge::testing::to_text(echoed->payload) == expected);
-                    }
-                    fake.close();
-                    co_await std::move(done);
-                }
-            );
+            recording_outbound east(io, "east");
+            recording_outbound west(io, "west");
+            outbound_table table{{{"direct", &direct}, {"east", &east}, {"west", &west}}};
+            tau::edge::testing::table_resolver names;
+            names.names["nas.home.arpa"] = {"10.77.1.11"};
+            router_options options;
+            options.resolve_destination = true;
+            options.final_outbound = "direct";
+            options.rules = {
+                {.condition = {.ip_cidr = {"10.77.1.0/24"}}, .action = {.outbound = "east"}, .table = "a-lan"},
+                {.condition = {.account_id = {"alice"}}, .lookup = "alice-services"},
+                {.condition = {.account_id = {"bob"}}, .lookup = "b-lan"},
+                {.condition = {.port = {443}}, .table = "alice-services", .lookup = "a-lan"},
+                {.condition = {.ip_cidr = {"10.77.1.0/24"}}, .action = {.outbound = "west"}, .table = "b-lan"},
+            };
+            router routing(std::move(options), table.lookup(), &names);
+            CHECK(routing.outbound_tags() == std::vector<std::string>{"east", "west", "direct"});
+            auto session = tcp_session("nas.home.arpa", 443);
+            session.account_id = "alice"; // An untrusted account string alone must not select a private table.
+            (co_await routing.connect_stream(session, "nas.home.arpa"))->close();
+            CHECK(names.calls == 0);
+            session.user = "authenticated";
+            (co_await routing.connect_stream(session, "nas.home.arpa"))->close();
+            session.account_id = "bob";
+            (co_await routing.connect_stream(session, "nas.home.arpa"))->close();
+            CHECK(names.calls == 2);
+            CHECK(east.sessions.size() == 1);
+            CHECK(west.sessions.size() == 1);
             CHECK(direct.sessions.size() == 1);
+            CHECK(
+                routing.match({.destination_port = 80, .user = "u", .account_id = "alice"}).action
+                == action_type::reject
+            );
+            CHECK(
+                routing.match({.destination_port = 443, .user = "u", .account_id = "alice"}).action
+                == action_type::reject
+            );
+            co_return;
         }
     );
 }

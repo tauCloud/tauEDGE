@@ -371,6 +371,7 @@ pace::task<std::optional<rejected_connection>> server::serve(
         rejected->connection = std::move(connection);
         co_return rejected;
     }
+    from.connection_id = transfer::next_connection_id();
     if (const auto* error = detail::check_flow(*request))
     {
         detail::refuse(*connection, error);
@@ -395,6 +396,7 @@ pace::task<std::optional<rejected_connection>> server::serve(
         rejected->connection = std::move(connection);
         co_return rejected;
     }
+    from.connection_id = transfer::next_connection_id();
     if (const auto* error = detail::check_flow(*request))
     {
         detail::refuse(*connection, error);

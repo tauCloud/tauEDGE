@@ -178,7 +178,7 @@ pace::task<std::unique_ptr<stream>> hysteria2_outbound::connect(const session_me
     const auto until = pace::deadline::after(options_.connect_timeout);
     auto* connection = co_await pace::with_deadline(until, client());
     auto opened = co_await pace::with_deadline(until, connection->connect(std::move(destination)));
-    co_return std::make_unique<detail::from_proxy_stream>(std::move(opened));
+    co_return opened;
 }
 
 pace::task<std::unique_ptr<datagram_session>> hysteria2_outbound::open_datagram(const session_meta& session)

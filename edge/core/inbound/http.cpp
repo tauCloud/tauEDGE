@@ -15,6 +15,7 @@
 #include <edge/core/inbound/detail/protocols.hpp>
 #include <edge/core/inbound/http.hpp>
 #include <edge/core/stream.hpp>
+#include <tau/transfer/connection.hpp>
 
 // The HTTP/1 server parses and validates framing before accept_tunnel() or takeover() hands
 // the connection to the node's session handler.
@@ -32,6 +33,7 @@ struct http_connection
     target source;
     /// The user the last admitted request authenticated as.
     std::string user;
+    std::uint64_t id = transfer::next_connection_id();
 };
 
 /// A tunnel taken from PACE's HTTP/1 server, which first delivers `prefix` (the rewritten request head of a
@@ -220,6 +222,7 @@ pace::task<void> handle_request(
         .transport = network::tcp,
         .source = connection.source,
         .user = connection.user,
+        .connection_id = connection.id,
     };
     if (request.method == "CONNECT")
     {

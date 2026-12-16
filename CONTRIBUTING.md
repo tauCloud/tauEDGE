@@ -13,7 +13,7 @@ OpenSSL license). GPL/LGPL software may only be used as an external test peer, n
 
 | Path | What lives there | May depend on |
 |---|---|---|
-| `libs/tau_<name>/` | Independently built libraries kept in this repository | PACE and permissive third-party code only; never another `tau_*` library, `edge/`, or glaze |
+| `libs/tau_<name>/` | Independently built libraries kept in this repository | PACE and permissive third-party code. Proxy and VPN may use `tau/transfer/`. No other cross-library includes, `edge/` or glaze |
 | `edge/` | tauEDGE-only logic, built as `tauedge_core` | Shared libraries, PACE, glaze; `edge/core` must not include other `edge/` modules |
 | `edge/services/<name>/` | One service, composed by `edge/node` | Its own headers and `edge/core` within `edge/` |
 | `apps/` | Executables and SDKs | Node composition and shared libraries |

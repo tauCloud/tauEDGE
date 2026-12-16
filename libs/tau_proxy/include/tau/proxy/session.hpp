@@ -15,101 +15,16 @@
 #include <utility>
 
 #include <tau/proxy/address.hpp>
+#include <tau/transfer/connection.hpp>
+#include <tau/transfer/datagram.hpp>
+#include <tau/transfer/stream.hpp>
 
 namespace tau::proxy
 {
-/// A type-erased pace::byte_stream: what servers hand out and clients return. It satisfies pace::byte_stream itself.
-class stream
-{
-public:
-    virtual ~stream() = default;
-
-    virtual pace::task<std::size_t> read_some(std::span<std::byte> buffer) = 0;
-    virtual pace::task<void> write_all(std::span<const std::byte> bytes) = 0;
-    virtual pace::task<void> shutdown_write() = 0;
-    virtual void close() noexcept = 0;
-    [[nodiscard]] virtual pace::io_context& context() const noexcept = 0;
-};
-
-static_assert(pace::byte_stream<stream>);
-
-/// Wraps any pace::byte_stream (TCP, TLS, QUIC stream, a protocol's own stream type) as a stream.
-template <pace::byte_stream Stream>
-class stream_adapter final : public stream
-{
-public:
-    explicit stream_adapter(Stream inner)
-        : inner_(std::move(inner))
-    {
-    }
-
-    pace::task<std::size_t> read_some(std::span<std::byte> buffer) override
-    {
-        return inner_.read_some(buffer);
-    }
-
-    pace::task<void> write_all(std::span<const std::byte> bytes) override
-    {
-        return inner_.write_all(bytes);
-    }
-
-    pace::task<void> shutdown_write() override
-    {
-        return inner_.shutdown_write();
-    }
-
-    void close() noexcept override
-    {
-        inner_.close();
-    }
-
-    [[nodiscard]] pace::io_context& context() const noexcept override
-    {
-        return inner_.context();
-    }
-
-    [[nodiscard]] Stream& get() noexcept
-    {
-        return inner_;
-    }
-
-private:
-    Stream inner_;
-};
-
-/// Erases `inner` into a heap-allocated stream.
-template <pace::byte_stream Stream>
-[[nodiscard]] std::unique_ptr<stream> make_stream(Stream inner)
-{
-    return std::make_unique<stream_adapter<std::remove_cvref_t<Stream>>>(std::move(inner));
-}
-
-/// A UDP-like session carried by a proxy protocol (VLESS UDP, Hysteria2 datagrams, UDP-over-TCP, ...). Full cone:
-/// every datagram names its peer. The same type serves both ends: a client session sends to and receives from remote
-/// peers; a server session receives what the client sends (`peer` is the destination) and sends replies back to the
-/// client as if from `peer`. One receive and one send may be outstanding at a time; operations run on context().
-class datagram_session
-{
-public:
-    struct received
-    {
-        /// Bytes written to the buffer. A datagram larger than the buffer is truncated to it.
-        std::size_t size = 0;
-        /// The remote peer (client side) or the destination the client addressed (server side).
-        destination peer;
-    };
-
-    virtual ~datagram_session() = default;
-
-    /// Completes with the next datagram. Throws std::system_error(operation_canceled) after close() or when the
-    /// session ended (idle timeout, transport error, peer closed it).
-    virtual pace::task<received> receive(std::span<std::byte> buffer) = 0;
-    /// Sends one datagram. Best effort, as UDP: one that cannot be sent (too large, congested) is dropped.
-    virtual pace::task<void> send(const destination& peer, std::span<const std::byte> payload) = 0;
-    /// Ends the session at once; a pending receive completes with operation_canceled.
-    virtual void close() noexcept = 0;
-    [[nodiscard]] virtual pace::io_context& context() const noexcept = 0;
-};
+using transfer::make_stream;
+using transfer::stream;
+using transfer::stream_adapter;
+using datagram_session = transfer::datagram_session<destination>;
 
 /// What a server knows about the connection a request arrived on. It is passed with every request of that
 /// connection (every stream of an AnyTLS session or a VLESS Mux.Cool connection, every stream and UDP session of a
@@ -119,6 +34,7 @@ struct connection_info
     /// The client's address and port as the transport reports them; unset when the server was given a transport
     /// that does not say (a type-erased stream passed without it).
     std::optional<destination> source;
+    std::uint64_t connection_id = 0;
 
     /// The info of a connection from `address` (a numeric IPv4 or IPv6 address, unbracketed) and `port`; no source
     /// when the address does not parse.

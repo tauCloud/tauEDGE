@@ -178,6 +178,7 @@ void check_meta(const tau::edge::session_meta& meta, std::string_view type, std:
     CHECK(meta.source.host == "127.0.0.1");
     CHECK(meta.source.port != 0);
     CHECK(meta.id != 0);
+    CHECK(meta.connection_id != 0);
 }
 
 tau::edge::outbound_tls_options trusted_tls()
@@ -425,6 +426,8 @@ TEST_CASE("hysteria2 inbound and outbound: sessions with user and source, TCP an
                     REQUIRE(handler.datagrams.size() == 1);
                     check_meta(handler.datagrams[0], "hysteria2", "carol");
                     CHECK(inbound.connections() == 1);
+                    CHECK(handler.streams[0].id != handler.datagrams[0].id);
+                    CHECK(handler.streams[0].connection_id == handler.datagrams[0].connection_id);
                     datagrams->close();
                     stream->close();
 
@@ -433,6 +436,8 @@ TEST_CASE("hysteria2 inbound and outbound: sessions with user and source, TCP an
                     tau::edge::hysteria2_outbound detoured("hysteria2-detour", client, &direct);
                     stream = co_await detoured.connect(tcp_session("127.0.0.1", tcp_echo));
                     CHECK(co_await round_trip(*stream, "through the detour") == "through the detour");
+                    REQUIRE(handler.streams.size() == 2);
+                    CHECK(handler.streams[1].connection_id != handler.streams[0].connection_id);
                     stream->close();
 
                     client.password = "wrong";
@@ -852,9 +857,7 @@ short_id = [""]
                     pace::tls::config inner_config;
                     inner_config.insecure_skip_verify = true;
                     pace::tls::stream inner(
-                        tau::edge::detail::owned_stream(
-                            std::make_unique<tau::edge::detail::from_proxy_stream>(std::move(tunnel))
-                        ),
+                        tau::edge::detail::owned_stream(std::move(tunnel)),
                         inner_config,
                         pace::tls::role::client
                     );

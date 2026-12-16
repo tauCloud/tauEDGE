@@ -18,8 +18,7 @@ namespace
 /// Opens a transport to the server through the detour, for a new AnyTLS session.
 pace::task<std::unique_ptr<tau::proxy::stream>> dial(outbound* detour, session_meta hop)
 {
-    auto connection = co_await detour->connect(hop);
-    co_return std::make_unique<detail::to_proxy_stream>(std::move(connection));
+    co_return co_await detour->connect(hop);
 }
 
 void check_destination(const session_meta& session, std::string_view tag)
@@ -125,7 +124,7 @@ pace::task<std::unique_ptr<stream>> anytls_outbound::connect(const session_meta&
         pace::deadline::after(options_.connect_timeout),
         pool.connect(std::move(destination))
     );
-    co_return std::make_unique<detail::from_proxy_stream>(std::move(opened));
+    co_return opened;
 }
 
 pace::task<std::unique_ptr<datagram_session>> anytls_outbound::open_datagram(const session_meta& session)

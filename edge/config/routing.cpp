@@ -13,6 +13,7 @@
 
 #include <edge/config/config.hpp>
 #include <edge/config/detail/checks.hpp>
+#include <edge/core/detail/route_tables.hpp>
 #include <tau/tun/address.hpp>
 
 namespace tau::edge::config::detail
@@ -270,6 +271,10 @@ void check_route_rule(
 
     if (!top_level)
     {
+        if (rule.table || rule.lookup)
+        {
+            out.push_back({path, "nested conditions cannot select a route table"});
+        }
         if (rule.action)
         {
             out.push_back({path + ".action", "nested rules have no action (set it on the logical rule)"});
@@ -281,6 +286,14 @@ void check_route_rule(
         return;
     }
     const std::string_view action = rule.action ? std::string_view(*rule.action) : "route";
+    if (rule.lookup)
+    {
+        if (rule.action || rule.outbound)
+        {
+            out.push_back({path + ".lookup", "lookup cannot be combined with action or outbound"});
+        }
+        return;
+    }
     check_known(out, path + ".action", rule.action, route_actions, "action");
     if (action == "route")
     {
@@ -761,6 +774,14 @@ void check_route(std::vector<problem>& out, const edge_config& config)
         for (std::size_t i = 0; i < route.rules->size(); ++i)
         {
             check_route_rule(out, std::format("route.rules[{}]", i), (*route.rules)[i], true, context);
+        }
+        try
+        {
+            (void)tau::edge::detail::route_tables(*route.rules);
+        }
+        catch (const std::invalid_argument& error)
+        {
+            out.push_back({"route.rules", error.what()});
         }
     }
     if (route.final && !outbounds.contains(*route.final))

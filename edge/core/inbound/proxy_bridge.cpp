@@ -142,6 +142,7 @@ session_meta proxy_bridge::make_meta(network transport, std::string user, const 
         .destination = {},
         .user = std::move(user),
     };
+    meta.connection_id = from.connection_id;
     if (from.source)
     {
         meta.source = to_target(*from.source);
@@ -195,7 +196,7 @@ pace::task<void> proxy_bridge::handle_stream_from(
     }
     auto meta = make_meta(network::tcp, std::move(user), from);
     meta.destination = to_target(target);
-    return launch(run_stream(*handler_, std::move(meta), std::make_unique<from_proxy_stream>(std::move(client))));
+    return launch(run_stream(*handler_, std::move(meta), std::move(client)));
 }
 
 pace::task<void> proxy_bridge::handle_datagram_from(

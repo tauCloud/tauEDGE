@@ -137,12 +137,11 @@ pace::task<std::unique_ptr<stream>> vless_outbound::connect(const session_meta& 
     if (options_.reality || options_.flow == tau::proxy::vless::flow_vision)
     {
         auto opened = co_await client_.connect(co_await tls13_transport(session), std::move(destination));
-        co_return std::make_unique<detail::from_proxy_stream>(std::move(opened));
+        co_return opened;
     }
-    auto connection = co_await transport(session);
-    std::unique_ptr<tau::proxy::stream> carrier = std::make_unique<detail::to_proxy_stream>(std::move(connection));
+    auto carrier = co_await transport(session);
     auto opened = co_await client_.connect(std::move(carrier), std::move(destination));
-    co_return std::make_unique<detail::from_proxy_stream>(std::move(opened));
+    co_return opened;
 }
 
 pace::task<std::unique_ptr<datagram_session>> vless_outbound::open_datagram(const session_meta& session)
@@ -153,8 +152,7 @@ pace::task<std::unique_ptr<datagram_session>> vless_outbound::open_datagram(cons
         auto opened = co_await client_.open_datagram(co_await tls13_transport(session), std::move(destination));
         co_return std::make_unique<detail::from_proxy_datagram>(std::move(opened));
     }
-    auto connection = co_await transport(session);
-    std::unique_ptr<tau::proxy::stream> carrier = std::make_unique<detail::to_proxy_stream>(std::move(connection));
+    auto carrier = co_await transport(session);
     auto opened = co_await client_.open_datagram(std::move(carrier), std::move(destination));
     co_return std::make_unique<detail::from_proxy_datagram>(std::move(opened));
 }

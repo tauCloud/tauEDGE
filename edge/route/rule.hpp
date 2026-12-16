@@ -101,6 +101,8 @@ struct route_rule
 {
     rule_condition condition{};
     rule_action action{};
+    std::optional<std::string> table{};
+    std::optional<std::string> lookup{};
 };
 
 /// What a rule looks at. Views borrow from the caller for the duration of the match.

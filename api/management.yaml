@@ -142,6 +142,7 @@ paths:
                 total: 1
                 items:
                   - id: 27
+                    connection_id: 0
                     inbound_tag: local
                     user: alice
                     account_id: team
@@ -524,10 +525,14 @@ components:
     Connection:
       type: object
       additionalProperties: false
-      required: [id, inbound_tag, user, account_id, device_id, uplink_bytes, downlink_bytes, cancel_requested]
+      required: [id, connection_id, inbound_tag, user, account_id, device_id, uplink_bytes, downlink_bytes, cancel_requested]
       properties:
         id:
           $ref: '#/components/schemas/Positive'
+        connection_id:
+          description: Process-local transport ID shared by multiplexed sessions. Zero when unavailable.
+          allOf:
+            - $ref: '#/components/schemas/Unsigned'
         inbound_tag:
           type: string
         user:

@@ -724,3 +724,52 @@ TEST_CASE("port ranges and proxy servers")
     CHECK_FALSE(parse_server("proxy.example", 0));
     CHECK_FALSE(parse_server("", 1080));
 }
+
+TEST_CASE("route tables validate references, reachability, actions and logical boundaries")
+{
+    const std::string root = R"(
+[[route.rules]]
+account_id = ["team"]
+lookup = "lan"
+[[route.rules]]
+table = "lan"
+ip_cidr = ["10.0.0.0/8"]
+)";
+    CHECK(problems_of(root + "action = \"reject\"\n").empty());
+    check_paths(problems_of(root + "lookup = \"missing\"\n"), {"route.rules"});
+    check_paths(problems_of(root + "lookup = \"lan\"\n"), {"route.rules"});
+    check_paths(problems_of(root + "lookup = \"lan\"\naction = \"reject\"\n"), {"route.rules[1].lookup"});
+    check_paths(problems_of(root + "lookup = \"lan\"\noutbound = \"direct\"\n"), {"route.rules[1].lookup"});
+    check_paths(
+        problems_of(root + R"(
+lookup = "service"
+[[route.rules]]
+table = "service"
+port = [80]
+lookup = "lan"
+)"),
+        {"route.rules"}
+    );
+    check_paths(
+        problems_of(root + R"(
+action = "reject"
+[[route.rules]]
+table = "orphan"
+port = [80]
+action = "reject"
+)"),
+        {"route.rules"}
+    );
+    check_paths(
+        problems_of(R"(
+[[route.rules]]
+type = "logical"
+mode = "or"
+action = "reject"
+[[route.rules.rules]]
+port = [80]
+lookup = "lan"
+)"),
+        {"route.rules[0].rules[0]"}
+    );
+}

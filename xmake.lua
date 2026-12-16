@@ -48,6 +48,7 @@ if has_config("tests") then
     add_requires("doctest")
 end
 
+includes("libs/tau_transfer")
 if has_config("gateway_only") then
     add_defines("TAUEDGE_GATEWAY_ONLY")
     -- The config parser needs the endpoint codec. Direct egress uses IP addresses and OS interface binding.

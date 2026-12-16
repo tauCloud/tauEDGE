@@ -3,7 +3,7 @@
 
 Rules:
   libs/tau_<name>/  may include <tau/<name>/...>, <pace/...> and system/standard headers only:
-                    no other tau_* library, no edge/ code, no glaze.
+                    proxy and vpn may use tau/transfer contracts. No edge/ code, no glaze.
   edge/core/        may not include other edge modules (dependency direction is module -> core).
   edge/config/      may include edge/core only.
   edge/backend/     may include edge/config and edge/core. The node owns application and listeners.
@@ -35,7 +35,10 @@ def check_library(library: pathlib.Path, violations: list[str]) -> None:
     for file in sources(library):
         for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
             relative = file.relative_to(ROOT)
-            if header.startswith("tau/") and not header.startswith(f"tau/{name}/"):
+            allowed = (f"tau/{name}/",)
+            if name in ("proxy", "vpn"):
+                allowed += ("tau/transfer/",)
+            if header.startswith("tau/") and not header.startswith(allowed):
                 violations.append(f"{relative}: shared library includes another library: <{header}>")
             elif header.startswith(("edge/", "apps/")):
                 violations.append(f"{relative}: shared library includes tauEDGE code: <{header}>")

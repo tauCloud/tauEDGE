@@ -39,6 +39,7 @@ struct summary
 struct connection
 {
     std::uint64_t id;
+    std::uint64_t connection_id;
     std::string inbound_tag;
     std::string user;
     std::string account_id;
@@ -479,6 +480,7 @@ private:
                 const auto& m = row.meta;
                 page.items.push_back(
                     {m.id,
+                     m.connection_id,
                      m.inbound_tag,
                      m.user,
                      m.account_id,

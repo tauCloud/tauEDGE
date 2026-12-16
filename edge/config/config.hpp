@@ -606,6 +606,11 @@ struct route_rule_config
     /// action = "route": the outbound tag.
     std::optional<std::string> outbound;
 
+    /// Named table membership. Absent on rules in the root table.
+    std::optional<std::string> table;
+    /// Transfer to another table instead of performing a terminal action.
+    std::optional<std::string> lookup;
+
     friend bool operator==(const route_rule_config&, const route_rule_config&) = default;
 };
 

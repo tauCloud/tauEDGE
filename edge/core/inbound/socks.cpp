@@ -21,6 +21,7 @@
 #include <edge/core/inbound/socks.hpp>
 #include <edge/core/log.hpp>
 #include <edge/core/stream.hpp>
+#include <tau/transfer/connection.hpp>
 
 // The shared listener selects SOCKS4 or SOCKS5. The handshake here uses PACE wire codecs and
 // authentication policies, then lets the node route the accepted session.
@@ -357,6 +358,7 @@ pace::task<void> serve_udp_associate(
                 .destination = first.destination,
                 .user = std::move(user),
             };
+            meta.connection_id = transfer::next_connection_id();
             co_await inbound.handler.handle_datagram(
                 std::move(meta),
                 std::make_unique<socks_datagram>(relay, std::move(first))
@@ -431,6 +433,7 @@ pace::task<void> serve_socks5(
         .destination = {.host = std::move(request.target.host), .port = request.target.port},
         .user = std::move(user),
     };
+    meta.connection_id = transfer::next_connection_id();
     co_await inbound.handler.handle_stream(std::move(meta), make_stream(std::move(control)));
 }
 
@@ -512,6 +515,7 @@ pace::task<void> serve_socks4(
         .source = to_target(control.remote_endpoint()),
         .destination = {.host = std::move(host), .port = port},
     };
+    meta.connection_id = transfer::next_connection_id();
     co_await inbound.handler.handle_stream(std::move(meta), make_stream(std::move(control)));
 }
 } // namespace

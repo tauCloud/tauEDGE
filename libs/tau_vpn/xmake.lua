@@ -1,11 +1,11 @@
 -- tau_vpn: IP packet tunnels (WireGuard, IKEv2/IPsec).
--- Depends only on PACE; no other tau_* library and no tauEDGE code.
+-- Uses tauTransfer packet types and PACE crypto. No dependency on edge.
 target("tau_vpn")
     set_kind("static")
     add_files("src/*.cpp")
     add_includedirs("include", {public = true})
     add_headerfiles("include/(tau/vpn/**.hpp)")
-    add_packages("pace", {public = true}) -- pace::crypto for the handshakes (TabNahida/PACE#40)
+    add_deps("tau_transfer_core", {public = true})
 target_end()
 
 if has_config("tests") then

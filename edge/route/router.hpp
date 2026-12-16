@@ -12,6 +12,7 @@
 #include <string_view>
 #include <vector>
 
+#include <edge/core/detail/route_tables.hpp>
 #include <edge/core/dns_hijack.hpp>
 #include <edge/core/outbound.hpp>
 #include <edge/core/relay.hpp>
@@ -102,7 +103,7 @@ public:
 private:
     class routed_datagrams;
     pace::task<route_decision> decide(session_meta& session, const sniff_result& sniffed, bool override_destination);
-    route_decision match_range(const match_context& context, std::size_t begin, std::size_t end) const;
+    std::optional<route_decision> evaluate(const match_context& context, bool defer_address) const;
     pace::task<void> dispatch_stream(route_decision decision, session_meta session, std::unique_ptr<stream> client);
     pace::task<void> dispatch_datagram(
         route_decision decision,
@@ -111,6 +112,7 @@ private:
     );
 
     router_options options_;
+    tau::edge::detail::route_tables tables_;
     std::vector<rule_matcher> matchers_;
     outbound_lookup outbounds_;
     resolver* names_;

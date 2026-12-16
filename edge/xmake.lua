@@ -10,11 +10,11 @@ target("tauedge_core")
                   "core/outbound/selector.cpp", "core/outbound/urltest.cpp", "core/outbound/proxy_io.cpp",
                   "core/outbound/tls.cpp")
         add_files("node/build.cpp", "node/control.cpp", "node/credentials.cpp", "node/listeners.cpp", "node/management.cpp", "node/node.cpp", "node/pipeline.cpp")
-        add_deps("tauedge_addresses", {public = true})
+        add_deps("tauedge_addresses", "tau_transfer_core", {public = true})
     else
         add_files("core/outbound/*.cpp", "core/inbound/*.cpp", "core/tun/*.cpp", "node/*.cpp",
                   "services/tunnel/*.cpp", "services/vpn/*.cpp", "services/vnet/*.cpp")
-        add_deps("tau_proxy", "tau_tun", "tau_vpn", {public = true})
+        add_deps("tau_transfer", "tau_tun", {public = true})
     end
     add_files("route/*.cpp") -- routing rules, the router (session_handler), sniffing and the DNS client
     add_files("services/gateway/*.cpp")

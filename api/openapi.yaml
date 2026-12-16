@@ -645,25 +645,34 @@ components:
     RouteRule:
       $ref: '#/components/schemas/Rule'
       description: |
-        Top-level rules carry an action. Route is the default and requires an
-        outbound tag. Reject and hijack-dns forbid an outbound. DNS hijacking
-        requires DNS servers or a TUN DNS hijack configuration.
+        Rules without table are evaluated in the root table. A lookup selects
+        a named table. A miss there rejects the flow. Tables must be reachable
+        and acyclic. Only terminal rules use action or outbound.
       if:
-        required: [action]
-        properties:
-          action:
-            enum: [reject, hijack-dns]
+        required: [lookup]
       then:
         properties:
+          action: false
           outbound: false
       else:
-        required: [outbound]
+        if:
+          required: [action]
+          properties:
+            action:
+              enum: [reject, hijack-dns]
+        then:
+          properties:
+            outbound: false
+        else:
+          required: [outbound]
 
     NestedRule:
       $ref: '#/components/schemas/Rule'
       properties:
         action: false
         outbound: false
+        table: false
+        lookup: false
 
     Rule:
       type: object
@@ -689,6 +698,10 @@ components:
             $ref: '#/components/schemas/NestedRule'
         invert:
           type: boolean
+        table:
+          $ref: '#/components/schemas/Nonempty'
+        lookup:
+          $ref: '#/components/schemas/Nonempty'
         action:
           type: string
           enum: [route, reject, hijack-dns]
@@ -751,7 +764,7 @@ components:
       then:
         required: [mode, rules]
         propertyNames:
-          enum: [type, mode, rules, invert, action, outbound]
+          enum: [type, mode, rules, invert, action, outbound, table, lookup]
       else:
         properties:
           mode: false

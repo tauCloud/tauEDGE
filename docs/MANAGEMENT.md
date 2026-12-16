@@ -98,11 +98,13 @@ finally:
 | --- | --- |
 | `GET status` | 200，查看配置代际、各版本号、后端状态和进程会话总计 |
 | `GET metrics` | 200，Prometheus 文本，含 `tauedge_active_sessions`、`tauedge_sessions_total`、`tauedge_uplink_bytes_total`、`tauedge_downlink_bytes_total` |
-| `GET connections` | 200，查询当前活动的会话，含 ID、入口、用户、账号、设备、上下行字节和 `cancel_requested` |
+| `GET connections` | 200，查询当前活动的会话，含会话 `id`、底层连接 `connection_id`、入口、用户、账号、设备、上下行字节和 `cancel_requested` |
 | `GET stats/users` | 200，查询已映射账号的累计流量记录，含已结束会话 |
 | `DELETE connections/{id}` | 204，已请求取消指定会话。ID 须为非零十进制整数，找不到可取消会话时返回 404 |
 | `POST users/kick` | 200，返回新请求取消的会话数，例如 `{"cancelled":2}` |
 | `POST config/reload` | 202，返回配置源的 `published_revision`，运行时随后异步应用 |
+
+`connection_id` 用于关联同一条传输连接上的多条业务会话。当前 HTTP、SOCKS、AnyTLS、VLESS、Hysteria 2 入口提供此值，未提供的入口返回 0。它只在本进程有效，不能证明设备身份。取消会话使用原有的 `id`，不影响共用底层连接的其他会话。
 
 两个列表都返回 `{"total":N,"items":[...]}`。每次最多 128 行，首个偏移量为 0。下页使用 `?offset=已读行数`，直到读满 `total` 或返回空页。每页独立取快照，并发变化可能导致重复或漏行。处理 ID、版本和计数时请保留无符号 64 位整数精度。
 

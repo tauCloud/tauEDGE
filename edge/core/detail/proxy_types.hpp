@@ -1,9 +1,6 @@
 #pragma once
 
-// Internal to edge/core: tau_proxy's vocabulary types (tau::proxy::stream, datagram_session, destination) next to
-// edge's (tau::edge::stream, datagram_session, target), and wrappers that make one look like the other. The inbound
-// adapters hand tau_proxy's sessions to edge handlers with them; the outbound adapters hand edge streams (from a
-// detour) to tau_proxy clients and return tau_proxy's streams as edge streams.
+// Streams share the tauTransfer contract. Datagram peers still need address conversion.
 
 #include <pace/runtime/io_context.hpp>
 #include <pace/runtime/task.hpp>
@@ -45,82 +42,6 @@ namespace tau::edge::detail
     parsed->port = value.port;
     return std::move(*parsed);
 }
-
-/// A tau_proxy stream as an edge stream.
-class from_proxy_stream final : public stream
-{
-public:
-    explicit from_proxy_stream(std::unique_ptr<tau::proxy::stream> inner) noexcept
-        : inner_(std::move(inner))
-    {
-    }
-
-    pace::task<std::size_t> read_some(std::span<std::byte> buffer) override
-    {
-        return inner_->read_some(buffer);
-    }
-
-    pace::task<void> write_all(std::span<const std::byte> bytes) override
-    {
-        return inner_->write_all(bytes);
-    }
-
-    pace::task<void> shutdown_write() override
-    {
-        return inner_->shutdown_write();
-    }
-
-    void close() noexcept override
-    {
-        inner_->close();
-    }
-
-    [[nodiscard]] pace::io_context& context() const noexcept override
-    {
-        return inner_->context();
-    }
-
-private:
-    std::unique_ptr<tau::proxy::stream> inner_;
-};
-
-/// An edge stream (a detour's connection) as a tau_proxy stream.
-class to_proxy_stream final : public tau::proxy::stream
-{
-public:
-    explicit to_proxy_stream(std::unique_ptr<edge::stream> inner) noexcept
-        : inner_(std::move(inner))
-    {
-    }
-
-    pace::task<std::size_t> read_some(std::span<std::byte> buffer) override
-    {
-        return inner_->read_some(buffer);
-    }
-
-    pace::task<void> write_all(std::span<const std::byte> bytes) override
-    {
-        return inner_->write_all(bytes);
-    }
-
-    pace::task<void> shutdown_write() override
-    {
-        return inner_->shutdown_write();
-    }
-
-    void close() noexcept override
-    {
-        inner_->close();
-    }
-
-    [[nodiscard]] pace::io_context& context() const noexcept override
-    {
-        return inner_->context();
-    }
-
-private:
-    std::unique_ptr<edge::stream> inner_;
-};
 
 /// A tau_proxy datagram session as an edge one. Datagrams to a target that is not a valid destination are dropped.
 class from_proxy_datagram final : public datagram_session

@@ -182,6 +182,7 @@ void log_failure(const session_meta& session, std::string_view what, const std::
 
 router::router(router_options options, outbound_lookup outbounds, resolver* names, dns_query_handler* dns)
     : options_(std::move(options))
+    , tables_(options_.rules)
     , outbounds_(std::move(outbounds))
     , names_(names)
     , dns_(dns)
@@ -200,7 +201,11 @@ router::router(router_options options, outbound_lookup outbounds, resolver* name
     for (std::size_t i = 0; i < options_.rules.size(); ++i)
     {
         const auto& rule = options_.rules[i];
-        if (rule.action.type == action_type::route && rule.action.outbound.empty())
+        if (rule.lookup && (rule.action.type != action_type::route || !rule.action.outbound.empty()))
+        {
+            throw std::invalid_argument("route rule " + std::to_string(i) + ": conflicting lookup and action");
+        }
+        if (!rule.lookup && rule.action.type == action_type::route && rule.action.outbound.empty())
         {
             throw std::invalid_argument("route rule " + std::to_string(i) + ": route action without an outbound");
         }
@@ -238,7 +243,7 @@ std::vector<std::string> router::outbound_tags() const
     };
     for (const auto& rule : options_.rules)
     {
-        if (rule.action.type == action_type::route)
+        if (!rule.lookup && rule.action.type == action_type::route)
         {
             add(rule.action.outbound);
         }
@@ -247,22 +252,48 @@ std::vector<std::string> router::outbound_tags() const
     return tags;
 }
 
-route_decision router::match_range(const match_context& context, std::size_t begin, std::size_t end) const
+std::optional<route_decision> router::evaluate(const match_context& context, bool defer_address) const
 {
-    for (std::size_t i = begin; i < end; ++i)
+    std::size_t table = 0;
+    std::optional<std::size_t> lookup;
+    for (;;)
     {
-        if (matchers_[i].matches(context))
+        const auto& rows = tables_.rows[table];
+        auto row = rows.begin();
+        for (; row != rows.end(); ++row)
         {
-            const auto& action = options_.rules[i].action;
-            return {.action = action.type, .outbound = action.outbound, .rule = i};
+            const auto& matcher = matchers_[row->rule];
+            if (defer_address && matcher.uses_destination_address())
+            {
+                return std::nullopt;
+            }
+            if (matcher.matches(context))
+            {
+                break;
+            }
         }
+        if (row == rows.end())
+        {
+            // A private table never falls back into the public routing policy.
+            if (lookup)
+            {
+                return route_decision{.action = action_type::reject, .rule = lookup};
+            }
+            return route_decision{.outbound = options_.final_outbound};
+        }
+        if (!row->next)
+        {
+            const auto& action = options_.rules[row->rule].action;
+            return route_decision{.action = action.type, .outbound = action.outbound, .rule = row->rule};
+        }
+        lookup = row->rule;
+        table = row->next;
     }
-    return {.action = action_type::route, .outbound = options_.final_outbound, .rule = std::nullopt};
 }
 
 route_decision router::match(const match_context& context) const
 {
-    return match_range(context, 0, matchers_.size());
+    return *evaluate(context, false);
 }
 
 pace::task<route_decision> router::decide(session_meta& session, const sniff_result& sniffed, bool override_destination)
@@ -299,47 +330,38 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
         .device_id = session.device_id,
         .protocol = sniffed.protocol,
     };
-    std::size_t begin = 0;
     if (options_.resolve_destination && names_ && addresses.empty() && !domain.empty())
     {
-        const auto first_address_rule = static_cast<std::size_t>(
-            std::ranges::find_if(matchers_, &rule_matcher::uses_destination_address) - matchers_.begin()
-        );
-        if (first_address_rule < matchers_.size())
+        if (const auto early = evaluate(context, true))
         {
-            const auto early = match_range(context, 0, first_address_rule);
-            if (early.rule)
+            co_return *early;
+        }
+        std::error_code failure;
+        try
+        {
+            // A published Host/SNI selects domain rules, never the IP used for a fixed backend's CIDR rules.
+            const auto& lookup = session.fixed_destination ? session.destination.host : domain;
+            const auto found = co_await names_->resolve(lookup, options_.resolve_strategy);
+            for (const auto& text : found.addresses)
             {
-                co_return early;
-            }
-            std::error_code failure;
-            try
-            {
-                // A published Host/SNI selects domain rules, never the IP used for a fixed backend's CIDR rules.
-                const auto& lookup = session.fixed_destination ? session.destination.host : domain;
-                const auto found = co_await names_->resolve(lookup, options_.resolve_strategy);
-                for (const auto& text : found.addresses)
+                if (const auto address = tau::tun::ip_address::parse(text))
                 {
-                    if (const auto address = tau::tun::ip_address::parse(text))
-                    {
-                        addresses.push_back(*address);
-                    }
+                    addresses.push_back(*address);
                 }
             }
-            catch (const std::system_error& error)
-            {
-                failure = error.code();
-            }
-            if (failure)
-            {
-                co_await throw_if_own_cancellation();
-                log::debug("[{}] route: {} did not resolve: {}", session.id, domain, failure.message());
-            }
-            context.destination_addresses = addresses;
-            begin = first_address_rule;
         }
+        catch (const std::system_error& error)
+        {
+            failure = error.code();
+        }
+        if (failure)
+        {
+            co_await throw_if_own_cancellation();
+            log::debug("[{}] route: {} did not resolve: {}", session.id, domain, failure.message());
+        }
+        context.destination_addresses = addresses;
     }
-    co_return match_range(context, begin, matchers_.size());
+    co_return match(context);
 }
 
 pace::task<std::unique_ptr<stream>> router::connect_stream(session_meta session, std::string host)

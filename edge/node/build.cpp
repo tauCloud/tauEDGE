@@ -147,7 +147,15 @@ route::rule_condition make_rule_condition(const config::route_rule_config& rule)
 
 route::route_rule make_route_rule(const config::route_rule_config& rule)
 {
-    route::route_rule result{.condition = make_rule_condition(rule)};
+    route::route_rule result{.condition = make_rule_condition(rule), .table = rule.table, .lookup = rule.lookup};
+    if (rule.lookup)
+    {
+        if (rule.action || rule.outbound)
+        {
+            throw std::invalid_argument("lookup cannot be combined with action or outbound");
+        }
+        return result;
+    }
     const std::string_view action = rule.action ? std::string_view(*rule.action) : "route";
     if (action == "route")
     {

@@ -326,6 +326,7 @@ struct server::core
         config.receive_limit = self->receive_limit;
         config.user = std::move(*user);
         config.password_hash = key;
+        from.connection_id = transfer::next_connection_id();
         config.from = std::move(from);
         auto running = std::make_shared<detail::session>(std::move(config), std::move(transport), std::move(reader));
         co_await running->run();

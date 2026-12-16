@@ -1,6 +1,6 @@
 # tau_vpn
 
-IP packet tunnel protocols for tauCloud projects. The C++23 library depends only on
+IP packet tunnel protocols for tauCloud projects. The C++23 library uses [tauTransfer](../tau_transfer/README.md) packet types and
 [PACE 1.2.0](https://github.com/TabNahida/PACE/releases/tag/v1.2.0) for cryptography.
 Namespace `tau::vpn`, xmake target `tau_vpn`. Callers own sockets, timers, address policy and packet delivery.
 

@@ -261,6 +261,7 @@ struct server::impl : std::enable_shared_from_this<impl>
         catch (const std::system_error&) // NOLINT(bugprone-empty-catch): the source stays unknown
         {
         }
+        from.connection_id = transfer::next_connection_id();
         authentication result;
         pace::http::handler respond =
             [self, &result, &connection](pace::http::request request) -> pace::task<pace::http::response>

@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include <tau/transfer/packet.hpp>
 #include <tau/vpn/ike_responder.hpp>
 
 namespace tau::edge::services::vpn
@@ -19,7 +20,7 @@ class ikev2_server
 {
 public:
     using clock = std::chrono::steady_clock;
-    using route = std::function<std::optional<std::size_t>(std::size_t, std::span<const std::byte>)>;
+    using route = transfer::packet_route;
 
     struct peer
     {
