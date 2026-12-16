@@ -1,0 +1,64 @@
+# 服务端分流与账号组网
+
+| 需求 | 客户端 | 服务端 |
+| --- | --- | --- |
+| 多台设备分别访问内网 | 原有代理客户端 | [账号路由表](../examples/account-routing.toml)，响应沿每条原会话返回 |
+| 临时双向互访 | 每台机器运行 `tauedge vnet join` | `tauedge vnet serve` 为每条认证连接分配临时地址 |
+| 稳定地址、指定服务和多张上游网 | 每台设备导入自己的 sing-box 订阅 | 单个 WireGuard 入口、持久设备凭据和分级路由 |
+
+## 同一节点发布网站与代理
+
+[组合配置](../examples/site-and-gateway.toml)在完整版 CLI 的同一个进程启动四个入站。TCP 18443 先看 TLS ClientHello 的 SNI。`localhost` 进入本机 HTTPS 反代再访问 8080 的 HTTP 服务，`proxy.example.org` 进入本机 AnyTLS。UDP 18443 由 Hysteria 2 单独监听。示例证书只适合 localhost 回环测试，部署时按域名替换证书和口令，只有入口需要公开。代理后端看到的是前置连接的地址，不能用它确定用户。
+
+网站源站负责生成页面或读取文件。Gateway 提供 HTTP/1.1 反代、TLS 终结与透传。明文 HTTP 可单独用不带 TLS 的 `reverse_proxy`。SNI 要能被前置监听器读取，同 SNI 不能按此方式分流。WireGuard、IKEv2 和 Hysteria 2 应分配各自的 UDP 监听地址或端口。精简版只转发，协议服务可部署到其他进程。
+
+## 将 WireGuard 和 IPsec 作为上游
+
+[完整示例](../examples/vpn-upstreams.toml)将 team 账号的请求送入 private 表。去 10.77.1.0/24 走 wg0，去 10.77.2.0/24 走 ipsec0。其他目标拒绝。不同账号需要访问相同地址空间时，按账号分表，再指向不同接口。需要再经过一个 Gateway 时，给下一级配置独立的 AnyTLS 等代理入口，在本级指定对应代理出站。下一级根据它验证过的凭据重新确定账号。共享一份下游凭据会合并身份。
+
+1. 系统出口支持 Linux 精简版和完整版。上面的 SOCKS 示例需要完整版，精简版可用 TCP、UDP 等 Gateway 入站选择同样的出站。宿主机创建 [WireGuard 接口](https://www.wireguard.com/netns/)和 [XFRM 接口](https://docs.strongswan.org/docs/latest/features/routeBasedVpn.html)，配置地址、AllowedIPs、SA、匹配的接口 ID、策略与路由。可用 `ip route get 10.77.1.2 oif wg0` 与 `ip route get 10.77.2.2 oif ipsec0` 检查选路。密钥和协商、换钥由外部工具管理。传统仅策略式 IPsec、VTI 和普通 TUN 都不能替代 XFRM 接口。
+2. 替换示例凭据。执行 `tauedge check -c examples/vpn-upstreams.toml` 离线检查结构，再执行 `tauedge run -c examples/vpn-upstreams.toml`。启动时核对接口类型与 UP 状态。新建 TCP、UDP 套接字时绑定并核对接口，绑定失败不回落直连。需要允许进程绑定设备，使用 `routing_mark` 时还要有设置标记的权限。接口 UP 不能证明远端在线。对端故障由内核隧道和连接超时处理。
+3. 使用数字目标，或显式配置节点 DNS。解析器按其自己的路由工作，需要把内网 DNS 服务器设为数字地址并将其 `detour` 指向对应的 VPN 出口。代理业务套接字的接口绑定不会自动覆盖 DNS。避免将直连放在同一个故障切换组中。带 VPN 出口的节点禁用绕过路由表的直接上游探测。
+
+这里承载的是网关发起的 TCP 和 UDP 会话。若只需透传加密报文到远端 VPN 服务，直接用 UDP 转发即可。内置的 WireGuard 与 IKEv2 响应端可以独立启用。
+
+## 单入口持久组网
+
+按[注册说明](ENROLLMENT.md)准备独立目录、用户模板和服务器密钥，选择 [single.json](../examples/enrollment/single.json)。客户端只获得 10.77.0.x 一个地址。电脑和手机分别为 .11 和 .12，其他账号可复用这些地址。账号内的访问由已认证公钥区分设备。
+
+```sh
+umask 077
+tauedge enroll init single.json
+tauedge enroll peers single.json access > access.peers
+```
+
+在接入节点使用 `services = ["vpn", "vnet"]`、[WireGuard 监听和私钥配置](WIREGUARD.md)，附加导出的 peer 表。保留[上游示例](../examples/vpn-upstreams.toml)的 outbound 和 route 部分，去掉 SOCKS 入站，将 team 换成实际授权的账号。按需增加其他服务和账号。先检查完整节点配置，再启动节点和注册服务。`upstream_routes` 同时写入订阅的 AllowedIPs、分流规则和导出端的 `node_routes`。每个入口最多 32 个互不重叠的 RFC 1918 IPv4 /24，不能和接入网或其他入口重叠。没有授权私网的默认出口仍排除私网。
+
+**明确指定拒绝出口。** 单独导出的 peer 表只授权目的网段，下一跳取决于节点路由。省略路由可能让节点经默认直连访问这些网段。不同账号的网段权限应在服务端收紧。更换下一跳只需调整服务端。改变网段时重新导出 peer、重启相关服务并刷新订阅，保留原状态库与接入地址。双网切换到单网需新库和重新注册。撤销旧设备需同步更新节点 peer 表。
+
+## 临时组网
+
+这是独立的实验性 TLS 协议，适用于使用 tauEDGE 的桌面终端。只提供同账号的 IPv4 单播互访。设备不登记长期身份，地址不能用作长期授权依据。需要稳定地址、服务白名单或上游私网分流时用持久组网。
+
+在服务端准备证书、私钥和每个账号独立的高熵令牌。示例用 `umask 077` 后执行 `openssl rand -hex 32 > alice.token`。通过受信渠道把该令牌交给这个账号的终端。令牌文件去除末尾换行后为 32 到 256 字节。账号内持有者彼此可达，请用终端防火墙限制可访问的服务。撤销共享令牌需要更换该账号的文件并重启服务端。
+
+服务端执行 `tauedge vnet serve server.json`。路径相对于 JSON 文件。
+
+```json
+{
+  "host": "0.0.0.0", "port": 9443, "subnet": "10.77.0.0/24",
+  "certificate_file": "server.pem", "key_file": "server.key",
+  "accounts": [{"id": "alice", "token_file": "alice.token", "capacity": 8}]
+}
+```
+
+每台终端执行 `tauedge vnet join client.json`，需要创建 TUN 和路由的权限。用实际服务器 IP 与证书域名替换示例地址。使用系统信任根时可省略 `ca_file`。接入网不能覆盖服务器地址或本机已有网络。进程退出时释放设备。断线后需重新运行命令。
+
+```json
+{
+  "host": "192.0.2.1", "port": 9443, "subnet": "10.77.0.0/24",
+  "server_name": "net.example.org", "ca_file": "ca.pem", "token_file": "alice.token"
+}
+```
+
+TLS 1.3 协商 ALPN `tau-vnet/1`，客户端对包含协议、子网和随机挑战的消息做 HMAC-SHA256。认证后按账号分配 .11 至 .254，每账号最多 244 个名额，单进程合计最多 256。客户端每 10 秒发送心跳。单帧读取限时 45 秒，每条连接独占 64 帧发送队列，满时丢包。只允许源地址与分配结果一致的无分片 IP 包，MTU 1400。断线或超时会销毁原队列，归还名额。此协议运行在 TCP 上，丢包时后续数据需等待重传。

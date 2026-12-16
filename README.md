@@ -17,6 +17,9 @@ supports [persistent address leases](docs/WIREGUARD.md#离线维护地址租约)
 See [named routing tables](docs/CONTROL.md#账号与子路由表) for lookup and rejection behavior.
 The full CLI on this branch includes [device registration and sing-box subscriptions](docs/ENROLLMENT.md)
 for multiple account-isolated networks. Run `tauedge enroll` for the available actions.
+See [Linux VPN outbounds and dynamic VNet](docs/NETWORKS.md) for routing through system WireGuard or XFRM links,
+temporary account addresses and a single WireGuard access network. The [combined site example](examples/site-and-gateway.toml)
+shares a port between HTTPS, AnyTLS and Hysteria 2.
 The experimental [IKEv2 responder](docs/IPSEC.md) authenticates paired devices with PSK, pinned
 certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address updates, active
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).

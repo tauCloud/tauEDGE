@@ -67,6 +67,13 @@ jobs:
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
           sudo bash scripts/e2e_vpn_outbound.sh "$binary"
+      - name: Dynamic VNet with independent TLS peers and a native TUN client
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          sudo /usr/bin/python3 -I scripts/e2e_vnet.py "$binary" --tun --expiry
       - name: Test
         run: xmake test -v
       - name: Backend, local management and reverse tunnels (POSIX loopback)
@@ -76,6 +83,7 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           python3 -I scripts/e2e_dual_stack.py "$binary"
+          python3 -I scripts/e2e_site_gateway.py "$binary"
           python3 -I scripts/e2e_backend.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary" --history
@@ -325,6 +333,7 @@ jobs:
           ulimit -Sn 4096
           binary=$(find build-gateway -type f -name tauedge | head -1)
           test -n "$binary"
+          sudo bash scripts/e2e_vpn_outbound.sh "$binary"
           python3 -I scripts/e2e_gateway_capacity.py "$binary" --cycles 2 --reloads 50
 
   # tauEDGE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
