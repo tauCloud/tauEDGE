@@ -173,15 +173,15 @@ std::vector<config::problem> check(const config::edge_config& config)
     for (std::size_t i = 0; i < config.inbound.size(); ++i)
     {
         const auto& inbound = config.inbound[i];
-        if (inbound.type == "reverse_proxy" && inbound.tls && inbound.tls->enabled.value_or(true))
+        if (inbound.type == "reverse_proxy")
         {
             try
             {
-                (void)make_server_credentials(inbound);
+                check_web_options(inbound);
             }
             catch (const std::exception& error)
             {
-                problems.push_back({std::format("inbound[{}].tls", i), error.what()});
+                problems.push_back({std::format("inbound[{}]", i), error.what()});
             }
         }
     }
@@ -206,6 +206,13 @@ public:
         auto backend =
             co_await owner_.sessions_.connect_stream(generation->router(), std::move(session), std::move(host));
         co_return make_stream(detail::owned_stream(std::move(backend), std::move(generation)));
+    }
+
+    pace::task<std::unique_ptr<datagram_session>> connect_datagram(session_meta session, std::string host) override
+    {
+        auto generation = owner_.current();
+        co_return co_await owner_.sessions_
+            .connect_datagram(generation->router(), std::move(session), std::move(host), generation);
     }
 
     pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) override
@@ -809,13 +816,17 @@ pace::task<apply_result> edge_node::apply_configuration(
     }
 #endif
     const auto changes = config::diff(old_config, *next);
-    // A SIGHUP can replace a PEM file without changing the TOML or its published revision.
-    const auto refresh_identity = [](const config::inbound_config& item)
+    // A SIGHUP can replace a document root or PEM file without changing the TOML or its published revision.
+    const auto refresh_publication = [](const config::inbound_config& item)
     {
-        return item.type == "reverse_proxy" && item.tls && item.tls->enabled.value_or(true)
-               && (item.tls->certificate_path || item.tls->key_path);
+        return item.type == "reverse_proxy"
+               && (item.upstream_ca_file || item.files
+                   || (item.routes
+                       && std::ranges::any_of(*item.routes, [](const auto& route) { return route.files.has_value(); }))
+                   || (item.tls && item.tls->enabled.value_or(true)
+                       && (item.tls->certificate_path || item.tls->key_path)));
     };
-    const bool refresh = group_ && std::ranges::any_of(next->inbound, refresh_identity);
+    const bool refresh = group_ && std::ranges::any_of(next->inbound, refresh_publication);
     const bool refresh_tunnels = group_ && next->tunnel && !next->tunnel->empty();
     const bool refresh_wireguard = group_ && next->wireguard.has_value();
     const bool refresh_ikev2 = local_reload && group_ && next->ikev2.has_value();
@@ -907,7 +918,7 @@ pace::task<apply_result> edge_node::apply_configuration(
         for (const auto& listener : next->inbound)
         {
             if (std::ranges::find(tags, listener.tag) == tags.end()
-                && (refresh_identity(listener)
+                && (refresh_publication(listener)
                     || (listener.upstream
                         && upstreams_.at(*listener.upstream) != next_upstreams.at(*listener.upstream))))
             {
@@ -942,7 +953,7 @@ pace::task<apply_result> edge_node::apply_configuration(
         const bool active = running != listeners_.end();
         auto action = active && wanted ? compare_listener((*running)->config, *new_inbound) : listener_change::restart;
         if (action == listener_change::keep
-            && (refresh_identity(*new_inbound)
+            && (refresh_publication(*new_inbound)
                 || (new_inbound->upstream
                     && upstreams_.at(*new_inbound->upstream) != next_upstreams.at(*new_inbound->upstream))))
         {

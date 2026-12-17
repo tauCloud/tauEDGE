@@ -1,4 +1,6 @@
 #include <pace/http1/protocol.hpp>
+#include <pace/http2/protocol.hpp>
+#include <pace/http3/protocol.hpp>
 #include <pace/net/any_stream.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
@@ -17,8 +19,8 @@
 #include <edge/core/detail/address.hpp>
 #include <edge/core/detail/owned_stream.hpp>
 #include <edge/core/detail/publishing.hpp>
+#include <edge/core/detail/quic_path.hpp>
 #include <edge/core/detail/session_text.hpp>
-#include <edge/core/inbound/tcp_inbound.hpp>
 #include <edge/services/gateway/publisher.hpp>
 #include <edge/services/gateway/reverse_proxy.hpp>
 
@@ -55,20 +57,6 @@ std::optional<std::string> request_host(std::string_view authority)
         }
     }
     return detail::canonical_route_host(authority);
-}
-
-pace::http1::admission admit(const pace::http1::request_head& head)
-{
-    if (iequals(head.method, "CONNECT"))
-    {
-        return pace::http1::admission::reject(pace::http::text("Method Not Allowed\n", 405));
-    }
-    if (head.form != pace::http::target_form::origin || head.target.contains('#')
-        || std::ranges::any_of(head.headers, [](const auto& field) { return iequals(field.name, "upgrade"); }))
-    {
-        return pace::http1::admission::reject(pace::http::text("Bad Request\n", 400));
-    }
-    return pace::http1::admission::accept();
 }
 
 // Both HTTP legs have their own framing. Remove fields nominated by *every* Connection header, including
@@ -128,7 +116,7 @@ void strip_headers(pace::http::header_map& fields, std::string* content_type = n
         [&](const auto& field)
         {
             auto name = pace::ascii::to_lower(field.name);
-            if (removed.contains(name))
+            if (removed.contains(name) || (content_type && name == "alt-svc"))
             {
                 return true;
             }
@@ -140,178 +128,237 @@ void strip_headers(pace::http::header_map& fields, std::string* content_type = n
     );
 }
 
-void check_backend(const target& backend)
+void check_backend(const http_destination& backend)
 {
-    if (backend.host.empty() || !backend.port)
+    if (!backend.files && (backend.address.host.empty() || !backend.address.port))
     {
         throw std::invalid_argument("reverse_proxy: missing backend host or port");
     }
 }
 
-class reverse_proxy final
-    : public tcp_inbound
-    , public http_publisher
+template <class Client>
+pace::task<pace::http::response> exchange(Client& client, pace::http::request request)
 {
-public:
-    reverse_proxy(
-        pace::io_context& io,
-        std::string tag,
-        pace::tcp::endpoint listen,
-        reverse_proxy_options options,
-        session_handler& handler,
-        bool dual_stack
-    )
-        : tcp_inbound(io, std::move(tag), std::move(listen), handler, 64, dual_stack)
-        , options_(std::move(options))
+    // Closing the transport also wakes custom outbound reads which cannot poll cancellation.
+    const auto token = co_await pace::this_task::cancellation();
+    auto cancelled = pace::this_context().on_cancel(token, [&](std::error_code) { client.close(); });
+    try
     {
-    }
-
-    void publish(reverse_proxy_options options) noexcept override
-    {
-        // An in-flight request already owns its destination, and each handshake holds its own shared identity.
-        options_ = std::move(options);
-    }
-
-private:
-    const target* match(std::string_view host, std::string_view path) const
-    {
-        for (const auto& route : options_.routes)
-        {
-            if (!route.host.empty() && route.host != host)
-            {
-                continue;
-            }
-            if (route.path == "/" || path == route.path
-                || (path.starts_with(route.path) && path[route.path.size()] == '/'))
-            {
-                return &route.destination;
-            }
-        }
-        return options_.fallback ? &*options_.fallback : nullptr;
-    }
-
-    pace::task<pace::http::response> forward(pace::http::request request, session_meta session, std::string host)
-    {
-        strip_headers(request.headers);
-        request.headers.push_back({"Host", detail::format_target(session.destination)});
-        request.version = "HTTP/1.1";
-        request.keep_alive = false;
-        request.chunked = false;
-        request.trailers.clear();
-
-        // No direct socket or DNS fallback. The node owns the route decision and the complete outbound chain.
-        auto stream = co_await handler().connect_stream(std::move(session), std::move(host));
-        if (!stream)
-        {
-            co_return pace::http::text("Bad Gateway\n", 502);
-        }
-        pace::http1::limits limits;
-        limits.max_body_bytes = 8 * 1024 * 1024;
-        pace::http1::basic_connection<pace::any_stream> backend(detail::owned_stream(std::move(stream)), limits);
-        // Some custom transports wake pending reads only when closed.
-        const auto token = co_await pace::this_task::cancellation();
-        auto cancelled = context().on_cancel(token, [&](std::error_code) { backend.close(); });
-        pace::http::response response;
-        try
-        {
-            response = co_await backend.request(std::move(request));
-        }
-        catch (const std::system_error&)
-        {
-            // Closing the transport may report an I/O error instead of the expired request deadline.
-            token.throw_if_cancelled();
-            throw;
-        }
+        auto response = co_await client.request(std::move(request));
         strip_headers(response.headers, &response.content_type);
         response.close = false;
         response.chunked = false;
         response.trailers.clear();
         co_return response;
     }
-
-    pace::task<pace::http::response> dispatch(pace::http::request request, const target& source)
+    catch (const std::system_error&)
     {
-        auto host = request_host(request.header("host"));
-        const auto path =
-            detail::canonical_route_path(std::string_view(request.target).substr(0, request.target.find('?')));
-        if (!host || !path)
+        token.throw_if_cancelled();
+        throw;
+    }
+}
+
+pace::task<pace::http::response> forward(
+    session_handler& handler,
+    pace::http::request request,
+    session_meta session,
+    std::string host,
+    detail::backend_protocol protocol,
+    std::shared_ptr<const pace::crypto::trust_store> trust
+)
+{
+    using enum detail::backend_protocol;
+    const auto destination = session.destination;
+    const auto authority = detail::format_target(destination);
+    strip_headers(request.headers);
+    request.connection.reset();
+    request.version.clear();
+    request.keep_alive = false;
+    request.chunked = false;
+    request.trailers.clear();
+    pace::tls::config tls;
+    tls.trust = std::move(trust);
+    constexpr auto limit = 8 * 1024 * 1024;
+    if (protocol == h3)
+    {
+        tls.alpn = {"h3"};
+        auto path = co_await handler.connect_datagram(std::move(session), std::move(host));
+        if (!path)
         {
-            co_return pace::http::text("Bad Request\n", 400);
-        }
-        const auto* backend = match(*host, *path);
-        if (!backend)
-        {
-            co_return pace::http::text("Not Found\n", 404);
-        }
-        session_meta session{
-            .id = next_session_id(),
-            .inbound_tag = tag(),
-            .inbound_type = "reverse_proxy",
-            .transport = network::tcp,
-            .source = source,
-            .destination = *backend,
-            .fixed_destination = true,
-        };
-        try
-        {
-            co_return co_await pace::with_deadline(
-                pace::deadline::after(30s),
-                forward(std::move(request), std::move(session), std::move(*host))
-            );
-        }
-        catch (const std::system_error& error)
-        {
-            if (error.code() == std::errc::operation_canceled)
-            {
-                throw;
-            }
-            if (error.code() == std::errc::timed_out)
-            {
-                co_return pace::http::text("Gateway Timeout\n", 504);
-            }
-            if (error.code() == std::errc::permission_denied || error.code() == std::errc::operation_not_permitted)
-            {
-                co_return pace::http::text("Forbidden\n", 403);
-            }
             co_return pace::http::text("Bad Gateway\n", 502);
         }
-        catch (const std::invalid_argument&)
-        {
-            co_return pace::http::text("Bad Request\n", 400);
-        }
+        auto transport = co_await detail::connect_quic(std::move(path), destination, std::move(tls));
+        pace::http3::limits bounds;
+        bounds.max_body_bytes = limit;
+        pace::http3::connection client(std::move(transport), authority, bounds);
+        co_return co_await exchange(client, std::move(request));
     }
 
-    pace::task<void> handle_connection(pace::tcp::stream client) override
+    auto stream = co_await handler.connect_stream(std::move(session), std::move(host));
+    if (!stream)
     {
-        auto peer = client.remote_endpoint();
-        const target source{detail::unmap_ipv4(std::move(peer.address)), peer.port};
-        pace::http::handler requests = [this, &source](pace::http::request request)
-        { return dispatch(std::move(request), source); };
-        pace::http1::server_options server;
-        server.admit = admit;
-        server.header_timeout = 10s;
-        server.request_timeout = 30s;
-        server.send_timeout = 30s;
-        if (options_.credentials)
-        {
-            pace::tls::config tls;
-            tls.identity = options_.credentials;
-            tls.alpn = {"http/1.1"};
-            auto secured = co_await pace::with_deadline(
-                pace::deadline::after(10s),
-                pace::tls::accept(std::move(client), std::move(tls))
-            );
-            co_await pace::http1::serve_connection(std::move(secured), std::move(requests), std::move(server));
-        }
-        else
-        {
-            co_await pace::http1::serve_connection(std::move(client), std::move(requests), std::move(server));
-        }
+        co_return pace::http::text("Bad Gateway\n", 502);
+    }
+    detail::owned_stream transport(std::move(stream));
+    pace::http1::limits bounds;
+    bounds.max_body_bytes = limit;
+    if (protocol != h2)
+    {
+        request.headers.push_back({"Host", authority});
+        request.version = "HTTP/1.1";
+    }
+    if (protocol == http)
+    {
+        pace::http1::basic_connection<pace::any_stream> client(std::move(transport), bounds);
+        co_return co_await exchange(client, std::move(request));
     }
 
-    reverse_proxy_options options_;
-};
+    tls.alpn = {protocol == h2 ? "h2" : "http/1.1"};
+    pace::tls::stream secured(std::move(transport), std::move(tls), pace::tls::role::client);
+    co_await secured.handshake(destination.host);
+    if (protocol == h2)
+    {
+        if (secured.selected_protocol() != "h2")
+        {
+            co_return pace::http::text("Bad Gateway\n", 502);
+        }
+        pace::http2::limits limits;
+        limits.max_body_bytes = limit;
+        pace::http2::connection client(std::move(secured), authority, limits);
+        co_return co_await exchange(client, std::move(request));
+    }
+    pace::http1::basic_connection<pace::tls::stream> client(std::move(secured), bounds);
+    co_return co_await exchange(client, std::move(request));
+}
 } // namespace
+
+http_publisher::http_publisher(std::string tag, reverse_proxy_options options, session_handler& handler)
+    : options_(std::move(options))
+    , tag_(std::move(tag))
+    , handler_(handler)
+{
+}
+
+void http_publisher::publish(reverse_proxy_options options) noexcept
+{
+    options_ = std::move(options);
+}
+
+pace::http::handler http_publisher::requests(const pace::tcp::endpoint& peer)
+{
+    const target source{detail::unmap_ipv4(peer.address), peer.port};
+    return [this, source, connection = next_connection_id()](pace::http::request request)
+    { return respond(std::move(request), source, connection); };
+}
+
+pace::task<pace::http::response> http_publisher::respond(
+    pace::http::request request,
+    target source,
+    std::uint64_t connection
+)
+{
+    const auto alt_svc = options_.alt_svc;
+    auto response = co_await dispatch(std::move(request), std::move(source), connection);
+    if (!alt_svc.empty())
+    {
+        response.headers.push_back({"Alt-Svc", alt_svc});
+    }
+    co_return response;
+}
+
+const http_destination* http_publisher::match(std::string_view host, std::string_view path) const
+{
+    for (const auto& route : options_.routes)
+    {
+        if (!route.host.empty() && route.host != host)
+        {
+            continue;
+        }
+        if (route.path == "/" || path == route.path || (path.starts_with(route.path) && path[route.path.size()] == '/'))
+        {
+            return &route.destination;
+        }
+    }
+    return options_.fallback ? &*options_.fallback : nullptr;
+}
+
+pace::task<pace::http::response> http_publisher::dispatch(
+    pace::http::request request,
+    target source,
+    std::uint64_t connection
+)
+{
+    if (iequals(request.method, "CONNECT") || !request.connect_protocol.empty())
+    {
+        co_return pace::http::text("Method Not Allowed\n", 405);
+    }
+    if (request.form != pace::http::target_form::origin || request.target.contains('#')
+        || !request.header("upgrade").empty())
+    {
+        co_return pace::http::text("Bad Request\n", 400);
+    }
+    auto host = request_host(request.header("host"));
+    const auto path =
+        detail::canonical_route_path(std::string_view(request.target).substr(0, request.target.find('?')));
+    if (!host || !path)
+    {
+        co_return pace::http::text("Bad Request\n", 400);
+    }
+    const auto* backend = match(*host, *path);
+    if (!backend)
+    {
+        co_return pace::http::text("Not Found\n", 404);
+    }
+    // Copy the service handle before suspending. Reload may replace the entire route table.
+    if (backend->files)
+    {
+        auto files = *backend->files;
+        auto response = co_await files(std::move(request));
+        if (response.header("x-content-type-options").empty())
+        {
+            response.headers.push_back({"X-Content-Type-Options", "nosniff"});
+        }
+        co_return response;
+    }
+    const auto protocol = backend->protocol;
+    session_meta session{
+        .id = next_session_id(),
+        .inbound_tag = tag_,
+        .inbound_type = "reverse_proxy",
+        .transport = protocol == detail::backend_protocol::h3 ? network::udp : network::tcp,
+        .source = source,
+        .destination = backend->address,
+        .fixed_destination = true,
+        .connection_id = connection,
+    };
+    try
+    {
+        co_return co_await pace::with_deadline(
+            pace::deadline::after(30s),
+            forward(handler_, std::move(request), std::move(session), std::move(*host), protocol, options_.trust)
+        );
+    }
+    catch (const std::system_error& error)
+    {
+        if (error.code() == std::errc::operation_canceled)
+        {
+            throw;
+        }
+        if (error.code() == std::errc::timed_out)
+        {
+            co_return pace::http::text("Gateway Timeout\n", 504);
+        }
+        if (error.code() == std::errc::permission_denied || error.code() == std::errc::operation_not_permitted)
+        {
+            co_return pace::http::text("Forbidden\n", 403);
+        }
+        co_return pace::http::text("Bad Gateway\n", 502);
+    }
+    catch (const std::invalid_argument&)
+    {
+        co_return pace::http::text("Bad Request\n", 400);
+    }
+}
 
 void prepare(reverse_proxy_options& options)
 {
@@ -349,23 +396,4 @@ void prepare(reverse_proxy_options& options)
     );
 }
 
-std::unique_ptr<inbound> make_reverse_proxy(
-    pace::io_context& io,
-    std::string tag,
-    pace::tcp::endpoint listen,
-    reverse_proxy_options options,
-    session_handler& handler,
-    bool dual_stack
-)
-{
-    prepare(options);
-    return std::make_unique<reverse_proxy>(
-        io,
-        std::move(tag),
-        std::move(listen),
-        std::move(options),
-        handler,
-        dual_stack
-    );
-}
 } // namespace tau::edge::services::gateway

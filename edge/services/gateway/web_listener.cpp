@@ -1,0 +1,254 @@
+#include <pace/http1/protocol.hpp>
+#include <pace/http2/protocol.hpp>
+#include <pace/http3/protocol.hpp>
+#include <pace/runtime/ascii.hpp>
+#include <pace/runtime/operation.hpp>
+#include <pace/runtime/task_group.hpp>
+#include <pace/tls/stream.hpp>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <utility>
+
+#include <edge/core/inbound/tcp_inbound.hpp>
+#include <edge/services/gateway/publisher.hpp>
+
+namespace tau::edge::services::gateway
+{
+namespace
+{
+using namespace std::chrono_literals;
+using pace::ascii::iequals;
+
+pace::http1::admission admit(const pace::http1::request_head& head)
+{
+    if (iequals(head.method, "CONNECT"))
+    {
+        return pace::http1::admission::reject(pace::http::text("Method Not Allowed\n", 405));
+    }
+    if (head.form != pace::http::target_form::origin || head.target.contains('#')
+        || std::ranges::any_of(head.headers, [](const auto& field) { return iequals(field.name, "upgrade"); }))
+    {
+        return pace::http1::admission::reject(pace::http::text("Bad Request\n", 400));
+    }
+    return pace::http1::admission::accept();
+}
+
+class reverse_proxy final
+    : public tcp_inbound
+    , public http_publisher
+{
+public:
+    reverse_proxy(
+        pace::io_context& io,
+        std::string tag,
+        pace::tcp::endpoint listen,
+        reverse_proxy_options options,
+        session_handler& handler,
+        bool dual_stack
+    )
+        : tcp_inbound(io, tag, std::move(listen), handler, 64, dual_stack)
+        , http_publisher(std::move(tag), std::move(options), handler)
+    {
+    }
+
+private:
+    pace::task<void> handle_connection(pace::tcp::stream client) override
+    {
+        auto handle = requests(client.remote_endpoint());
+        pace::http1::server_options server;
+        server.admit = admit;
+        server.header_timeout = 10s;
+        server.request_timeout = 30s;
+        server.send_timeout = 30s;
+        if (!options_.credentials)
+        {
+            co_await pace::http1::serve_connection(std::move(client), std::move(handle), std::move(server));
+            co_return;
+        }
+        pace::tls::config tls;
+        tls.identity = options_.credentials;
+        tls.alpn = options_.alpn;
+        const bool allow_http1 = std::ranges::find(tls.alpn, "http/1.1") != tls.alpn.end();
+        auto secured = co_await pace::with_deadline(
+            pace::deadline::after(10s),
+            pace::tls::accept(std::move(client), std::move(tls))
+        );
+        if (secured.selected_protocol() == "h2")
+        {
+            pace::http2::server_options h2;
+            h2.request_timeout = 30s;
+            h2.send_timeout = 30s;
+            h2.bounds.max_concurrent_handlers = 8;
+            co_await pace::http2::serve_connection(std::move(secured), std::move(handle), h2);
+        }
+        else if (allow_http1)
+        {
+            co_await pace::http1::serve_connection(std::move(secured), std::move(handle), std::move(server));
+        }
+    }
+};
+
+class quic_publisher final
+    : public inbound
+    , public http_publisher
+{
+public:
+    quic_publisher(
+        pace::io_context& io,
+        std::string tag,
+        const pace::tcp::endpoint& listen,
+        reverse_proxy_options options,
+        session_handler& handler,
+        bool dual_stack
+    )
+        : http_publisher(tag, std::move(options), handler)
+        , tag_(std::move(tag))
+    {
+        if (!options_.credentials)
+        {
+            throw std::invalid_argument("HTTP/3 requires TLS credentials");
+        }
+        pace::tls::config tls;
+        tls.alpn = {"h3"};
+        tls.select_identity = [this](std::string_view, std::span<const std::byte>) { return options_.credentials; };
+        pace::quic::transport_options transport;
+        // Keep the address used by the session policy fixed for the lifetime of the connection.
+        transport.active_migration = false;
+        const auto bind = [&](pace::udp::endpoint ep)
+        { sockets_.push_back(std::make_unique<pace::quic::listener>(io, std::move(ep), tls, transport)); };
+        bind({listen.address, listen.port});
+        if (dual_stack)
+        {
+            bind({"0.0.0.0", bound_address().port});
+        }
+    }
+
+    const std::string& tag() const noexcept override
+    {
+        return tag_;
+    }
+
+    target bound_address() const override
+    {
+        auto ep = sockets_.front()->local_endpoint();
+        return {std::move(ep.address), ep.port};
+    }
+
+    void stop() noexcept override
+    {
+        stop_.request_cancellation();
+    }
+
+    pace::task<void> run() override
+    {
+        if (std::exchange(started_, true))
+        {
+            throw std::logic_error("HTTP/3 listener runs once");
+        }
+
+        struct cleanup
+        {
+            quic_publisher& self;
+
+            ~cleanup()
+            {
+                for (auto& socket : self.sockets_)
+                {
+                    socket->close();
+                }
+            }
+        } close{*this};
+
+        try
+        {
+            co_await pace::with_cancellation(
+                stop_.token(),
+                pace::with_task_group(
+                    [this](pace::task_group& group)
+                    {
+                        if (sockets_.size() > 1)
+                        {
+                            (void)group.spawn(accept_loop(group, *sockets_.back()));
+                        }
+                        return accept_loop(group, *sockets_.front());
+                    }
+                )
+            );
+        }
+        catch (const std::system_error& error)
+        {
+            if (error.code() != std::errc::operation_canceled || !stop_.token().cancelled())
+            {
+                throw;
+            }
+        }
+    }
+
+private:
+    pace::task<void> accept_loop(pace::task_group& group, pace::quic::listener& listener)
+    {
+        for (;;)
+        {
+            auto incoming = co_await listener.accept();
+            if (active_ >= 64)
+            {
+                incoming.close(0x107);
+                continue;
+            }
+            ++active_;
+            (void)group.spawn(serve(std::move(incoming)));
+        }
+    }
+
+    pace::task<void> serve(pace::quic::connection incoming)
+    {
+        try
+        {
+            const auto peer = incoming.remote_endpoint();
+            pace::http3::server_options h3;
+            h3.request_timeout = 30s;
+            h3.send_timeout = 30s;
+            h3.bounds.max_concurrent_handlers = 8;
+            co_await pace::http3::serve_connection(std::move(incoming), requests({peer.address, peer.port}), h3);
+        }
+        catch (const std::system_error&)
+        {
+            // Failure of one peer must not cancel the other connections or the listener.
+        }
+        --active_;
+    }
+
+    std::string tag_;
+    std::vector<std::unique_ptr<pace::quic::listener>> sockets_;
+    pace::cancellation_source stop_;
+    std::size_t active_ = 0;
+    bool started_ = false;
+};
+} // namespace
+
+std::unique_ptr<inbound> make_reverse_proxy(
+    pace::io_context& io,
+    std::string tag,
+    pace::tcp::endpoint listen,
+    reverse_proxy_options options,
+    session_handler& handler,
+    bool dual_stack
+)
+{
+    prepare(options);
+    if (options.quic)
+    {
+        return std::make_unique<quic_publisher>(io, std::move(tag), listen, std::move(options), handler, dual_stack);
+    }
+    return std::make_unique<reverse_proxy>(
+        io,
+        std::move(tag),
+        std::move(listen),
+        std::move(options),
+        handler,
+        dual_stack
+    );
+}
+} // namespace tau::edge::services::gateway

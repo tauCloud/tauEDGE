@@ -16,6 +16,9 @@ namespace tau::edge::node
 {
 using upstream_table = std::map<std::string, services::gateway::pool_ptr, std::less<>>;
 
+/// Open document roots and verify web credentials without binding sockets.
+void check_web_options(const config::inbound_config& settings);
+
 /// Prepare only referenced groups. Reuse unchanged groups to preserve probe state and the selection cursor.
 [[nodiscard]] upstream_table prepare_upstreams(
     const config::edge_config& next,

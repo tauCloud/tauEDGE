@@ -6,8 +6,12 @@
 #include <string>
 #include <vector>
 
+#include <tau/transfer/connection.hpp>
+
 namespace tau::edge
 {
+using transfer::next_connection_id;
+
 enum class network
 {
     tcp,

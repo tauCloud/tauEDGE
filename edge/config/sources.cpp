@@ -355,6 +355,21 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
     {
         for (auto& inbound : *part.inbound)
         {
+            resolve(inbound.upstream_ca_file, base);
+            if (inbound.files)
+            {
+                relative_path(inbound.files->root);
+            }
+            if (inbound.routes)
+            {
+                for (auto& route : *inbound.routes)
+                {
+                    if (route.files)
+                    {
+                        relative_path(route.files->root);
+                    }
+                }
+            }
             if (inbound.tls)
             {
                 resolve(inbound.tls->certificate_path, base);

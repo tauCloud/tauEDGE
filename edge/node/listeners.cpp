@@ -57,23 +57,60 @@ const config::upstream_config& find_group(const config::edge_config& config, con
     return *it;
 }
 
-services::gateway::reverse_proxy_options make_http_options(const config::inbound_config& settings)
+services::gateway::http_destination web_destination(
+    std::string_view path,
+    std::string_view address,
+    const std::optional<config::static_files_config>& files
+)
+{
+    services::gateway::http_destination result;
+    if (files)
+    {
+        pace::gateway::static_files_options options;
+        options.index = files->index;
+        options.cache_control = files->cache_control;
+        options.max_file_bytes = files->max_file_bytes;
+        result.files.emplace(std::string(detail::canonical_route_path(path).value()), files->root, std::move(options));
+    }
+    else
+    {
+        result.protocol = detail::http_backend(address);
+        result.address = gateway_target(address);
+    }
+    return result;
+}
+
+services::gateway::reverse_proxy_options make_web_options(const config::inbound_config& settings)
 {
     services::gateway::reverse_proxy_options options;
-    if (settings.target)
+    options.quic = config::is_udp_listener(settings);
+    if (settings.http3_port)
     {
-        options.fallback = gateway_target(*settings.target);
+        options.alt_svc = std::format("h3=\":{}\"; ma=3600", *settings.http3_port);
+    }
+    if (settings.target || settings.files)
+    {
+        options.fallback = web_destination("/", settings.target.value_or(""), settings.files);
     }
     if (settings.tls && settings.tls->enabled.value_or(true))
     {
         options.credentials = make_server_credentials(settings);
+        if (settings.tls->alpn)
+        {
+            options.alpn = *settings.tls->alpn;
+        }
+    }
+    if (settings.upstream_ca_file)
+    {
+        pace::tls::config tls;
+        pace::tls::load_verify_pem(tls, read_file(*settings.upstream_ca_file, "upstream CA"));
+        options.trust = std::move(tls.trust);
     }
     if (settings.routes)
     {
         for (const auto& route : *settings.routes)
         {
-            const auto host = route.host.empty() ? std::string{} : detail::canonical_route_host(route.host).value();
-            options.routes.push_back({host, route.path, gateway_target(route.target)});
+            options.routes.push_back({route.host, route.path, web_destination(route.path, route.target, route.files)});
         }
     }
     return options;
@@ -96,6 +133,12 @@ services::gateway::tls_routes make_tls_routes(const config::inbound_config& sett
     return routes;
 }
 } // namespace
+
+void check_web_options(const config::inbound_config& settings)
+{
+    auto options = make_web_options(settings);
+    services::gateway::prepare(options);
+}
 
 upstream_table prepare_upstreams(
     const config::edge_config& next,
@@ -188,7 +231,14 @@ listener_change compare_listener(config::inbound_config current, const config::i
     else if (config::is_publishing_inbound(next))
     {
         current.target = next.target;
+        if (config::is_udp_listener(current) != config::is_udp_listener(next))
+        {
+            return listener_change::restart;
+        }
         current.routes = next.routes;
+        current.files = next.files;
+        current.http3_port = next.http3_port;
+        current.upstream_ca_file = next.upstream_ca_file;
         // Changing between cleartext and TLS must also retire existing cleartext connections.
         const auto tls = [](const auto& listener) { return listener.tls && listener.tls->enabled.value_or(true); };
         if (tls(current) == tls(next))
@@ -245,7 +295,7 @@ std::unique_ptr<inbound> make_listener(
                 io,
                 settings.tag,
                 address,
-                make_http_options(settings),
+                make_web_options(settings),
                 handler,
                 dual
             );
@@ -316,7 +366,7 @@ std::function<void()> prepare_listener_update(
     }
     if (auto* web = dynamic_cast<services::gateway::http_publisher*>(&running))
     {
-        auto options = make_http_options(next);
+        auto options = make_web_options(next);
         services::gateway::prepare(options);
         return [web, options = std::move(options)]() mutable { web->publish(std::move(options)); };
     }

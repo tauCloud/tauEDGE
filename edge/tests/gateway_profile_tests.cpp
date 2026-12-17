@@ -93,7 +93,7 @@ TEST_CASE("gateway profile: field ownership, certificate and route checks remain
     auto& tls = *config->inbound[2].tls;
     tls.certificate_path.reset();
     tls.key = "also inline";
-    tls.alpn = std::vector<std::string>{"h2"};
+    tls.alpn = std::vector<std::string>{"h3", "h2"};
     config->inbound[3].tls.emplace();
     config->route->rules->front().source_ip_cidr = std::vector<std::string>{"127.0.0.1/33"};
     const auto problems = validate(*config);

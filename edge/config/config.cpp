@@ -468,7 +468,11 @@ bool is_publishing_inbound(const inbound_config& inbound) noexcept
 
 bool is_udp_listener(const inbound_config& inbound) noexcept
 {
-    return inbound.type == "udp" || inbound.type == "hysteria2";
+    return inbound.type == "udp" || inbound.type == "hysteria2"
+           || (inbound.type == "reverse_proxy"
+               && (inbound.listen.ends_with("/udp")
+                   || (inbound.tls && inbound.tls->alpn && inbound.tls->alpn->size() == 1
+                       && inbound.tls->alpn->front() == "h3")));
 }
 
 std::vector<std::string> effective_services(const edge_config& config)

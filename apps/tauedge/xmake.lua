@@ -3,7 +3,7 @@ target("tauedge")
     add_files("*.cpp")
     add_deps("tauedge_core")
     add_tests("version", {runargs = "--version", plain = true, pass_outputs = "tauedge 0.1.0-alpha.1\n"})
-    local examples = {"gateway", "gateway-pool", "gateway-web"}
+    local examples = {"gateway", "gateway-pool", "gateway-web", "gateway-site"}
     if not has_config("gateway_only") then
         for _, name in ipairs({"tauedge", "client-tun", "client-proxy", "proxy-access", "account-routing", "vpn-upstreams", "site-and-gateway", "server-anytls", "server-vless-reality",
                               "server-hysteria2", "client-anytls", "client-vless", "client-hysteria2",

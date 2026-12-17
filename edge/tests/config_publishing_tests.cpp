@@ -145,7 +145,7 @@ TEST_CASE("publishing: backend checks apply to every route and the default")
     CHECK(has_problem(problems, "inbound[0].target", "loop"));
     CHECK(has_problem(problems, "inbound[0].routes[0].target", "loop"));
     CHECK(has_problem(problems, "inbound[0].routes[1].target", "wildcard"));
-    for (auto value : {"", "http://example.org:8080", "name:0", "bad host:80", "*.example.org:80"})
+    for (auto value : {"", "ftp://example.org:8080", "name:0", "bad host:80", "*.example.org:80"})
     {
         routes[0].target = value;
         CHECK_MESSAGE(has_problem(validate(*config), "inbound[0].routes[0].target"), value);
@@ -241,13 +241,13 @@ TEST_CASE("publishing: TLS passthrough routes use SNI only and never terminate T
     CHECK(validate(*config).empty());
 }
 
-TEST_CASE("publishing: reverse proxy TLS requires one certificate, one key and HTTP/1.1")
+TEST_CASE("publishing: reverse proxy TLS requires one certificate, one key and consistent ALPN")
 {
     auto config = parse(web);
     REQUIRE(config);
     auto& tls = config->inbound.front().tls.emplace();
     tls.enabled = false;
-    tls.alpn = std::vector<std::string>{"h2", "http/1.1"};
+    tls.alpn = std::vector<std::string>{"h2", "h2"};
     auto problems = validate(*config);
     for (auto key : {"enabled", "certificate", "key", "alpn"})
     {
@@ -263,4 +263,74 @@ TEST_CASE("publishing: reverse proxy TLS requires one certificate, one key and H
     problems = validate(*config);
     CHECK(has_problem(problems, "inbound[0].tls.certificate_path"));
     CHECK(has_problem(problems, "inbound[0].tls.key_path"));
+}
+
+TEST_CASE("publishing: file roots are source relative and independent of upstream authorities")
+{
+    const source files[] = {{"conf.d/site.toml", R"(
+[node]
+id = "site"
+services = ["gateway"]
+[[inbound]]
+type = "reverse_proxy"
+tag = "web"
+listen = "127.0.0.1:8080"
+files = {root = "www"}
+upstream_ca_file = "ca.pem"
+[[inbound.routes]]
+path = "/assets"
+files = {root = "../public"}
+[[inbound.routes]]
+path = "/api"
+target = "h2://localhost:9443"
+)"}};
+    auto config = parse_sources(files);
+    REQUIRE_MESSAGE(config, (config ? "" : config.error().front().message));
+    auto& site = config->inbound.front();
+    CHECK(site.files->root == std::filesystem::path("conf.d/www").make_preferred().string());
+    CHECK(site.routes->front().files->root == "public");
+    CHECK(site.upstream_ca_file == std::filesystem::path("conf.d/ca.pem").make_preferred().string());
+    CHECK(validate(*config).empty());
+    auto text = to_toml(*config);
+    REQUIRE(text);
+    auto roundtrip = parse(*text);
+    REQUIRE_MESSAGE(roundtrip, *text);
+    CHECK(*roundtrip == *config);
+    site.target = "localhost:8888";
+    site.files->index = "../index.html";
+    site.files->max_file_bytes = 0;
+    site.files->cache_control = "ok\r\n";
+    site.routes->front().target = "localhost:8443";
+    site.http3_port = 443;
+    auto problems = validate(*config);
+    for (const auto* key :
+         {"files", "files.index", "files.max_file_bytes", "files.cache_control", "routes[0].files", "http3_port"})
+    {
+        CHECK_MESSAGE(has_problem(problems, std::string("inbound[0].") + key), key);
+    }
+}
+
+TEST_CASE("publishing: HTTP versions match their transports and reject only same-transport loops")
+{
+    auto cfg = parse(web);
+    REQUIRE(cfg);
+    auto& site = cfg->inbound.front();
+    auto& tls = site.tls.emplace();
+    tls.certificate = "pem";
+    tls.key = "key";
+    tls.alpn = std::vector<std::string>{"h2", "http/1.1"};
+    site.target = "h3://127.0.0.1:8080";
+    site.http3_port = 8080;
+    CHECK(validate(*cfg).empty());
+    site.http3_port.reset();
+    tls.alpn = std::vector<std::string>{"h3"};
+    CHECK(has_problem(validate(*cfg), "inbound[0].listen"));
+    site.listen = "0.0.0.0:8080/udp";
+    CHECK(has_problem(validate(*cfg), "inbound[0].target", "loop"));
+    site.target = "https://127.0.0.1:8080";
+    CHECK(validate(*cfg).empty());
+    tls.alpn = std::vector<std::string>{"h2"};
+    CHECK(has_problem(validate(*cfg), "inbound[0].tls.alpn"));
+    site.tls.reset();
+    CHECK(has_problem(validate(*cfg), "inbound[0].listen"));
 }

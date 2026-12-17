@@ -172,15 +172,44 @@ void check_publishing(
             out.push_back({std::format("{}.{}", path, key), std::format("not used by {} inbounds", inbound.type)});
         }
     };
+    const auto check_files = [&](const std::string& field, const static_files_config& files, bool has_target)
+    {
+        if (sni || has_target)
+        {
+            out.push_back({field, "files requires reverse_proxy and excludes target"});
+        }
+        if (files.root.empty() || files.root.contains('\0'))
+        {
+            out.push_back({field + ".root", "expected a document root"});
+        }
+        if (!files.index.empty()
+            && (files.index.starts_with('.') || files.index.find_first_of("/\\:%") != std::string::npos
+                || files.index.contains('\0')))
+        {
+            out.push_back({field + ".index", "expected a non-hidden file name, or empty to disable directory indexes"});
+        }
+        if (!files.max_file_bytes || files.max_file_bytes > 64 * 1024 * 1024)
+        {
+            out.push_back({field + ".max_file_bytes", "expected 1 to 67108864 bytes"});
+        }
+        if (std::ranges::any_of(files.cache_control, [](unsigned char c) { return c < 32 || c == 127; }))
+        {
+            out.push_back({field + ".cache_control", "invalid Cache-Control value"});
+        }
+    };
+    if (inbound.files)
+    {
+        check_files(path + ".files", *inbound.files, inbound.target.has_value());
+    }
     unused(inbound.upstream.has_value(), "upstream");
     unused(inbound.sniff.has_value(), "sniff");
     unused(inbound.sniff_override_destination.has_value(), "sniff_override_destination");
     unused(inbound.sniff_timeout.has_value(), "sniff_timeout");
     if (!inbound.routes || inbound.routes->empty())
     {
-        if (!inbound.target)
+        if (!inbound.target && !inbound.files)
         {
-            out.push_back({path + ".target", "provide a default target or at least one route"});
+            out.push_back({path + ".target", "provide a target, files or at least one route"});
         }
         return;
     }
@@ -189,7 +218,14 @@ void check_publishing(
     {
         const auto& route = (*inbound.routes)[i];
         const auto field = std::format("{}.routes[{}]", path, i);
-        check_backend(field + ".target", route.target);
+        if (route.files)
+        {
+            check_files(field + ".files", *route.files, !route.target.empty());
+        }
+        else
+        {
+            check_backend(field + ".target", route.target);
+        }
         const auto host = route.host.empty() && !sni ? std::optional<std::string>("")
                                                      : edge::detail::canonical_route_host(route.host, sni);
         if (!host)
@@ -238,13 +274,15 @@ void check_forwarding(
     const bool publishing = is_publishing_inbound(inbound);
     const auto check_backend = [&](const std::string& field, std::string_view value)
     {
+        const bool quic =
+            inbound.type == "reverse_proxy" && edge::detail::http_backend(value) == edge::detail::backend_protocol::h3;
         if (const auto target = check_target(out, field, value))
         {
             if (publishing && target->is_domain && !edge::detail::canonical_route_host(target->host, true))
             {
                 out.push_back({field, "expected a backend DNS name or IP address with a port"});
             }
-            else if (loops(*target))
+            else if (loops(*target) && (inbound.type != "reverse_proxy" || quic == is_udp_listener(inbound)))
             {
                 out.push_back({field, "forwarding directly to this listener creates a loop"});
             }
@@ -293,9 +331,11 @@ void check_gateway(std::vector<problem>& out, const edge_config& config)
 {
     const bool proxy = has_proxy_egress(config);
     const bool tun = std::ranges::find(config.inbound, "tun", &inbound_config::type) != config.inbound.end();
-    const bool vpn = config.outbound && std::ranges::any_of(
-        *config.outbound, [](const auto& entry) { return entry.type == "wireguard" || entry.type == "ipsec"; }
-    );
+    const bool vpn = config.outbound
+                     && std::ranges::any_of(
+                         *config.outbound,
+                         [](const auto& entry) { return entry.type == "wireguard" || entry.type == "ipsec"; }
+                     );
     const auto groups = check_groups(out, config, !proxy && !tun && !vpn);
     const bool override_destination = config.route && config.route->sniff_override_destination.value_or(false);
     for (std::size_t i = 0; i < config.inbound.size(); ++i)

@@ -258,7 +258,7 @@ struct inbound_tls_config
     /// Unencrypted PEM private key of the leaf.
     std::optional<std::string> key;
     std::optional<std::string> key_path;
-    /// ALPN protocols in preference order. reverse_proxy uses http/1.1 and hysteria2 uses h3.
+    /// ALPN protocols in preference order. reverse_proxy uses h2 and/or http/1.1 on TCP or h3 on UDP.
     std::optional<std::vector<std::string>> alpn;
 
     friend bool operator==(const inbound_tls_config&, const inbound_tls_config&) = default;
@@ -315,6 +315,17 @@ struct user_config
     friend bool operator==(const user_config&, const user_config&) = default;
 };
 
+/// One directory mounted at a reverse proxy's default path or a route prefix.
+struct static_files_config
+{
+    std::string root;
+    std::string index = "index.html";
+    std::string cache_control = "no-cache";
+    std::size_t max_file_bytes = 8 * 1024 * 1024;
+
+    friend bool operator==(const static_files_config&, const static_files_config&) = default;
+};
+
 /// A backend selected by HTTP Host and path, or by the server name in a TLS ClientHello.
 struct http_route_config
 {
@@ -324,6 +335,7 @@ struct http_route_config
     std::string path = "/";
     /// Backend address, "host:port" or "[v6]:port".
     std::string target;
+    std::optional<static_files_config> files{};
 
     friend bool operator==(const http_route_config&, const http_route_config&) = default;
 };
@@ -334,15 +346,20 @@ struct inbound_config
     /// Protocol name, e.g. "tcp", "udp", "reverse_proxy", "tls_passthrough", "mixed", "socks", "http", "tun".
     std::string type;
     /// "host:port", "[v6]:port", optionally suffixed with "/tcp" or "/udp". Port 0 lets the system pick a free port
-    /// (the node logs it; for tests). Not used by "tun". udp and hysteria2 listen on UDP, the others on TCP.
+    /// (the node logs it; for tests). Not used by "tun". udp, hysteria2 and HTTP/3 listen on UDP.
     std::string listen;
 
     /// Fixed "host:port" or "[v6]:port" destination for tcp and udp. For reverse_proxy and tls_passthrough,
-    /// the optional default backend when no route matches.
+    /// the optional default backend when no route matches. HTTP supports http://, https://, h2:// and h3://.
     std::optional<std::string> target;
     /// tcp, udp: the tag of an [[upstream]] group used instead of target.
     std::optional<std::string> upstream;
-    /// reverse_proxy, tls_passthrough: routing to plain HTTP/1.1 backends or transparent TLS backends.
+    /// reverse_proxy: serve local files when no route matches, or override upstream TLS trust.
+    std::optional<static_files_config> files{};
+    std::optional<std::string> upstream_ca_file;
+    /// Advertise the public HTTP/3 port from an HTTPS TCP listener. Does not bind a UDP socket.
+    std::optional<std::uint16_t> http3_port;
+    /// reverse_proxy, tls_passthrough: host and path routes or transparent TLS backends.
     std::optional<std::vector<http_route_config>> routes;
 
     // ---- type = "mixed", "socks", "http", and the protocol servers "anytls", "vless", "hysteria2" ----

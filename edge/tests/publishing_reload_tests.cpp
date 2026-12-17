@@ -240,3 +240,36 @@ TEST_CASE("publishing reload: an SNI route update affects only new TLS handshake
         }
     );
 }
+
+TEST_CASE("publishing reload: changing a document root is atomic on a keep-alive connection")
+{
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            temp_directory first, second;
+            first.write("index.html", "original");
+            second.write("index.html", "replacement");
+            auto original = publisher("reverse_proxy");
+            original->inbound.front().files.emplace().root = first.path().string();
+            co_await with_publisher(
+                original,
+                [&](pace::task_group&, node::edge_node& running, const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    pace::http1::connection client(co_await pace::tcp::connect(site));
+                    CHECK((co_await client.request(get("/"))).body == "original");
+                    const auto generation = running.generation();
+                    auto invalid = std::make_shared<config::edge_config>(*original);
+                    invalid->inbound.front().files->root = (first.path() / "missing").string();
+                    const auto rejected = co_await running.apply(invalid);
+                    CHECK_FALSE(rejected.applied);
+                    CHECK(running.generation() == generation);
+                    CHECK((co_await client.request(get("/"))).body == "original");
+                    auto next = std::make_shared<config::edge_config>(*original);
+                    next->inbound.front().files->root = second.path().string();
+                    check_in_place(co_await running.apply(next), running, site);
+                    CHECK((co_await client.request(get("/"))).body == "replacement");
+                }
+            );
+        }
+    );
+}

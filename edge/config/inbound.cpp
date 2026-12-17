@@ -57,6 +57,9 @@ void check_server_tls(std::vector<problem>& out, const std::string& path, const 
 void check_inbound_fields(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
 {
     const inbound_field fields[] = {
+        {"http3_port", inbound.http3_port.has_value(), {"reverse_proxy"}},
+        {"files", inbound.files.has_value(), {"reverse_proxy"}},
+        {"upstream_ca_file", inbound.upstream_ca_file.has_value(), {"reverse_proxy"}},
         {"tls", inbound.tls.has_value(), {"reverse_proxy", "anytls", "vless", "hysteria2"}},
         {"reality", inbound.reality.has_value(), {"vless"}},
         {"fallback", inbound.fallback.has_value(), {"vless"}},
@@ -82,6 +85,18 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
     {
         out.push_back({path + ".congestion_control", "expected cubic or bbr"});
     }
+    if (inbound.http3_port && (!*inbound.http3_port || !inbound.tls || is_udp_listener(inbound)))
+    {
+        out.push_back({path + ".http3_port", "advertise a nonzero UDP port on an HTTPS TCP listener"});
+    }
+    if (inbound.upstream_ca_file && (inbound.upstream_ca_file->empty() || inbound.upstream_ca_file->contains('\0')))
+    {
+        out.push_back({path + ".upstream_ca_file", "expected a CA certificate file"});
+    }
+    if (inbound.type == "reverse_proxy" && is_udp_listener(inbound) && !inbound.tls)
+    {
+        out.push_back({path + ".listen", "HTTP/3 requires TLS on UDP, use TCP for plain HTTP"});
+    }
     if (inbound.type == "reverse_proxy" && inbound.tls)
     {
         const auto& tls = *inbound.tls;
@@ -89,9 +104,21 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
         {
             out.push_back({path + ".tls.enabled", "remove [inbound.tls] for plain HTTP"});
         }
-        if (tls.alpn && (tls.alpn->size() != 1 || tls.alpn->front() != "http/1.1"))
+        if (tls.alpn)
         {
-            out.push_back({path + ".tls.alpn", "reverse_proxy supports only http/1.1"});
+            const auto& list = *tls.alpn;
+            const bool valid = is_udp_listener(inbound)
+                                   ? list.size() == 1 && list.front() == "h3"
+                                   : !list.empty() && list.size() <= 2
+                                         && (list.size() == 1 || list.front() != list.back())
+                                         && std::ranges::all_of(
+                                             list,
+                                             [](const auto& item) { return item == "h2" || item == "http/1.1"; }
+                                         );
+            if (!valid)
+            {
+                out.push_back({path + ".tls.alpn", "expected h2 and/or http/1.1 on TCP, or h3 on UDP"});
+            }
         }
         check_server_tls(out, path + ".tls", tls);
     }

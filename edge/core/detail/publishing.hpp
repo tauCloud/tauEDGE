@@ -11,6 +11,35 @@
 
 namespace tau::edge::detail
 {
+enum class backend_protocol
+{
+    http,
+    https,
+    h2,
+    h3,
+};
+
+/// Remove only recognized scheme prefixes. The remaining authority must include a port.
+[[nodiscard]] inline backend_protocol http_backend(std::string_view& address)
+{
+    if (address.starts_with("https://"))
+    {
+        address.remove_prefix(8);
+        return backend_protocol::https;
+    }
+    if (address.starts_with("h2://") || address.starts_with("h3://"))
+    {
+        const auto version = address[1];
+        address.remove_prefix(5);
+        return version == '2' ? backend_protocol::h2 : backend_protocol::h3;
+    }
+    if (address.starts_with("http://"))
+    {
+        address.remove_prefix(7);
+    }
+    return backend_protocol::http;
+}
+
 /// Shared by configuration and request matching. The caller strips any HTTP authority brackets and port.
 /// TLS SNI uses DNS names only. Empty hosts are handled separately by HTTP wildcard routes.
 [[nodiscard]] inline std::optional<std::string> canonical_route_host(std::string_view host, bool dns_only = false)
