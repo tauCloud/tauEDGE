@@ -27,17 +27,18 @@ public:
     detour_socket(pace::io_context&, pace::udp::endpoint local)
         : local_(std::move(local))
     {
-        if (!pending_ || !pending_->session)
+        auto& next = slot();
+        if (!next || !next->session)
         {
             throw std::system_error(
                 std::make_error_code(std::errc::operation_not_supported),
                 "a detoured QUIC connection has one path only"
             );
         }
-        session_ = std::move(pending_->session);
-        server_ = std::move(pending_->server);
-        peer_ = std::move(pending_->peer);
-        pending_.reset();
+        session_ = std::move(next->session);
+        server_ = std::move(next->server);
+        peer_ = std::move(next->peer);
+        next.reset();
         if (!local_.port)
         {
             local_.port = 1;
@@ -90,17 +91,23 @@ public:
 
     static void offer(pending next)
     {
-        pending_ = std::move(next);
+        slot() = std::move(next);
     }
 
     /// Drops a slot that no socket took.
     static void withdraw() noexcept
     {
-        pending_.reset();
+        slot().reset();
     }
 
 private:
-    inline static thread_local std::optional<pending> pending_;
+    // Function-local storage avoids duplicate TLS initializers when Apple links the static iOS bundle.
+    static std::optional<pending>& slot() noexcept
+    {
+        static thread_local std::optional<pending> next;
+        return next;
+    }
+
     std::shared_ptr<datagram_session<Peer>> session_;
     Peer server_;
     pace::udp::endpoint peer_;
