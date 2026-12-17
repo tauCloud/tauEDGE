@@ -438,7 +438,7 @@ jobs:
             args+=(--baseline "$RUNNER_TEMP/previous/tauedge")
           fi
           python3 -I scripts/bench_download.py "$binary" interop-bin/sing-box "${args[@]}"
-      - name: Build frpc and frps and test both tunnel roles
+      - name: Verify HTTP/1.1, HTTP/2 and HTTP/3 publishing and both frp tunnel roles
         run: |
           set -euo pipefail
           # Transitive modules are fetched lazily during go build. Retry only
@@ -456,6 +456,7 @@ jobs:
           build_interop_tool -C scripts/h3check -mod=readonly -o "$PWD/interop-bin/h3check" .
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
+          TAUEDGE_BIN="$PWD/$binary" go test -C scripts/h3check -mod=readonly -count=1 -timeout 90s -v .
           for version in v0.71.0 v0.72.1; do
             # go mod download writes errors to stdout in JSON mode. Report
             # the diagnostic and retry transient failures before checking Sum.

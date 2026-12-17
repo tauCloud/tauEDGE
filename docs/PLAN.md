@@ -376,7 +376,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 1. 一个监听器对应一个固定目标。TCP 每连接独立转发，UDP 按客户端端点维护有界会话。目标从配置读取，嗅探只能用于规则匹配。TCP 共用 `tcp_inbound` 的连接上限和任务组。UDP 每个监听器最多 1,024 个映射，每个客户端的队列上限为 32 包或 64 KiB，默认空闲一分钟回收。更新目标时，已有连接和 UDP 映射继续使用原目标。`edge_node::udp_status(tag)` 可读取当前映射数、收包数、总丢包数、队列和客户端上限分别造成的丢包数。
 2. [上游组](../examples/gateway-pool.toml)由 `[[upstream]]` 声明。TCP/UDP 以 `upstream` 引用组，可选轮询或优先顺序。TCP 在拨号失败且尚未中继数据时最多再选两个健康目标，每次重做路由。策略拒绝不会重试。UDP 只在新映射时选一次。健康检查按连续失败和成功次数摘除或恢复，全部不可用时关闭新连接。主动 TCP 探测为显式启用的直连，仅允许未使用代理出站和 TUN 的 TCP 服务。组定义不变时保留轮询和探测状态。
-3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，每次请求独立路由）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。反代当前两段均使用 HTTP/1.1，后端明文，每监听器 64 个连接，请求体和响应体上限分别为 1 MiB 和 8 MiB。端口复用、流式传输及 Upgrade 另行验收。
+3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，每次请求独立路由）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。[静态站点和多协议反代](WEB.md)支持 HTTP/1.1、HTTP/2、HTTP/3 独立接入和回源，每监听器 64 个连接，代理请求体和响应体上限分别为 1 MiB 和 8 MiB。流式传输及 Upgrade 另行评估。
 4. 需要代理握手、隧道控制或 VPN 认证时，由对应服务拥有协议处理。普通网关监听器不试探这些协议，也不自动启用其他服务。
 
 ### 7.3 发布、出口与 frp 兼容
@@ -564,7 +564,7 @@ tauEDGE/
 | M2 ✅ | AnyTLS、VLESS（[REALITY 双向](REALITY.md)、TLS 1.3 Vision 双向、XUDP）、Hysteria 2 双向 | [Linux 39 项](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586)、macOS 35 项，无失败或跳过。客户端已对接 Xray 和 sing-box |
 | M3 ✅ | 独立 Gateway 和完整节点、服务清单、配置状态、依赖分层与旧代际回收 | [跨平台 CI](https://github.com/tauCloud/tauEDGE/actions/runs/49012508257) 10 个任务通过，含 Linux 精简版。两组 1,000 次重载核对旧代际回收 |
 | M4 ✅ | TCP/UDP、轮询与主备、探测、健康状态和热更新 | 1,024 个 UDP 映射和 32 个超额来源。Linux 回收至初始 13 个描述符，macOS Release 三轮共 450 次重载，每轮回到 15 个，原 TCP 连接保持 |
-| M5 ✅ | TLS 透传和终结、HTTP/1.1 反向代理、SNI、Host 和路径发布 | 精简 Debug 与完整 Release 各重复 100 轮，验证证书更新、错误回滚、在途请求、存活探测和停止服务 |
+| M5 ✅ | TLS 透传和终结、静态站点、HTTP/1.1、HTTP/2、HTTP/3 反向代理、SNI、Host 和路径发布 | [独立 Go 对端](../scripts/h3check/gateway_test.go)验证三个协议交叉回源、并发与文件服务。原 HTTP/1.1 精简 Debug 与完整 Release 各重复 100 轮，验证证书更新、错误回滚、在途请求、存活探测和停止服务 |
 | M6 ✅ | 增量策略、管理 API、账期、归档、恢复、离线换钥和上报 URL 迁移 | 换钥后在途批次按原文重试。36 个账期乱序恢复后账本逐字节相同。[管理写操作](MANAGEMENT.md#安全重试写操作)已通过换签、乱序、并发、崩溃重启及撤权测试 |
 | M7 ✅ | 原生反向 TCP/UDP、多标签动态注册、撤销、重连和 frp v1 双向互通 | 官方 frpc/frps 0.71.0、0.72.1 各 45 项。验证 128 流满载、背压隔离、重连、静默中断后恢复和共享端点注册隔离 |
 | M8 ✅ | 独立 WireGuard 服务、双栈地址池、租约、账号隔离、子网、指定设备出口、节点 TCP/UDP 出口和代理分流 | [Linux 内核测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289)验证双栈直连出网、未授权拒绝和代理离线时禁止回退直连。wireguard-go 核对 SOCKS5 回程、撤销、持久化流量和配额。 |

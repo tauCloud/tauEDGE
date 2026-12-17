@@ -43,6 +43,8 @@ For a gateway-only executable, configure with `xmake f -m debug -o build-gateway
 before building. Use `xmake f -m debug -o build --gateway_only=n -y` to restore the full build.
 See [upstream groups and probes](examples/gateway-pool.toml) and
 [HTTPS reverse proxying and TLS passthrough](examples/gateway-web.toml).
+The current branch also serves [static sites and HTTP/1.1, HTTP/2 and HTTP/3 reverse proxies](docs/WEB.md)
+in either build. Try the [loopback site](examples/gateway-site.toml).
 The full build supports [VLESS REALITY client connections](docs/REALITY.md), [proxy account quotas and device rules](examples/proxy-access.toml),
 [reverse TCP and UDP service publishing](docs/TUNNEL.md) and
 [frp v1 over TLS](docs/FRP.md) with official frpc and frps 0.71.0 and 0.72.1. Set `tcp_mux = true`
@@ -67,7 +69,7 @@ to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configur
 | [`libs/tau_transfer`](libs/tau_transfer/README.md) | Shared stream, datagram, IP packet and connection contracts |
 | `libs/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2, frp v1 framing and yamux |
 | `libs/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](libs/tau_vpn/README.md) |
-| `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, HTTP/1.1 reverse proxy and SNI passthrough |
+| `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, static files, HTTP/1.1–3 reverse proxying and SNI passthrough |
 | `edge/services/tunnel` | Native multi-service TLS endpoints and dedicated frp services with fixed loopback targets |
 | `edge/services/vpn`, `edge/services/vnet` | WireGuard and IKEv2 responders, device forwarding, address leases and authorized subnet routes |
 | `edge/backend` | Policy cache, durable traffic ledger and signed HTTP client |

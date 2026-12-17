@@ -10,7 +10,7 @@
 
 [组合配置](../examples/site-and-gateway.toml)在完整版 CLI 的同一个进程启动四个入站。TCP 18443 先看 TLS ClientHello 的 SNI。`localhost` 进入本机 HTTPS 反代再访问 8080 的 HTTP 服务，`proxy.example.org` 进入本机 AnyTLS。UDP 18443 由 Hysteria 2 单独监听。示例证书只适合 localhost 回环测试，部署时按域名替换证书和口令，只有入口需要公开。代理后端看到的是前置连接的地址，不能用它确定用户。
 
-网站源站负责生成页面或读取文件。Gateway 提供 HTTP/1.1 反代、TLS 终结与透传。明文 HTTP 可单独用不带 TLS 的 `reverse_proxy`。SNI 要能被前置监听器读取，同 SNI 不能按此方式分流。WireGuard、IKEv2 和 Hysteria 2 应分配各自的 UDP 监听地址或端口。精简版只转发，协议服务可部署到其他进程。
+也可以在 Gateway [直接发布静态文件，或使用 HTTP/1.1、HTTP/2、HTTP/3 反代](WEB.md)。明文 HTTP 可单独用不带 TLS 的 `reverse_proxy`。SNI 要能被前置监听器读取，同 SNI 不能按此方式分流。WireGuard、IKEv2 和 Hysteria 2 应分配各自的 UDP 监听地址或端口。精简版可直接发布网站，AnyTLS 等代理服务可部署到其他进程。
 
 ## 将 WireGuard 和 IPsec 作为上游
 

@@ -1,0 +1,230 @@
+// Independent HTTP/1.1, HTTP/2 and HTTP/3 clients and origins for the Gateway.
+package main
+
+import (
+	"crypto/tls"
+	"crypto/x509"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go/http3"
+)
+
+func must(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestWebGateway(t *testing.T) {
+	binary := os.Getenv("TAUEDGE_BIN")
+	if binary == "" {
+		t.Skip("set TAUEDGE_BIN to test the Gateway")
+	}
+	certs, err := filepath.Abs("../../examples/tls")
+	must(t, err)
+	pem, key, ca := filepath.Join(certs, "example.pem"), filepath.Join(certs, "example.key"), filepath.Join(certs, "example-ca.pem")
+	roots := x509.NewCertPool()
+	trusted, err := os.ReadFile(ca)
+	must(t, err)
+	if !roots.AppendCertsFromPEM(trusted) {
+		t.Fatal("test CA")
+	}
+	pair, err := tls.LoadX509KeyPair(pem, key)
+	must(t, err)
+	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Authorization") != "test" {
+			http.Error(w, "headers or body", 400)
+			return
+		}
+		w.Header().Set("Alt-Svc", "h3=\":12345\"")
+		fmt.Fprintf(w, "%d %s %s %s", r.ProtoMajor, r.Method, r.RequestURI, b)
+	})
+	tcp, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	tcpServer := http.Server{Handler: origin}
+	go tcpServer.ServeTLS(tcp, pem, key)
+	defer tcpServer.Close()
+	udp, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	must(t, err)
+	defer udp.Close()
+	h3Server := http3.Server{Handler: origin, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}}}
+	go h3Server.Serve(udp)
+	defer h3Server.Close()
+	dir := t.TempDir()
+	must(t, os.Mkdir(filepath.Join(dir, "www"), 0700))
+	must(t, os.Mkdir(filepath.Join(dir, "assets"), 0700))
+	write := func(name, body string) { must(t, os.WriteFile(filepath.Join(dir, name), []byte(body), 0600)) }
+	write("www/index.html", "home")
+	write("www/.hidden", "hidden")
+	write("assets/asset.txt", "abcdef")
+	write("secret", "outside")
+	must(t, os.Symlink(filepath.Join(dir, "secret"), filepath.Join(dir, "www", "link")))
+	probe, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	addr := probe.Addr().String()
+	socket, err := net.ListenPacket("udp4", addr)
+	must(t, err)
+	var config strings.Builder
+	config.WriteString("[node]\nid=\"publish\"\nservices=[\"gateway\"]\n")
+	for _, network := range []string{"tcp", "udp"} {
+		advertise := ""
+		if network == "tcp" {
+			advertise = fmt.Sprintf("http3_port = %d", probe.Addr().(*net.TCPAddr).Port)
+		}
+		fmt.Fprintf(&config, `
+[[inbound]]
+tag = "site-%s"
+type = "reverse_proxy"
+listen = "%s/%s"
+files = {root = "www"}
+upstream_ca_file = %q
+%s
+[inbound.tls]
+certificate_path = %q
+key_path = %q
+[[inbound.routes]]
+path = "/downloads"
+files = {root = "assets", cache_control = "public, max-age=60"}
+[[inbound.routes]]
+path = "/one"
+target = "https://%s"
+[[inbound.routes]]
+path = "/two"
+target = "h2://%s"
+[[inbound.routes]]
+path = "/three"
+target = "h3://%s"
+`, network, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr())
+	}
+	config.WriteString(`
+[[route.rules]]
+protocol = ["http"]
+domain = ["blocked.example"]
+action = "reject"
+`)
+	write("node.toml", config.String())
+	probe.Close()
+	socket.Close()
+	cmd := exec.Command(binary, "run", "-c", filepath.Join(dir, "node.toml"))
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	must(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait(); close(done) }()
+	defer func() {
+		if cmd.Process.Signal(syscall.SIGTERM) == nil {
+			select {
+			case err := <-done:
+				if err != nil {
+					t.Error(err)
+				}
+			case <-time.After(5 * time.Second):
+				cmd.Process.Kill()
+				t.Error("gateway shutdown timeout")
+			}
+		}
+	}()
+	for range 200 {
+		c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
+		if err == nil {
+			c.Close()
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("gateway exit: %v", err)
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	for _, version := range []int{1, 2, 3} {
+		t.Run(fmt.Sprint(version), func(t *testing.T) {
+			tlsConfig := &tls.Config{RootCAs: roots, ServerName: "localhost"}
+			client := http.Client{Timeout: 8 * time.Second}
+			if version == 3 {
+				transport := &http3.Transport{TLSClientConfig: tlsConfig}
+				defer transport.Close()
+				client.Transport = transport
+			} else {
+				transport := &http.Transport{TLSClientConfig: tlsConfig, ForceAttemptHTTP2: version == 2}
+				defer transport.CloseIdleConnections()
+				client.Transport = transport
+			}
+			request := func(t *testing.T, method, path string, status int, body string, headers ...string) *http.Response {
+				t.Helper()
+				payload := ""
+				if method == "POST" {
+					payload = "data"
+				}
+				req, err := http.NewRequest(method, "https://"+addr+path, strings.NewReader(payload))
+				must(t, err)
+				req.Header.Set("X-Forwarded-For", "untrusted")
+				req.Header.Set("Authorization", "test")
+				for i := 0; i < len(headers); i += 2 {
+					if headers[i] == "Host" {
+						req.Host = headers[i+1]
+					} else {
+						req.Header.Set(headers[i], headers[i+1])
+					}
+				}
+				res, err := client.Do(req)
+				must(t, err)
+				defer res.Body.Close()
+				b, err := io.ReadAll(res.Body)
+				must(t, err)
+				expectedAltSvc := ""
+				if version != 3 {
+					expectedAltSvc = fmt.Sprintf("h3=\":%d\"; ma=3600", probe.Addr().(*net.TCPAddr).Port)
+				}
+				if res.ProtoMajor != version || res.StatusCode != status || (status < 300 && string(b) != body) || res.Header.Get("Alt-Svc") != expectedAltSvc {
+					t.Fatalf("%s %s: %s %s %q %v", method, path, res.Proto, res.Status, b, res.Header)
+				}
+				return res
+			}
+			home := request(t, "GET", "/?q=1", 200, "home")
+			if home.Header.Get("ETag") == "" || !strings.HasPrefix(home.Header.Get("Content-Type"), "text/html") {
+				t.Fatal(home.Header)
+			}
+			request(t, "GET", "/", 304, "", "If-None-Match", home.Header.Get("ETag"))
+			if request(t, "HEAD", "/", 200, "").ContentLength != 4 {
+				t.Fatal("incorrect HEAD length")
+			}
+			asset := request(t, "GET", "/downloads/asset.txt", 206, "bcd", "Range", "bytes=1-3")
+			if asset.Header.Get("Cache-Control") != "public, max-age=60" {
+				t.Fatal(asset.Header)
+			}
+			request(t, "GET", "/downloads/asset.txt", 416, "", "Range", "bytes=22-")
+			request(t, "POST", "/", 405, "")
+			request(t, "GET", "/link", 404, "")
+			request(t, "GET", "/.hidden", 400, "")
+			request(t, "GET", "/%2e%2e/secret", 400, "")
+			for i, prefix := range []string{"one", "two", "three"} {
+				path := "/" + prefix + "/echo?x=1"
+				request(t, "POST", path, 200, fmt.Sprintf("%d POST %s data", i+1, path))
+				request(t, "GET", path, 403, "", "Host", "blocked.example")
+			}
+			if version != 1 {
+				t.Run("multiplex", func(t *testing.T) {
+					for i := range 12 {
+						t.Run(fmt.Sprint(i), func(t *testing.T) {
+							t.Parallel()
+							path := fmt.Sprintf("/three/request/%d", i)
+							request(t, "POST", path, 200, "3 POST "+path+" data")
+						})
+					}
+				})
+			}
+		})
+	}
+}
