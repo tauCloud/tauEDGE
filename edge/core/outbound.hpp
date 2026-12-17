@@ -39,6 +39,12 @@ public:
         throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
     }
 
+    /// Open a fixed HTTP/3 backend path. No direct fallback when the selected route cannot carry datagrams.
+    virtual pace::task<std::unique_ptr<datagram_session>> connect_datagram(session_meta, std::string)
+    {
+        throw std::system_error(std::make_error_code(std::errc::operation_not_supported));
+    }
+
     virtual pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) = 0;
     virtual pace::task<void> handle_datagram(session_meta session, std::unique_ptr<datagram_session> client) = 0;
 };

@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 #include <edge/core/detail/account_traffic.hpp>
@@ -325,8 +326,13 @@ template <class Transport>
 class metered : public Transport
 {
 public:
-    metered(std::unique_ptr<Transport> transport, std::shared_ptr<registration> entry)
-        : inner_(std::move(transport))
+    metered(
+        std::unique_ptr<Transport> transport,
+        std::shared_ptr<registration> entry,
+        std::shared_ptr<void> generation = {}
+    )
+        : generation_(std::move(generation))
+        , inner_(std::move(transport))
         , entry_(std::move(entry))
         , stop_(entry_->row->stop.token())
     {
@@ -389,6 +395,8 @@ protected:
         co_await pace::with_cancellation(waiting_->token(), limit.acquire(size));
     }
 
+    // QUIC may finish I/O after the request coroutine returns. Keep its outbound alive through destruction.
+    std::shared_ptr<void> generation_;
     std::unique_ptr<Transport> inner_;
 
 private:
@@ -464,7 +472,16 @@ private:
 class metered_datagram final : public metered<datagram_session>
 {
 public:
-    using metered::metered;
+    metered_datagram(
+        std::unique_ptr<datagram_session> inner,
+        std::shared_ptr<registration> entry,
+        bool backend = false,
+        std::shared_ptr<void> generation = {}
+    )
+        : metered(std::move(inner), std::move(entry), std::move(generation))
+        , backend_(backend)
+    {
+    }
 
     pace::task<received> receive(std::span<std::byte> buffer) override
     {
@@ -473,12 +490,13 @@ public:
         auto item = co_await inner_->receive(buffer);
         (void)current();
         transfer charge(*entry, item.size, true);
-        if (entry->user->uplink.enabled())
+        auto& limit = backend_ ? entry->user->downlink : entry->user->uplink;
+        if (limit.enabled())
         {
-            co_await throttle(entry->user->uplink, item.size);
+            co_await throttle(limit, item.size);
         }
         (void)current();
-        charge.commit(true);
+        charge.commit(!backend_);
         co_return item;
     }
 
@@ -486,14 +504,18 @@ public:
     {
         auto entry = current();
         transfer charge(*entry, payload.size(), true);
-        if (entry->user->downlink.enabled())
+        auto& limit = backend_ ? entry->user->uplink : entry->user->downlink;
+        if (limit.enabled())
         {
-            co_await throttle(entry->user->downlink, payload.size());
+            co_await throttle(limit, payload.size());
         }
         (void)current();
         co_await inner_->send(peer, payload);
-        charge.commit(false);
+        charge.commit(backend_);
     }
+
+private:
+    bool backend_;
 };
 
 template <class Wrapper, class Transport, class Handle>
@@ -678,13 +700,19 @@ pace::task<void> session_registry::handle_datagram(
     );
 }
 
-pace::task<std::unique_ptr<stream>> session_registry::connect_stream(
+namespace
+{
+template <class Transport, class Dial>
+pace::task<std::unique_ptr<Transport>> dial_backend(
+    std::shared_ptr<registry> state,
     session_handler& next,
     session_meta session,
-    std::string host
+    std::string host,
+    Dial dial,
+    std::shared_ptr<void> generation = {}
 )
 {
-    auto entry = std::make_shared<registration>(state_, session);
+    auto entry = std::make_shared<registration>(std::move(state), session);
     if (!entry->accepted)
     {
         throw std::system_error(std::make_error_code(std::errc::permission_denied));
@@ -694,13 +722,24 @@ pace::task<std::unique_ptr<stream>> session_registry::connect_stream(
     {
         session.account_id = entry->row->meta.account_id;
         session.device_id = entry->row->meta.device_id;
-        auto backend =
-            co_await pace::with_cancellation(token, next.connect_stream(std::move(session), std::move(host)));
+        auto backend = co_await pace::with_cancellation(token, (next.*dial)(std::move(session), std::move(host)));
         if (!backend)
         {
             throw std::system_error(std::make_error_code(std::errc::connection_refused));
         }
-        co_return std::make_unique<metered_stream>(std::move(backend), std::move(entry), true);
+        if constexpr (std::is_same_v<Transport, stream>)
+        {
+            co_return std::make_unique<metered_stream>(std::move(backend), std::move(entry), true);
+        }
+        else
+        {
+            co_return std::make_unique<metered_datagram>(
+                std::move(backend),
+                std::move(entry),
+                true,
+                std::move(generation)
+            );
+        }
     }
     catch (const std::system_error& error)
     {
@@ -710,6 +749,34 @@ pace::task<std::unique_ptr<stream>> session_registry::connect_stream(
         }
         throw;
     }
+}
+
+} // namespace
+
+pace::task<std::unique_ptr<stream>> session_registry::connect_stream(
+    session_handler& next,
+    session_meta session,
+    std::string host
+)
+{
+    return dial_backend<stream>(state_, next, std::move(session), std::move(host), &session_handler::connect_stream);
+}
+
+pace::task<std::unique_ptr<datagram_session>> session_registry::connect_datagram(
+    session_handler& next,
+    session_meta session,
+    std::string host,
+    std::shared_ptr<void> generation
+)
+{
+    return dial_backend<datagram_session>(
+        state_,
+        next,
+        std::move(session),
+        std::move(host),
+        &session_handler::connect_datagram,
+        std::move(generation)
+    );
 }
 
 std::unique_ptr<stream> session_registry::track_backend(const session_meta& session, std::unique_ptr<stream> backend)

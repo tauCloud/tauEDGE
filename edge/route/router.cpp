@@ -364,7 +364,7 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
     co_return match(context);
 }
 
-pace::task<std::unique_ptr<stream>> router::connect_stream(session_meta session, std::string host)
+pace::task<outbound*> router::http_outbound_for(session_meta& session, std::string host)
 {
     session.fixed_destination = true;
     const sniff_result request{.protocol = "http", .domain = std::move(host)};
@@ -374,7 +374,19 @@ pace::task<std::unique_ptr<stream>> router::connect_stream(session_meta session,
     {
         throw std::system_error(std::make_error_code(std::errc::permission_denied));
     }
+    co_return selected;
+}
+
+pace::task<std::unique_ptr<stream>> router::connect_stream(session_meta session, std::string host)
+{
+    auto* selected = co_await http_outbound_for(session, std::move(host));
     co_return co_await selected->connect(session);
+}
+
+pace::task<std::unique_ptr<datagram_session>> router::connect_datagram(session_meta session, std::string host)
+{
+    auto* selected = co_await http_outbound_for(session, std::move(host));
+    co_return co_await selected->open_datagram(session);
 }
 
 pace::task<void> router::handle_stream(session_meta session, std::unique_ptr<stream> client)

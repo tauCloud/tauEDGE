@@ -94,6 +94,13 @@ public:
     /// Admit an HTTP request before routing or dialing. Cancellation covers the dial and all subsequent I/O.
     pace::task<std::unique_ptr<stream>> connect_stream(session_handler& next, session_meta session, std::string host);
 
+    pace::task<std::unique_ptr<datagram_session>> connect_datagram(
+        session_handler& next,
+        session_meta session,
+        std::string host,
+        std::shared_ptr<void> generation
+    );
+
     /// For HTTP requests driven by the inbound itself. Register a connected backend instead of a client stream.
     /// Writes are uplink and reads are downlink. A denied backend closes and returns null. Use and destroy the
     /// result on its owning context.
