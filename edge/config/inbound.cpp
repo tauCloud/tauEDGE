@@ -58,8 +58,8 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
 {
     const inbound_field fields[] = {
         {"http3_port", inbound.http3_port.has_value(), {"reverse_proxy"}},
-        {"files", inbound.files.has_value(), {"reverse_proxy"}},
-        {"upstream_ca_file", inbound.upstream_ca_file.has_value(), {"reverse_proxy"}},
+        {"files", inbound.files.has_value(), {"reverse_proxy", "hysteria2"}},
+        {"upstream_ca_file", inbound.upstream_ca_file.has_value(), {"reverse_proxy", "hysteria2"}},
         {"tls", inbound.tls.has_value(), {"reverse_proxy", "anytls", "vless", "hysteria2"}},
         {"reality", inbound.reality.has_value(), {"vless"}},
         {"fallback", inbound.fallback.has_value(), {"vless"}},
@@ -84,6 +84,19 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
         && *inbound.congestion_control != "bbr")
     {
         out.push_back({path + ".congestion_control", "expected cubic or bbr"});
+    }
+    if ((inbound.max_request_bytes || inbound.max_response_bytes) && inbound.type != "reverse_proxy"
+        && !inbound.shared_http3())
+    {
+        out.push_back({path, "HTTP body limits require an HTTP site"});
+    }
+    if (inbound.shared_http3() && (inbound.obfs || inbound.masquerade))
+    {
+        out.push_back({path, "HTTP/3 sharing excludes obfs and masquerade"});
+    }
+    if (inbound.type == "hysteria2" && inbound.upstream_ca_file && !inbound.shared_http3())
+    {
+        out.push_back({path + ".upstream_ca_file", "requires a shared HTTP/3 site"});
     }
     if (inbound.http3_port && (!*inbound.http3_port || !inbound.tls || is_udp_listener(inbound)))
     {

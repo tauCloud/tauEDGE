@@ -84,6 +84,8 @@ services::gateway::reverse_proxy_options make_web_options(const config::inbound_
 {
     services::gateway::reverse_proxy_options options;
     options.quic = config::is_udp_listener(settings);
+    options.max_request_bytes = settings.max_request_bytes;
+    options.max_response_bytes = settings.max_response_bytes;
     if (settings.http3_port)
     {
         options.alt_svc = std::format("h3=\":{}\"; ma=3600", *settings.http3_port);
@@ -238,6 +240,8 @@ listener_change compare_listener(config::inbound_config current, const config::i
         current.routes = next.routes;
         current.files = next.files;
         current.http3_port = next.http3_port;
+        current.max_request_bytes = next.max_request_bytes;
+        current.max_response_bytes = next.max_response_bytes;
         current.upstream_ca_file = next.upstream_ca_file;
         // Changing between cleartext and TLS must also retire existing cleartext connections.
         const auto tls = [](const auto& listener) { return listener.tls && listener.tls->enabled.value_or(true); };
@@ -336,7 +340,18 @@ std::unique_ptr<inbound> make_listener(
     }
     if (settings.type == "hysteria2")
     {
-        return std::make_unique<hysteria2_inbound>(io, make_hysteria2_inbound_options(settings), handler);
+        auto options = make_hysteria2_inbound_options(settings);
+        if (settings.shared_http3())
+        {
+            auto web = make_web_options(settings);
+            services::gateway::prepare(web);
+            auto site = std::make_shared<services::gateway::http_publisher>(settings.tag, std::move(web), handler);
+            options.server.transport.active_migration = false;
+            options.server.website = [site](const pace::udp::endpoint& peer)
+            { return site->requests({peer.address, peer.port}); };
+            options.max_connections = 64;
+        }
+        return std::make_unique<hysteria2_inbound>(io, std::move(options), handler);
     }
     if (settings.type == "mixed")
     {

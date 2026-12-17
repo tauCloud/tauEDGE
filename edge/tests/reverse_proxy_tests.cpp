@@ -186,7 +186,10 @@ TEST_CASE("gateway: reverse proxy strips connection and identity fields and reje
         {
             auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
             co_await with_site(
-                std::format("target = \"127.0.0.1:{}\"\n", backend.local_endpoint().port),
+                std::format(
+                    "target = \"127.0.0.1:{}\"\nmax_request_bytes = 1048576\nmax_response_bytes = 8388608\n",
+                    backend.local_endpoint().port
+                ),
                 [&](pace::task_group& group, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
                 {
                     (void)group.spawn(
@@ -349,6 +352,56 @@ TEST_CASE("gateway: stopping the reverse proxy cancels a pending upstream respon
             CHECK(
                 co_await pace::with_deadline(pace::deadline::after(5s), failure_of(peer.read_exact(1)))
                 == std::errc::connection_reset
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: pooled HTTP/1 recovers from an idle FIN and honors policy changes on a live client")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto settings = std::format("target = \"127.0.0.1:{}\"\n", backend.local_endpoint().port);
+            co_await with_site(
+                settings,
+                [&](pace::task_group& group,
+                    node::edge_node& running,
+                    const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (int i = 0; i < 2; ++i)
+                            {
+                                auto peer = co_await backend.accept();
+                                (void)co_await read_request_head(peer);
+                                co_await peer.write_all(
+                                    pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                                );
+                                if (i == 0)
+                                {
+                                    peer.close();
+                                }
+                                else
+                                {
+                                    co_await pace::sleep_for(10s);
+                                }
+                            }
+                        }
+                    );
+                    pace::http1::connection client(co_await pace::tcp::connect(site));
+                    CHECK((co_await client.request(get("site.test", "/a"))).body == "ok");
+                    CHECK((co_await client.request(get("site.test", "/b"))).body == "ok");
+                    auto result = co_await running.apply(site_config(settings + R"(
+[[route.rules]]
+domain = ["site.test"]
+action = "reject"
+)"));
+                    REQUIRE_MESSAGE(result.applied, result.error);
+                    CHECK((co_await client.request(get("site.test", "/c"))).status == 403);
+                }
             );
         }
     );

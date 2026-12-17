@@ -4,6 +4,8 @@
 
 namespace tau::edge::services::gateway
 {
+struct http_pool;
+
 /// Shared per-request routing on the listening context, independent of the HTTP transport.
 class http_publisher
 {
@@ -14,14 +16,20 @@ public:
     /// The caller must have validated and ordered the replacement with prepare().
     void publish(reverse_proxy_options options) noexcept;
 
-protected:
     pace::http::handler requests(const pace::tcp::endpoint& peer);
+
+protected:
     reverse_proxy_options options_;
 
 private:
     const http_destination* match(std::string_view host, std::string_view path) const;
-    pace::task<pace::http::response> respond(pace::http::request request, target source, std::uint64_t connection);
-    pace::task<pace::http::response> dispatch(pace::http::request request, target source, std::uint64_t connection);
+    pace::task<void> dispatch(
+        pace::http::request request,
+        target source,
+        http_pool& pool,
+        pace::http::body_reader& input,
+        pace::http::body_writer& output
+    );
     std::string tag_;
     session_handler& handler_;
 };

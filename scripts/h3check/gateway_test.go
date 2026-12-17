@@ -27,6 +27,17 @@ func must(t *testing.T, err error) {
 }
 
 func TestWebGateway(t *testing.T) {
+	testGateway(t, false)
+}
+
+func TestSharedQUIC(t *testing.T) {
+	if os.Getenv("TAUEDGE_GATEWAY_ONLY") != "" {
+		t.Skip("requires proxy service")
+	}
+	testGateway(t, true)
+}
+
+func testGateway(t *testing.T, shared bool) {
 	binary := os.Getenv("TAUEDGE_BIN")
 	if binary == "" {
 		t.Skip("set TAUEDGE_BIN to test the Gateway")
@@ -42,9 +53,37 @@ func TestWebGateway(t *testing.T) {
 	}
 	pair, err := tls.LoadX509KeyPair(pem, key)
 	must(t, err)
+	// Two independent barriers prove that the first bytes cross the gateway before EOF.
+	arrived := make(chan struct{}, 1)
+	release := make(chan struct{})
+	const size = 9 * 1024 * 1024
+	data := strings.Repeat("0abcdef1", size/8)
 	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Origin-Connection", r.RemoteAddr)
+		if strings.HasSuffix(r.URL.Path, "/stream") {
+			prefix := make([]byte, 5)
+			if _, err := io.ReadFull(r.Body, prefix); err != nil || string(prefix) != "start" {
+				http.Error(w, "upload", 400)
+				return
+			}
+			arrived <- struct{}{}
+			n, err := io.Copy(io.Discard, r.Body)
+			if err != nil || n != size {
+				http.Error(w, "size", 400)
+				return
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			io.WriteString(w, "start")
+			w.(http.Flusher).Flush()
+			select {
+			case <-release:
+				io.WriteString(w, data)
+			case <-r.Context().Done():
+			}
+			return
+		}
 		b, err := io.ReadAll(r.Body)
-		if err != nil || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Authorization") != "test" {
+		if err != nil || r.Header.Get("Hysteria-Auth") != "" || r.Header.Get("X-Forwarded-For") != "" || r.Header.Get("Authorization") != "test" {
 			http.Error(w, "headers or body", 400)
 			return
 		}
@@ -77,16 +116,26 @@ func TestWebGateway(t *testing.T) {
 	socket, err := net.ListenPacket("udp4", addr)
 	must(t, err)
 	var config strings.Builder
-	config.WriteString("[node]\nid=\"publish\"\nservices=[\"gateway\"]\n")
+	config.WriteString("[node]\nid=\"publish\"\n")
+	if shared {
+		config.WriteString("services=[\"gateway\",\"proxy\"]\n")
+	} else {
+		config.WriteString("services=[\"gateway\"]\n")
+	}
 	for _, network := range []string{"tcp", "udp"} {
 		advertise := ""
+		kind := "reverse_proxy"
+		if shared && network == "udp" {
+			kind = "hysteria2"
+			advertise = "users = [{name=\"test\",password=\"test-password\"}]"
+		}
 		if network == "tcp" {
 			advertise = fmt.Sprintf("http3_port = %d", probe.Addr().(*net.TCPAddr).Port)
 		}
 		fmt.Fprintf(&config, `
 [[inbound]]
 tag = "site-%s"
-type = "reverse_proxy"
+type = "%s"
 listen = "%s/%s"
 files = {root = "www"}
 upstream_ca_file = %q
@@ -106,7 +155,7 @@ target = "h2://%s"
 [[inbound.routes]]
 path = "/three"
 target = "h3://%s"
-`, network, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr())
+`, network, kind, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr())
 	}
 	config.WriteString(`
 [[route.rules]]
@@ -151,7 +200,7 @@ action = "reject"
 	for _, version := range []int{1, 2, 3} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			tlsConfig := &tls.Config{RootCAs: roots, ServerName: "localhost"}
-			client := http.Client{Timeout: 8 * time.Second}
+			client := http.Client{Timeout: 20 * time.Second}
 			if version == 3 {
 				transport := &http3.Transport{TLSClientConfig: tlsConfig}
 				defer transport.Close()
@@ -170,6 +219,7 @@ action = "reject"
 				req, err := http.NewRequest(method, "https://"+addr+path, strings.NewReader(payload))
 				must(t, err)
 				req.Header.Set("X-Forwarded-For", "untrusted")
+				req.Header.Set("Hysteria-Auth", "discard")
 				req.Header.Set("Authorization", "test")
 				for i := 0; i < len(headers); i += 2 {
 					if headers[i] == "Host" {
@@ -209,10 +259,66 @@ action = "reject"
 			request(t, "GET", "/link", 404, "")
 			request(t, "GET", "/.hidden", 400, "")
 			request(t, "GET", "/%2e%2e/secret", 400, "")
+			var multiplexedAddr string
 			for i, prefix := range []string{"one", "two", "three"} {
 				path := "/" + prefix + "/echo?x=1"
-				request(t, "POST", path, 200, fmt.Sprintf("%d POST %s data", i+1, path))
+				first := request(t, "POST", path, 200, fmt.Sprintf("%d POST %s data", i+1, path))
+				second := request(t, "GET", path, 200, fmt.Sprintf("%d GET %s ", i+1, path))
+				if key := first.Header.Get("X-Origin-Connection"); key == "" || second.Header.Get("X-Origin-Connection") != key {
+					t.Fatalf("%s origin was not reused: %v %v", path, first.Header, second.Header)
+				}
+				if prefix == "three" {
+					multiplexedAddr = first.Header.Get("X-Origin-Connection")
+				}
 				request(t, "GET", path, 403, "", "Host", "blocked.example")
+			}
+			if shared && version == 3 {
+				request(t, "POST", "/auth", 404, "", "Host", "hysteria", "Hysteria-Auth", "incorrect")
+				request(t, "GET", "/", 200, "home")
+			}
+			if !shared || version == 3 {
+				for _, prefix := range []string{"one", "two", "three"} {
+					t.Run("stream-"+prefix, func(t *testing.T) {
+						reader, writer := io.Pipe()
+						defer reader.Close()
+						req, err := http.NewRequest("POST", "https://"+addr+"/"+prefix+"/stream", reader)
+						must(t, err)
+						uploads := make(chan error, 1)
+						go func() {
+							_, err := io.WriteString(writer, "start")
+							if err == nil {
+								select {
+								case <-arrived:
+									_, err = io.WriteString(writer, data)
+								case <-time.After(5 * time.Second):
+									err = fmt.Errorf("first upload bytes buffered")
+								}
+							}
+							writer.CloseWithError(err)
+							uploads <- err
+						}()
+						res, err := client.Do(req)
+						must(t, err)
+						defer res.Body.Close()
+						must(t, <-uploads)
+						buf := make([]byte, 5)
+						_, err = io.ReadFull(res.Body, buf)
+						must(t, err)
+						if string(buf) != "start" || res.StatusCode != 200 {
+							t.Fatalf("stream: %s %s", res.Status, buf)
+						}
+						select {
+						case release <- struct{}{}:
+						case <-time.After(5 * time.Second):
+							t.Fatal("response stalled")
+						}
+						b, err := io.ReadAll(res.Body)
+						must(t, err)
+						if string(b) != data {
+							t.Fatalf("received %d bytes, expected %d", len(b), size)
+						}
+					})
+				}
 			}
 			if version != 1 {
 				t.Run("multiplex", func(t *testing.T) {
@@ -220,7 +326,10 @@ action = "reject"
 						t.Run(fmt.Sprint(i), func(t *testing.T) {
 							t.Parallel()
 							path := fmt.Sprintf("/three/request/%d", i)
-							request(t, "POST", path, 200, "3 POST "+path+" data")
+							res := request(t, "POST", path, 200, "3 POST "+path+" data")
+							if res.Header.Get("X-Origin-Connection") != multiplexedAddr {
+								t.Error("parallel HTTP/3 requests opened another connection")
+							}
 						})
 					}
 				})

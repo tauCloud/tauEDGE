@@ -176,7 +176,7 @@ void check_publishing(
     {
         if (sni || has_target)
         {
-            out.push_back({field, "files requires reverse_proxy and excludes target"});
+            out.push_back({field, "files requires an HTTP site and excludes target"});
         }
         if (files.root.empty() || files.root.contains('\0'))
         {
@@ -202,9 +202,12 @@ void check_publishing(
         check_files(path + ".files", *inbound.files, inbound.target.has_value());
     }
     unused(inbound.upstream.has_value(), "upstream");
-    unused(inbound.sniff.has_value(), "sniff");
-    unused(inbound.sniff_override_destination.has_value(), "sniff_override_destination");
-    unused(inbound.sniff_timeout.has_value(), "sniff_timeout");
+    if (!inbound.shared_http3())
+    {
+        unused(inbound.sniff.has_value(), "sniff");
+        unused(inbound.sniff_override_destination.has_value(), "sniff_override_destination");
+        unused(inbound.sniff_timeout.has_value(), "sniff_timeout");
+    }
     if (!inbound.routes || inbound.routes->empty())
     {
         if (!inbound.target && !inbound.files)
@@ -271,18 +274,21 @@ void check_forwarding(
                    || (listen->host == "::" && target.host == "::1")
                    || (dual && listen->wildcard() && (target.host.starts_with("127.") || target.host == "::1")));
     };
-    const bool publishing = is_publishing_inbound(inbound);
+    const bool publishing = is_publishing_inbound(inbound) || inbound.shared_http3();
     const auto check_backend = [&](const std::string& field, std::string_view value)
     {
-        const bool quic =
-            inbound.type == "reverse_proxy" && edge::detail::http_backend(value) == edge::detail::backend_protocol::h3;
+        const bool quic = (inbound.type == "reverse_proxy" || inbound.shared_http3())
+                          && edge::detail::http_backend(value) == edge::detail::backend_protocol::h3;
         if (const auto target = check_target(out, field, value))
         {
             if (publishing && target->is_domain && !edge::detail::canonical_route_host(target->host, true))
             {
                 out.push_back({field, "expected a backend DNS name or IP address with a port"});
             }
-            else if (loops(*target) && (inbound.type != "reverse_proxy" || quic == is_udp_listener(inbound)))
+            else if (
+                loops(*target)
+                && ((inbound.type != "reverse_proxy" && !inbound.shared_http3()) || quic == is_udp_listener(inbound))
+            )
             {
                 out.push_back({field, "forwarding directly to this listener creates a loop"});
             }
@@ -342,12 +348,12 @@ void check_gateway(std::vector<problem>& out, const edge_config& config)
     {
         const auto& inbound = config.inbound[i];
         const auto path = std::format("inbound[{}]", i);
-        const bool publishing = is_publishing_inbound(inbound);
+        const bool publishing = is_publishing_inbound(inbound) || inbound.shared_http3();
         if (inbound.routes && !publishing)
         {
-            out.push_back({path + ".routes", "only available for reverse_proxy and tls_passthrough inbounds"});
+            out.push_back({path + ".routes", "requires an HTTP site or tls_passthrough"});
         }
-        if (is_gateway_inbound(inbound))
+        if (is_gateway_inbound(inbound) || inbound.shared_http3())
         {
             check_forwarding(out, path, inbound, groups, proxy, inbound.dual_stack.value_or(config.node.dual_stack));
             if (!publishing && inbound.sniff_override_destination.value_or(override_destination))

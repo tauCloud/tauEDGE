@@ -47,7 +47,30 @@ curl -4 --http3-only --cacert examples/tls/example-ca.pem https://localhost:1844
 
 HTTPS 入口的 `http3_port = 443` 让客户端通过 `Alt-Svc` 发现相同主机的 HTTP/3 服务，有效期一小时。这里填客户端可以访问的 UDP 端口。这个选项只生成响应头，UDP 入口需单独配置。对同一个网站，两个入口的路由、证书和访问策略应保持一致。上游的 `Alt-Svc` 会被移除。
 
-TCP 443 仍可在 Gateway 前置 `tls_passthrough` 后按 SNI 区分站点与代理。HTTP/3 和 Hysteria 2 都使用 QUIC，须使用不同的 UDP 地址或端口。已有 Hysteria 2 占用 UDP 443 时，可令 HTTP/3 监听 UDP 8443 并在 HTTPS 配置中写 `http3_port = 8443`。
+TCP 443 仍可在 Gateway 前置 `tls_passthrough` 后按 SNI 区分站点与代理。
+
+## HTTP/3 与 Hysteria 2 共用 UDP
+
+完整版可让一个 `hysteria2` 入站同时提供网站。在该入站配置 `files`、`target` 或 `routes` 即可。指定 `node.services` 时同时启用 `proxy` 和 `gateway`。下面是在原有 Hysteria 2 入站上增加静态站和 API 的写法，完整示例见[组合配置](../examples/site-and-gateway.toml)。
+
+```toml
+[[inbound]]
+tag = "shared"
+type = "hysteria2"
+listen = "0.0.0.0:443/udp"
+users = [{ name = "alice", password = "replace-before-use" }]
+files = { root = "www" }
+routes = [{ path = "/api", target = "h2://localhost:9443" }]
+
+[inbound.tls]
+certificate_path = "tls/site.pem"
+key_path = "tls/site.key"
+```
+
+- 两种客户端可使用相同域名、证书和 UDP 端口。此端口只绑定一次，删除原来同地址同端口的 `reverse_proxy` UDP 入站。TCP 入口仍可用 `http3_port` 公告该 UDP 端口。
+- PACE 的 `serve_until_handoff` 先处理 HTTP/3。共享监听器保留 `POST /auth` 用于 Hysteria 2，只有认证成功且响应已确认才交接连接。认证失败返回 404，凭据不发给源站。网站无需 Hysteria 2 账号，站点接口自行鉴权。需要公开 `POST /auth` 时使用独立监听器。
+- 网站使用共享入站的标签，回源按匿名 HTTP 会话匹配规则。变更共享入站配置会重启该监听器。独立 `reverse_proxy` 的站点路由支持原地更新。
+- 标准 HTTP/3 客户端不支持 Salamander 封装。共享网站与 `obfs`、`masquerade` 互斥。需要保留这两项时把网站放在另一 UDP 地址或端口。
 
 ## 文件发布规则
 
@@ -79,6 +102,25 @@ files = { root = "dist", index = "", max_file_bytes = 4194304, cache_control = "
 
 TLS 回源验证服务器证书和目标主机名，默认使用系统信任根。私有 CA 可在 `[[inbound]]` 设置 `upstream_ca_file = "ca.pem"`，替换该监听器的回源信任根。TLS、ALPN 或路由失败均不会降级到明文或绕过节点直连。
 
-每个代理请求通过节点路由单独建立上游会话。路由使用客户端 Host、`protocol = ["http"]` 和回源传输类型。HTTP/3 回源需要允许 UDP，其余回源需要 TCP。Gateway 复用 PACE 的 HTTP 协议组件和静态服务，保留 tauEDGE 的会话准入、出站选择与计量。客户端可并发复用 HTTP/2 和 HTTP/3 连接，上游连接按请求建立。
+## 回源连接池
 
-每个监听器最多 64 个客户端连接。HTTP/2 和 HTTP/3 每连接同时执行最多 8 个请求处理器。代理请求体上限 1 MiB，响应体上限 8 MiB，回源时限 30 秒。当前使用缓冲式请求和响应，不提供 h2c、CONNECT、WebSocket Upgrade 或流式转发。
+首次拨号通过 tauEDGE 的会话准入、路由、出站和计量。域名规则看客户端 Host，协议规则使用 `protocol = ["http"]`，网络规则看回源传输。HTTP/3 回源需要 UDP，其余回源需要 TCP。
+
+每条客户端连接最多缓存 8 条回源连接，空闲 30 秒自动释放，客户端断开时一并释放。只有规范化的 Host、上游地址和端口、协议、信任根与路由代际都相同才会复用。HTTP/1.1 按顺序复用，HTTP/2 和 HTTP/3 支持并发流。统计中的一个回源会话可承载多个请求。上游关闭空闲 HTTP/1.1 连接时，仅对明确无请求体且尚未发送响应的 GET、HEAD 尝试一次重新拨号。
+
+存在动态选择器、URL 测速组、路由阶段 DNS 解析或对应会话限制时，逐请求重新准入并选路。配置代际切换后旧连接不再接收新请求。
+
+## 流式转发
+
+三种入站协议均可向三种上游版本流式上传和下载。每次等待写入完成再继续读取，支持大文件和分段推送。HTTP/2、HTTP/3 使用 PACE 的流式客户端。HTTP/1.1 使用 PACE 的字节流和 TLS，配合 llhttp 增量解析响应，相关接口需求见 [PACE #62](https://github.com/TabNahida/PACE/issues/62)。
+
+默认不限制代理正文总字节数。要保留先前的 1 MiB 请求和 8 MiB 响应限制，可在入站下设置以下字段。
+
+```toml
+max_request_bytes = 1048576
+max_response_bytes = 8388608
+```
+
+已知长度超限时请求返回 413，回源响应返回 502。未知长度按实际传输累计，前面的数据可能已经转发。响应头发送后遇到错误会中断该流，避免将截断的内容当成成功响应。
+
+每个网站监听器最多 64 个客户端连接。HTTP/2 和 HTTP/3 每连接最多 8 个并发处理器。接收请求限时 5 分钟，回源连续 30 秒无进展会取消该请求。静态文件仍受 `max_file_bytes` 限制。暂不提供 h2c、CONNECT、WebSocket Upgrade 和尾部字段转发。

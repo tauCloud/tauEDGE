@@ -19,7 +19,7 @@ The full CLI on this branch includes [device registration and sing-box subscript
 for multiple account-isolated networks. Run `tauedge enroll` for the available actions.
 See [Linux VPN outbounds and dynamic VNet](docs/NETWORKS.md) for routing through system WireGuard or XFRM links,
 temporary account addresses and a single WireGuard access network. The [combined site example](examples/site-and-gateway.toml)
-shares a port between HTTPS, AnyTLS and Hysteria 2.
+shares a port between HTTPS and AnyTLS over TCP, and between HTTP/3 and Hysteria 2 over UDP.
 The experimental [IKEv2 responder](docs/IPSEC.md) authenticates paired devices with PSK, pinned
 certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address updates, active
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
@@ -44,7 +44,7 @@ before building. Use `xmake f -m debug -o build --gateway_only=n -y` to restore 
 See [upstream groups and probes](examples/gateway-pool.toml) and
 [HTTPS reverse proxying and TLS passthrough](examples/gateway-web.toml).
 The current branch also serves [static sites and HTTP/1.1, HTTP/2 and HTTP/3 reverse proxies](docs/WEB.md)
-in either build. Try the [loopback site](examples/gateway-site.toml).
+with streaming uploads, downloads and upstream connection reuse in either build. Try the [loopback site](examples/gateway-site.toml).
 The full build supports [VLESS REALITY client connections](docs/REALITY.md), [proxy account quotas and device rules](examples/proxy-access.toml),
 [reverse TCP and UDP service publishing](docs/TUNNEL.md) and
 [frp v1 over TLS](docs/FRP.md) with official frpc and frps 0.71.0 and 0.72.1. Set `tcp_mux = true`

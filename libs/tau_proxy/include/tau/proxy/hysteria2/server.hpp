@@ -8,6 +8,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <variant>
@@ -61,6 +62,9 @@ struct server_options
 
     /// Choose CUBIC for downloads when no Brutal rate was negotiated. Forced auto uses BBR.
     bool use_cubic = false;
+
+    /// Optional ordinary HTTP/3 service on the plain QUIC listener. POST /auth stays with this server.
+    std::function<pace::http::handler(const pace::udp::endpoint&)> website{};
 
     /// The transport defaults of a Hysteria 2 endpoint.
     [[nodiscard]] static pace::quic::transport_options default_transport();

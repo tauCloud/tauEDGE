@@ -3,6 +3,7 @@
 // and a client node whose mixed inbound sends everything to the protocol outbound (SOCKS5 CONNECT and UDP ASSOCIATE
 // through both), VLESS over REALITY with a loopback TLS 1.3 site as dest, the VLESS fallback, and a reload that
 // changes the users of a running inbound.
+#include <pace/http3.hpp>
 #include <pace/net.hpp>
 #include <pace/runtime.hpp>
 #include <pace/tls.hpp>
@@ -1016,6 +1017,71 @@ users = [{{ name = "alice", uuid = "{}", flow = "{}" }}]
                     co_await reload("");
                     CHECK_FALSE(co_await tls12());
                     co_await exchange("still connected");
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: HTTP/3 and authenticated Hysteria 2 coexist on the same UDP socket")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            const auto echo = start_tcp_echo(io);
+            const auto udp = start_udp_echo(io);
+            auto settings = server_config(
+                "[[inbound]]\ntag = \"shared\"\ntype = \"hysteria2\"\nlisten = \"127.0.0.1:0/udp\"\n"
+                "users = [{name=\"carol\", password=\"carol-secret\"}]\n"
+                "files = {root = \"" TAUEDGE_TEST_DATA "/../../../examples/www\"}\n"
+                + server_tls()
+            );
+            auto valid = parse_valid(settings);
+            auto invalid = *valid;
+            invalid.inbound.front().obfs = config::obfs_config{"salamander", "test-secret"};
+            CHECK_FALSE(config::validate(invalid).empty());
+            invalid = *valid;
+            invalid.inbound.front().masquerade.emplace().type = "string";
+            CHECK_FALSE(config::validate(invalid).empty());
+            invalid = *valid;
+            invalid.node.services = std::vector<std::string>{"proxy"};
+            CHECK_FALSE(config::validate(invalid).empty());
+
+            auto server = make_node(valid);
+            co_await with_node(
+                *server,
+                "shared",
+                [&]() -> pace::task<void>
+                {
+                    const auto port = port_of(*server, "shared");
+                    pace::tls::config tls;
+                    tls.alpn = {"h3"};
+                    tls.trust =
+                        pace::crypto::trust_store(pace::crypto::trust_roots::none).with_roots_from_pem_file(ca_file());
+                    const pace::udp::endpoint endpoint{"127.0.0.1", port};
+                    auto connection = co_await pace::quic::connect(tls, endpoint, "localhost");
+                    pace::http3::connection site(std::move(connection), "localhost");
+                    tau::edge::hysteria2_options client;
+                    client.server = {"127.0.0.1", port};
+                    client.password = "carol-secret";
+                    client.tls = trusted_tls();
+                    tau::edge::hysteria2_outbound outbound("out", client);
+                    auto stream = co_await outbound.connect(tcp_session("127.0.0.1", echo));
+                    auto datagrams = co_await outbound.open_datagram(udp_session("127.0.0.1", udp));
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        pace::http::request page;
+                        page.method = "GET";
+                        page.target = "/";
+                        const auto response = co_await site.request(std::move(page));
+                        CHECK(response.status == 200);
+                        CHECK(response.body.contains("<title>tauEDGE"));
+                        CHECK(co_await round_trip(*stream, "shared") == "shared");
+                        co_await udp_echo_once(*datagrams, udp, "shared datagram");
+                    }
+                    datagrams->close();
+                    stream->close();
+                    site.close();
                 }
             );
         }

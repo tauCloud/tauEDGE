@@ -492,6 +492,10 @@ std::vector<std::string> effective_services(const edge_config& config)
     for (const auto& inbound : config.inbound)
     {
         add(inbound_service(inbound));
+        if (inbound.shared_http3())
+        {
+            add("gateway");
+        }
     }
     if (config.upstream && !config.upstream->empty())
     {
@@ -839,6 +843,10 @@ std::vector<problem> validate(const edge_config& config)
         else
         {
             detail::require_service(out, config.node, path + ".type", service);
+            if (inbound.shared_http3())
+            {
+                detail::require_service(out, config.node, path + ".type", "gateway");
+            }
         }
         if (inbound.type == "tun")
         {

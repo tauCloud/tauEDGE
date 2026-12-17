@@ -33,6 +33,13 @@ class session_handler
 public:
     virtual ~session_handler() = default;
 
+    /// A stable routing snapshot for an anonymous HTTP connection. Empty forbids pooling.
+    /// The client endpoint, Host, backend, protocol and listener must also match.
+    virtual std::shared_ptr<const void> http_pool_scope(const session_meta&) const
+    {
+        return {};
+    }
+
     /// Dial a fixed HTTP backend under the same policy as a relayed stream. The caller drives HTTP framing.
     virtual pace::task<std::unique_ptr<stream>> connect_stream(session_meta, std::string)
     {

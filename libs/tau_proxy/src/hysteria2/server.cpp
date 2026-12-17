@@ -79,6 +79,10 @@ struct server::impl : std::enable_shared_from_this<impl>
         : options(std::move(settings))
         , handler(handler_)
     {
+        if (options.website && (!options.obfs_password.empty() || options.masquerade))
+        {
+            throw std::invalid_argument("shared HTTP/3 requires plain QUIC without a second web handler");
+        }
         if (options.credentials)
         {
             tls.identity = options.credentials;
@@ -279,7 +283,25 @@ struct server::impl : std::enable_shared_from_this<impl>
         };
         // Serve ordinary requests until a marked 233 is acknowledged. Handoff leaves early QUIC DATAGRAMs
         // queued for the application and omits SETTINGS_H3_DATAGRAM on both ends.
-        auto handoff = co_await pace::http3::serve_until_handoff(connection, std::move(respond));
+        pace::http3::server_options bounds;
+        if (options.website)
+        {
+            // Handoff requires a buffered response. Keep the authentication endpoint separate from streaming
+            // website requests. In particular a failed credential must never be forwarded to an HTTP backend.
+            pace::http::router routes;
+            auto site = options.website(connection.remote_endpoint());
+            routes.post(std::string(auth_path), std::move(respond));
+            for (const char* method : {"GET", "HEAD", "PUT", "DELETE", "OPTIONS", "PATCH"})
+            {
+                routes.add(method, std::string(auth_path), site);
+            }
+            routes.mount("/", std::move(site));
+            respond = std::move(routes);
+            bounds.bounds.max_concurrent_handlers = 8;
+            bounds.request_timeout = std::chrono::minutes(5);
+            bounds.send_timeout = std::chrono::seconds(30);
+        }
+        auto handoff = co_await pace::http3::serve_until_handoff(connection, std::move(respond), bounds);
         if (!handoff || !result.ok)
         {
             co_return;

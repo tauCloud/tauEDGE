@@ -753,6 +753,12 @@ pace::task<std::unique_ptr<Transport>> dial_backend(
 
 } // namespace
 
+bool session_registry::unrestricted(const session_meta& session) const
+{
+    const std::lock_guard lock(state_->mutex);
+    return !state_->limits.contains({session.inbound_tag, session.user});
+}
+
 pace::task<std::unique_ptr<stream>> session_registry::connect_stream(
     session_handler& next,
     session_meta session,

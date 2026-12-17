@@ -43,14 +43,16 @@ struct reverse_proxy_options
     std::vector<std::string> alpn{"h2", "http/1.1"};
     bool quic = false;
     std::string alt_svc;
+    std::optional<std::size_t> max_request_bytes;
+    std::optional<std::size_t> max_response_bytes;
 };
 
 /// Validate backend addresses and normalize and order routes before publishing a replacement.
 /// make_reverse_proxy() does this internally for a fresh listener.
 void prepare(reverse_proxy_options& options);
 
-/// Bind an HTTP/1, HTTP/2 or HTTP/3 listener. Each request connects to its configured backend through the node's
-/// session_handler so routing and outbound policies apply on every keep-alive request.
+/// Bind an HTTP/1, HTTP/2 or HTTP/3 listener. The node's session_handler controls dialing and
+/// whether its route is eligible for reuse.
 [[nodiscard]] std::unique_ptr<inbound> make_reverse_proxy(
     pace::io_context& io,
     std::string tag,

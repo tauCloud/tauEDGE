@@ -60,7 +60,7 @@ private:
         pace::http1::server_options server;
         server.admit = admit;
         server.header_timeout = 10s;
-        server.request_timeout = 30s;
+        server.request_timeout = 5min;
         server.send_timeout = 30s;
         if (!options_.credentials)
         {
@@ -78,7 +78,7 @@ private:
         if (secured.selected_protocol() == "h2")
         {
             pace::http2::server_options h2;
-            h2.request_timeout = 30s;
+            h2.request_timeout = 5min;
             h2.send_timeout = 30s;
             h2.bounds.max_concurrent_handlers = 8;
             co_await pace::http2::serve_connection(std::move(secured), std::move(handle), h2);
@@ -208,7 +208,7 @@ private:
         {
             const auto peer = incoming.remote_endpoint();
             pace::http3::server_options h3;
-            h3.request_timeout = 30s;
+            h3.request_timeout = 5min;
             h3.send_timeout = 30s;
             h3.bounds.max_concurrent_handlers = 8;
             co_await pace::http3::serve_connection(std::move(incoming), requests({peer.address, peer.port}), h3);

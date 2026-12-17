@@ -17,11 +17,12 @@ tag = "site"
 type = "reverse_proxy"
 listen = "127.0.0.1:18444"
 target = "127.0.0.1:8080"
+http3_port = 18443
 
 [inbound.tls]
 certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
-alpn = ["http/1.1"]
+alpn = ["h2", "http/1.1"]
 
 [[inbound]]
 tag = "proxy"
@@ -39,6 +40,8 @@ tag = "quic"
 type = "hysteria2"
 listen = "127.0.0.1:18443/udp"
 users = [{name = "alice", password = "change-me-udp"}]
+# Ordinary HTTP/3 requests use the same origin as the HTTPS listener.
+target = "127.0.0.1:8080"
 
 [inbound.tls]
 certificate_path = "tls/example.pem"

@@ -173,7 +173,7 @@ std::vector<config::problem> check(const config::edge_config& config)
     for (std::size_t i = 0; i < config.inbound.size(); ++i)
     {
         const auto& inbound = config.inbound[i];
-        if (inbound.type == "reverse_proxy")
+        if (inbound.type == "reverse_proxy" || inbound.shared_http3())
         {
             try
             {
@@ -198,6 +198,25 @@ public:
         : owner_(owner)
         , tun_(tun)
     {
+    }
+
+    std::shared_ptr<const void> http_pool_scope(const session_meta& session) const override
+    {
+        auto generation = owner_.current();
+        const auto& config = generation->configuration();
+        // Only reuse decisions that are deterministic for the lifetime of this pipeline. DNS-based CIDR
+        // matches and selectors (even nested detours) can change without a configuration reload.
+        if ((config.route && config.route->resolve_strategy && *config.route->resolve_strategy != "never")
+            || (config.outbound
+                && std::ranges::any_of(
+                    *config.outbound,
+                    [](const auto& item) { return item.type == "selector" || item.type == "urltest"; }
+                ))
+            || !owner_.sessions_.unrestricted(session))
+        {
+            return {};
+        }
+        return generation;
     }
 
     pace::task<std::unique_ptr<stream>> connect_stream(session_meta session, std::string host) override

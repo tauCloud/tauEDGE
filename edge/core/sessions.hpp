@@ -91,6 +91,9 @@ public:
         std::unique_ptr<datagram_session> client
     );
 
+    /// Only unlimited, unmapped HTTP backends may keep one registration across requests.
+    [[nodiscard]] bool unrestricted(const session_meta& session) const;
+
     /// Admit an HTTP request before routing or dialing. Cancellation covers the dial and all subsequent I/O.
     pace::task<std::unique_ptr<stream>> connect_stream(session_handler& next, session_meta session, std::string host);
 

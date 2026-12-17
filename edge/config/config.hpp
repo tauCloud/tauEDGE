@@ -342,6 +342,11 @@ struct http_route_config
 
 struct inbound_config
 {
+    [[nodiscard]] bool shared_http3() const noexcept
+    {
+        return type == "hysteria2" && (files || routes || target);
+    }
+
     std::string tag;
     /// Protocol name, e.g. "tcp", "udp", "reverse_proxy", "tls_passthrough", "mixed", "socks", "http", "tun".
     std::string type;
@@ -359,6 +364,9 @@ struct inbound_config
     std::optional<std::string> upstream_ca_file;
     /// Advertise the public HTTP/3 port from an HTTPS TCP listener. Does not bind a UDP socket.
     std::optional<std::uint16_t> http3_port;
+    /// Optional byte limits on individual streamed proxy bodies.
+    std::optional<std::size_t> max_request_bytes;
+    std::optional<std::size_t> max_response_bytes;
     /// reverse_proxy, tls_passthrough: host and path routes or transparent TLS backends.
     std::optional<std::vector<http_route_config>> routes;
 

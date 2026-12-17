@@ -37,6 +37,8 @@ add_requires("pace 1.2.0", {configs = {
     dns = true, proxy = true,
 }})
 add_requires("glaze v9.1.0")
+-- Incremental HTTP/1 response framing over routed byte streams.
+add_requires("llhttp v9.5.0")
 if not has_config("gateway_only") then
     -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
     -- A second top-level require races the private dependency on clean installs.
