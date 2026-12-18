@@ -28,7 +28,12 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 -- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.2.1", {configs = {
+local pace_version = "1.2.1"
+if is_plat("windows") and not os.getenv("PACE_PACKAGE_SOURCEDIR") then
+    -- v1.2.1 plus the upstream MSVC C4737 fix in gateway/services.cpp. Drop when included in a release.
+    pace_version = "c4ab01353346ebe5c4ac8e72a4d4031f81c0b43e"
+end
+add_requires("pace " .. pace_version, {configs = {
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
     tls = true, crypto = "openssl", certificate_compression = "brotli",

@@ -32,6 +32,7 @@ xmake test
 ```
 
 If an existing package repository cannot find PACE 1.2.1, run `xmake repo -u tab-repo` and configure again.
+Windows uses [the MSVC C4737 fix immediately after 1.2.1](https://github.com/TabNahida/PACE/commit/c4ab01353346ebe5c4ac8e72a4d4031f81c0b43e) via Git.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
 Mobile builds (see `.github/workflows/ci.yml`; tests are desktop only):
