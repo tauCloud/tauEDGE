@@ -84,6 +84,7 @@ services::gateway::reverse_proxy_options make_web_options(const config::inbound_
 {
     services::gateway::reverse_proxy_options options;
     options.quic = config::is_udp_listener(settings);
+    options.h2c = settings.h2c.value_or(false);
     options.max_request_bytes = settings.max_request_bytes;
     options.max_response_bytes = settings.max_response_bytes;
     if (settings.http3_port)

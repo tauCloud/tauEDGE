@@ -57,6 +57,7 @@ void check_server_tls(std::vector<problem>& out, const std::string& path, const 
 void check_inbound_fields(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
 {
     const inbound_field fields[] = {
+        {"h2c", inbound.h2c.has_value(), {"reverse_proxy"}},
         {"http3_port", inbound.http3_port.has_value(), {"reverse_proxy"}},
         {"files", inbound.files.has_value(), {"reverse_proxy", "hysteria2"}},
         {"upstream_ca_file", inbound.upstream_ca_file.has_value(), {"reverse_proxy", "hysteria2"}},
@@ -97,6 +98,11 @@ void check_inbound_fields(std::vector<problem>& out, const std::string& path, co
     if (inbound.type == "hysteria2" && inbound.upstream_ca_file && !inbound.shared_http3())
     {
         out.push_back({path + ".upstream_ca_file", "requires a shared HTTP/3 site"});
+    }
+    if (inbound.h2c.value_or(false)
+        && (is_udp_listener(inbound) || (inbound.tls && inbound.tls->enabled.value_or(true))))
+    {
+        out.push_back({path + ".h2c", "requires a cleartext TCP listener"});
     }
     if (inbound.http3_port && (!*inbound.http3_port || !inbound.tls || is_udp_listener(inbound)))
     {

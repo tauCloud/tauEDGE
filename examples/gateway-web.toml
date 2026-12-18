@@ -11,12 +11,15 @@ listen = "127.0.0.1:18443"
 target = "127.0.0.1:8080"
 routes = [
     { host = "localhost", path = "/api", target = "127.0.0.1:8081" },
+    # WebSocket Upgrade uses HTTP/1.1. Native gRPC uses HTTP/2 on both legs.
+    { host = "localhost", path = "/ws", target = "http://127.0.0.1:8082" },
+    { host = "localhost", path = "/example.Echo", target = "h2c://127.0.0.1:50051" },
 ]
 
 [inbound.tls]
 certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
-alpn = ["http/1.1"]
+alpn = ["h2", "http/1.1"]
 
 # TLS terminates at the backend on 9443. Unknown and missing SNI are refused.
 [[inbound]]

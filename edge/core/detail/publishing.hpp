@@ -16,12 +16,18 @@ enum class backend_protocol
     http,
     https,
     h2,
+    h2c,
     h3,
 };
 
 /// Remove only recognized scheme prefixes. The remaining authority must include a port.
 [[nodiscard]] inline backend_protocol http_backend(std::string_view& address)
 {
+    if (address.starts_with("h2c://"))
+    {
+        address.remove_prefix(6);
+        return backend_protocol::h2c;
+    }
     if (address.starts_with("https://"))
     {
         address.remove_prefix(8);

@@ -230,6 +230,9 @@ TEST_CASE("gateway: reverse proxy strips connection and identity fields and reje
                          {"GET http://site.test/ HTTP/1.1\r\nHost: site.test\r\n\r\n",
                           "GET / HTTP/1.1\r\nHost: site.test\r\nHost: other.test\r\n\r\n",
                           "GET /api/%2e%2e/private HTTP/1.1\r\nHost: site.test\r\n\r\n",
+                          "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n",
+                          "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                          "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: bogus\r\n\r\n",
                           "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"})
                     {
                         INFO(request);
@@ -401,6 +404,88 @@ action = "reject"
 )"));
                     REQUIRE_MESSAGE(result.applied, result.error);
                     CHECK((co_await client.request(get("site.test", "/c"))).status == 403);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: WebSocket validates selected protocol and relays buffered bytes on both legs")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            co_await with_site(
+                std::format("target = \"http://127.0.0.1:{}\"\n", backend.local_endpoint().port),
+                [&](pace::task_group& group, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    constexpr auto request =
+                        "GET /ws HTTP/1.1\r\nHost: site.test\r\nConnection: keep-alive, Upgrade\r\nUpgrade: "
+                        "websocket\r\n"
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+                        "Sec-WebSocket-Protocol: echo\r\n\r\n";
+                    auto origin = group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            const std::string head =
+                                "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade, X-Hop\r\n"
+                                "Upgrade: websocket\r\nX-Hop: discard\r\nSec-WebSocket-Accept: "
+                                "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
+                                "Sec-WebSocket-Protocol: ";
+                            auto rejected = co_await backend.accept();
+                            (void)co_await read_request_head(rejected);
+                            auto wrong = head + "Echo\r\n\r\n";
+                            co_await rejected.write_all(pace::as_bytes(wrong));
+                            auto peer = co_await backend.accept();
+                            (void)co_await read_request_head(peer);
+                            auto accepted = head + "echo\r\n\r\n\x81\x02hi";
+                            co_await peer.write_all(pace::as_bytes(accepted));
+                            CHECK(tau::edge::testing::to_text(co_await peer.read_exact(6)) == "\x81\x80mask");
+                        }
+                    );
+                    CHECK((co_await raw_head(site, request)).starts_with("HTTP/1.1 502 "));
+                    auto client = co_await pace::tcp::connect(site);
+                    auto early = std::string(request) + "\x81\x80mask";
+                    co_await client.write_all(pace::as_bytes(early));
+                    auto head = co_await read_request_head(client);
+                    CHECK(head.starts_with("HTTP/1.1 101 "));
+                    CHECK(head.find("discard") == std::string::npos);
+                    CHECK(tau::edge::testing::to_text(co_await client.read_exact(4)) == "\x81\x02hi");
+                    co_await std::move(origin);
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("gateway: a partial HTTP/1 response on a reused socket is never replayed")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            co_await with_site(
+                std::format("target = \"127.0.0.1:{}\"\n", backend.local_endpoint().port),
+                [&](pace::task_group& group, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            auto peer = co_await backend.accept();
+                            (void)co_await read_request_head(peer);
+                            co_await peer.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+                            (void)co_await read_request_head(peer);
+                            co_await peer.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nX-Partial: "));
+                            co_await peer.shutdown_write();
+                            auto replay = co_await backend.accept();
+                            (void)co_await read_request_head(replay);
+                            co_await replay.write_all(pace::as_bytes("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"));
+                        }
+                    );
+                    pace::http1::connection client(co_await pace::tcp::connect(site));
+                    CHECK((co_await client.request(get("site.test", "/a"))).status == 200);
+                    CHECK((co_await client.request(get("site.test", "/b"))).status == 502);
                 }
             );
         }

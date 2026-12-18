@@ -42,6 +42,7 @@ curl -4 --http3-only --cacert examples/tls/example-ca.pem https://localhost:1844
 | 入口 | 配置 |
 | --- | --- |
 | 明文 HTTP/1.1 | TCP 监听，省略 `[inbound.tls]` |
+| 明文 HTTP/2 | TCP 监听，设置 `h2c = true` 并省略 `[inbound.tls]`，只接收直接发送 HTTP/2 前言的客户端 |
 | HTTPS | TCP 监听，设置证书和私钥。默认 ALPN 为 `["h2", "http/1.1"]`，可以只保留其中一种 |
 | HTTP/3 | 单独的 UDP 监听，设置证书和私钥。使用 `listen = "0.0.0.0:443/udp"` 或指定 `alpn = ["h3"]` |
 
@@ -98,6 +99,7 @@ files = { root = "dist", index = "", max_file_bytes = 4194304, cache_control = "
 | `127.0.0.1:9000` 或 `http://127.0.0.1:9000` | 明文 HTTP/1.1 |
 | `https://api.example.org:443` | TLS 上的 HTTP/1.1 |
 | `h2://api.example.org:443` | TLS 协商 h2 |
+| `h2c://127.0.0.1:50051` | 明文 HTTP/2，直接发送连接前言 |
 | `h3://api.example.org:443` | UDP 上的 QUIC 和 HTTP/3 |
 
 TLS 回源验证服务器证书和目标主机名，默认使用系统信任根。私有 CA 可在 `[[inbound]]` 设置 `upstream_ca_file = "ca.pem"`，替换该监听器的回源信任根。TLS、ALPN 或路由失败均不会降级到明文或绕过节点直连。
@@ -106,13 +108,13 @@ TLS 回源验证服务器证书和目标主机名，默认使用系统信任根�
 
 首次拨号通过 tauEDGE 的会话准入、路由、出站和计量。域名规则看客户端 Host，协议规则使用 `protocol = ["http"]`，网络规则看回源传输。HTTP/3 回源需要 UDP，其余回源需要 TCP。
 
-每条客户端连接最多缓存 8 条回源连接，空闲 30 秒自动释放，客户端断开时一并释放。只有规范化的 Host、上游地址和端口、协议、信任根与路由代际都相同才会复用。HTTP/1.1 按顺序复用，HTTP/2 和 HTTP/3 支持并发流。统计中的一个回源会话可承载多个请求。上游关闭空闲 HTTP/1.1 连接时，仅对明确无请求体且尚未发送响应的 GET、HEAD 尝试一次重新拨号。
+每条客户端连接最多缓存 8 条回源连接，空闲 30 秒自动释放，客户端断开时一并释放。只有规范化的 Host、上游地址和端口、协议、信任根与路由代际都相同才会复用。HTTP/1.1 按顺序复用，HTTP/2 和 HTTP/3 支持并发流。统计中的一个回源会话可承载多个请求。上游关闭空闲 HTTP/1.1 连接时，仅对明确无请求体且未收到任何响应字节的 GET、HEAD 尝试一次重新拨号。
 
 存在动态选择器、URL 测速组、路由阶段 DNS 解析或对应会话限制时，逐请求重新准入并选路。配置代际切换后旧连接不再接收新请求。
 
 ## 流式转发
 
-三种入站协议均可向三种上游版本流式上传和下载。每次等待写入完成再继续读取，支持大文件和分段推送。HTTP/2、HTTP/3 使用 PACE 的流式客户端。HTTP/1.1 使用 PACE 的字节流和 TLS，配合 llhttp 增量解析响应，相关接口需求见 [PACE #62](https://github.com/TabNahida/PACE/issues/62)。
+三种入站协议均可向三种上游版本流式上传和下载。每次等待写入完成再继续读取，支持大文件和分段推送。三种版本统一使用 PACE 1.2.1 的流式客户端，HTTP/1.1 通过 [PACE #62](https://github.com/TabNahida/PACE/issues/62) 提供的接口在节点选定的字节流上收发。
 
 默认不限制代理正文总字节数。要保留先前的 1 MiB 请求和 8 MiB 响应限制，可在入站下设置以下字段。
 
@@ -123,4 +125,29 @@ max_response_bytes = 8388608
 
 已知长度超限时请求返回 413，回源响应返回 502。未知长度按实际传输累计，前面的数据可能已经转发。响应头发送后遇到错误会中断该流，避免将截断的内容当成成功响应。
 
-每个网站监听器最多 64 个客户端连接。HTTP/2 和 HTTP/3 每连接最多 8 个并发处理器。接收请求限时 5 分钟，回源连续 30 秒无进展会取消该请求。静态文件仍受 `max_file_bytes` 限制。暂不提供 h2c、CONNECT、WebSocket Upgrade 和尾部字段转发。
+每个网站监听器最多 64 个客户端连接。HTTP/2 和 HTTP/3 每连接最多 8 个并发处理器。接收请求限时 5 分钟，回源连续 30 秒无进展会取消该请求。静态文件仍受 `max_file_bytes` 限制。普通 HTTP 请求暂不转发尾部字段。
+
+## WebSocket 和原生 gRPC
+
+[完整配置](../examples/gateway-web.toml)在同一个 HTTPS 端口提供 HTTP、WebSocket 和 gRPC。保留 `alpn = ["h2", "http/1.1"]`，在该监听器的 `routes` 数组中分别配置回源。
+
+```toml
+routes = [
+    { host = "localhost", path = "/ws", target = "http://127.0.0.1:8082" },
+    { host = "localhost", path = "/example.Echo", target = "h2c://127.0.0.1:50051" },
+]
+```
+
+### WebSocket
+
+客户端连接 `wss://localhost:18443/ws` 时，Gateway 在 HTTP/1.1 上处理 WebSocket 13 升级。回源使用 `http://` 或 `https://`，也支持明文 HTTP/1.1 入口。升级请求和普通请求走相同的选路、准入与计量。源站会收到原始路径、查询串、Origin、Cookie、Authorization 和子协议列表，Host 按回源地址填写。
+
+Gateway 为每次握手新建独立连接，验证源站的 101、挑战应答和子协议，保留两端与握手一起到达的帧。源站拒绝升级时返回 3xx 至 5xx 状态及过滤后的响应头，省略拒绝正文。无效升级响应返回 502。握手成功后由 PACE 双向转发，连续空闲 10 分钟关闭连接。HTTP 正文字节上限不适用于升级后的帧。
+
+目前不协商压缩等 WebSocket 扩展，也不支持普通 CONNECT 或 HTTP/2、HTTP/3 扩展 CONNECT。PACE 1.2.1 公开了服务端的隧道接管接口，源站的升级握手由 Gateway 处理，后续跟进 [PACE #63](https://github.com/TabNahida/PACE/issues/63)。
+
+### gRPC
+
+按 `/包名.服务名` 或完整的 `/包名.服务名/方法名` 匹配。例如 `/example.Echo/Send` 会命中上面的第二条路由，源站收到完整方法路径。入口与源站都必须使用 HTTP/2。跨主机回源可配置 `h2://rpc.example.org:443`。明文 `h2c` 适合回环或可信内网，使用独立的 TCP 入口，不能与 TLS 同时启用，也不接受 HTTP/1.1 的 h2c Upgrade。
+
+原生 gRPC 的 POST 请求使用 `application/grpc` 或 `application/grpc+...`。Gateway 在 HTTP/2 连接池上转发消息流、超时、元数据和尾部字段，支持一元调用、双向流以及只有状态的错误响应。不会在 gRPC-Web 与原生 gRPC 之间转换。上述请求接收时限、回源空闲时限及正文限制也适用于 RPC。为兼容 grpc-go 传输期间的带宽探测，两端每条 HTTP/2 连接的 PING 上限为每秒 1024 次，详见 [PACE #64](https://github.com/TabNahida/PACE/issues/64)。

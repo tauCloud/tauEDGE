@@ -15,6 +15,10 @@
 
 namespace tau::edge::services::gateway
 {
+// grpc-go samples bandwidth with PING during active DATA transfer on either leg.
+// A single multi-MiB echo can exceed PACE's default of 32 in a one-second window.
+inline constexpr std::size_t http2_ping_budget = 1024;
+
 struct http_destination
 {
     target address;
@@ -42,6 +46,7 @@ struct reverse_proxy_options
     std::shared_ptr<const pace::crypto::trust_store> trust;
     std::vector<std::string> alpn{"h2", "http/1.1"};
     bool quic = false;
+    bool h2c = false;
     std::string alt_svc;
     std::optional<std::size_t> max_request_bytes;
     std::optional<std::size_t> max_response_bytes;

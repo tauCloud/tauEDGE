@@ -28,8 +28,8 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 -- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.2.0", {configs = {
-    cxxstandard = "cxx23", -- same standard as tauEDGE (TabNahida/PACE#41)
+add_requires("pace 1.2.1", {configs = {
+    cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
     tls = true, crypto = "openssl", certificate_compression = "brotli",
     quic = true,
@@ -37,8 +37,6 @@ add_requires("pace 1.2.0", {configs = {
     dns = true, proxy = true,
 }})
 add_requires("glaze v9.1.0")
--- Incremental HTTP/1 response framing over routed byte streams.
-add_requires("llhttp v9.5.0")
 if not has_config("gateway_only") then
     -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
     -- A second top-level require races the private dependency on clean installs.

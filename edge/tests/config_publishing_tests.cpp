@@ -315,10 +315,15 @@ TEST_CASE("publishing: HTTP versions match their transports and reject only same
     auto cfg = parse(web);
     REQUIRE(cfg);
     auto& site = cfg->inbound.front();
+    site.h2c = true;
+    site.target = "h2c://127.0.0.1:8081";
+    CHECK(validate(*cfg).empty());
     auto& tls = site.tls.emplace();
     tls.certificate = "pem";
     tls.key = "key";
     tls.alpn = std::vector<std::string>{"h2", "http/1.1"};
+    CHECK(has_problem(validate(*cfg), "inbound[0].h2c"));
+    site.h2c.reset();
     site.target = "h3://127.0.0.1:8080";
     site.http3_port = 8080;
     CHECK(validate(*cfg).empty());

@@ -53,9 +53,16 @@ std::optional<std::string> request_host(std::string_view authority)
     return detail::canonical_route_host(authority);
 }
 
+bool grpc_content_type(std::string_view value)
+{
+    auto type = value.substr(0, value.find_first_of("+; "));
+    return iequals(type, "application/grpc");
+}
+} // namespace
+
 // Both HTTP legs have their own framing. Remove fields nominated by *every* Connection header, including
 // ones that occur before that header. Identity headers from untrusted clients cannot describe the next hop.
-void strip_headers(pace::http::header_map& fields, std::string* content_type = nullptr)
+void strip_headers(pace::http::header_map& fields, std::string* content_type)
 {
     static constexpr std::string_view managed[]{
         "connection",
@@ -122,6 +129,8 @@ void strip_headers(pace::http::header_map& fields, std::string* content_type = n
     );
 }
 
+namespace
+{
 void check_backend(const http_destination& backend)
 {
     if (!backend.files && (backend.address.host.empty() || !backend.address.port))
@@ -185,6 +194,12 @@ pace::task<void> web_exchange::start(pace::http::response response)
         throw pace::http::protocol_error(std::errc::message_size, "response limit");
     }
     strip_headers(response.headers, &response.content_type);
+    // A gRPC Trailers-Only response has END_STREAM on its initial HEADERS. A streaming
+    // writer emits separate HEADERS, so send that status and metadata at finish instead.
+    if (grpc && !response.header("grpc-status").empty())
+    {
+        status_trailers = std::exchange(response.headers, {});
+    }
     response.chunked = false;
     response.close = false;
     response.trailers.clear();
@@ -206,6 +221,24 @@ pace::task<void> web_exchange::write(std::string_view bytes)
     download_left -= bytes.size();
     co_await output.write(bytes);
     progress();
+}
+
+pace::http::header_map web_exchange::upload_trailers() const
+{
+    auto fields = input.trailers();
+    strip_headers(fields);
+    return fields;
+}
+
+pace::task<void> web_exchange::finish(pace::http::header_map trailers)
+{
+    std::string ignored;
+    strip_headers(trailers, &ignored);
+    if (!status_trailers.empty())
+    {
+        trailers = std::move(status_trailers);
+    }
+    co_await output.finish(std::move(trailers));
 }
 
 pace::task<void> web_exchange::reply(pace::http::response response)
@@ -290,8 +323,7 @@ pace::task<void> http_publisher::dispatch(
     auto host = request_host(request.header("host"));
     const auto path =
         detail::canonical_route_path(std::string_view(request.target).substr(0, request.target.find('?')));
-    if (!host || !path || request.form != pace::http::target_form::origin || request.target.contains('#')
-        || !request.header("upgrade").empty())
+    if (!host || !path || request.form != pace::http::target_form::origin || request.target.contains('#'))
     {
         co_await body.reply(pace::http::text("Bad Request\n", 400));
         co_return;
@@ -300,6 +332,18 @@ pace::task<void> http_publisher::dispatch(
     if (!backend)
     {
         co_await body.reply(pace::http::text("Not Found\n", 404));
+        co_return;
+    }
+    using enum detail::backend_protocol;
+    const bool websocket = request.headers.find("upgrade") != request.headers.end();
+    const auto protocol = backend->protocol;
+    body.grpc = grpc_content_type(request.header("content-type"));
+    if ((websocket && (backend->files || (protocol != http && protocol != https)))
+        || (body.grpc
+            && (backend->files || request.version != "HTTP/2" || request.method != "POST"
+                || (protocol != h2 && protocol != h2c))))
+    {
+        co_await body.reply(pace::http::text("Unsupported protocol for route\n", 400));
         co_return;
     }
     if (backend->files)
@@ -318,7 +362,6 @@ pace::task<void> http_publisher::dispatch(
         co_await body.reply(pace::http::text("Content Too Large\n", 413));
         co_return;
     }
-    const auto protocol = backend->protocol;
     session_meta session{
         .id = next_session_id(),
         .inbound_tag = tag_,
@@ -329,11 +372,6 @@ pace::task<void> http_publisher::dispatch(
         .fixed_destination = true,
         .connection_id = pool.connection,
     };
-    strip_headers(request.headers);
-    request.connection.reset();
-    request.version.clear();
-    request.chunked = false;
-    request.trailers.clear();
     auto failure = pace::http::text("Bad Gateway\n", 502);
     body.progress();
     try
@@ -390,6 +428,10 @@ pace::task<void> http_publisher::dispatch(
 
 void prepare(reverse_proxy_options& options)
 {
+    if (options.h2c && (options.quic || options.credentials))
+    {
+        throw std::invalid_argument("reverse_proxy: h2c requires cleartext TCP");
+    }
     if (!options.fallback && options.routes.empty())
     {
         throw std::invalid_argument("reverse_proxy: missing route or default backend");

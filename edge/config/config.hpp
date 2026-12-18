@@ -355,13 +355,15 @@ struct inbound_config
     std::string listen;
 
     /// Fixed "host:port" or "[v6]:port" destination for tcp and udp. For reverse_proxy and tls_passthrough,
-    /// the optional default backend when no route matches. HTTP supports http://, https://, h2:// and h3://.
+    /// the optional default backend when no route matches. HTTP supports http://, https://, h2://, h2c:// and h3://.
     std::optional<std::string> target;
     /// tcp, udp: the tag of an [[upstream]] group used instead of target.
     std::optional<std::string> upstream;
     /// reverse_proxy: serve local files when no route matches, or override upstream TLS trust.
     std::optional<static_files_config> files{};
     std::optional<std::string> upstream_ca_file;
+    /// Cleartext HTTP/2 prior knowledge on a dedicated TCP listener.
+    std::optional<bool> h2c;
     /// Advertise the public HTTP/3 port from an HTTPS TCP listener. Does not bind a UDP socket.
     std::optional<std::uint16_t> http3_port;
     /// Optional byte limits on individual streamed proxy bodies.

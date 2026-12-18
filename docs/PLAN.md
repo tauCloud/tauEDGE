@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v5）
 
 > tauEDGE 是部署在边缘节点上的 Gateway。最小节点只需要监听端口、应用路由规则、把连接和数据报转给上游。
-> C++23 · xmake · PACE 1.2.0 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.2.1 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是可独立部署的转发节点。** 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)均有可运行的验收测试。各阶段状态见 [§14](#14-里程碑)。
 
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.2.0）
+## 2. PACE 能力核对（1.2.1）
 
 ### 2.1 已提 issue 的状态
 
@@ -68,6 +68,9 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | [#55](https://github.com/TabNahida/PACE/issues/55)、[#57](https://github.com/TabNahida/PACE/issues/57) | REALITY 服务端钩子与 ML-DSA-65 | 1.1.0 已提供，现有服务端仍使用原记录层 |
 | [#56](https://github.com/TabNahida/PACE/issues/56) | TLS 1.3 独立切换读写方向 | 已用于普通 TLS 上的 Vision。Xray 双向互通通过 |
 | [#59](https://github.com/TabNahida/PACE/issues/59) | 官方 Hysteria 2 客户端关闭 Chrome 模拟时服务端无法发送 UDP 回包 | 1.1.1 已接入服务端的兼容选项，官方对端双向 UDP 通过 |
+| [#62](https://github.com/TabNahida/PACE/issues/62) | 自定义字节流上的 HTTP/1.1 流式回源 | 1.2.1 已接入，三种 HTTP 版本共用 `request_stream` |
+| [#63](https://github.com/TabNahida/PACE/issues/63) | 在自定义字节流上发起 HTTP/1.1 Upgrade | 等待上游公开接口，Gateway 暂时自行处理源站的升级握手 |
+| [#64](https://github.com/TabNahida/PACE/issues/64) | grpc-go 在持续传输时的带宽探测触发 PING 限流 | Gateway 已为两端配置每秒 1024 次的有限额度 |
 
 ### 2.2 直接复用的 PACE 能力
 
@@ -376,7 +379,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 1. 一个监听器对应一个固定目标。TCP 每连接独立转发，UDP 按客户端端点维护有界会话。目标从配置读取，嗅探只能用于规则匹配。TCP 共用 `tcp_inbound` 的连接上限和任务组。UDP 每个监听器最多 1,024 个映射，每个客户端的队列上限为 32 包或 64 KiB，默认空闲一分钟回收。更新目标时，已有连接和 UDP 映射继续使用原目标。`edge_node::udp_status(tag)` 可读取当前映射数、收包数、总丢包数、队列和客户端上限分别造成的丢包数。
 2. [上游组](../examples/gateway-pool.toml)由 `[[upstream]]` 声明。TCP/UDP 以 `upstream` 引用组，可选轮询或优先顺序。TCP 在拨号失败且尚未中继数据时最多再选两个健康目标，每次重做路由。策略拒绝不会重试。UDP 只在新映射时选一次。健康检查按连续失败和成功次数摘除或恢复，全部不可用时关闭新连接。主动 TCP 探测为显式启用的直连，仅允许未使用代理出站和 TUN 的 TCP 服务。组定义不变时保留轮询和探测状态。
-3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，按请求匹配站点）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。[静态站点和多协议反代](WEB.md)支持 HTTP/1.1、HTTP/2、HTTP/3 独立接入和回源，支持流式上传和下载。回源连接池按客户端连接、Host、目标、协议、信任根和路由代际隔离。完整版可在 Hysteria 2 监听器上发布 HTTP/3。Upgrade 尚未支持。
+3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，按请求匹配站点）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。[静态站点和多协议反代](WEB.md)支持 HTTP/1.1、HTTP/2、HTTP/3 独立接入和回源，支持流式上传和下载。回源连接池按客户端连接、Host、目标、协议、信任根和路由代际隔离。完整版可在 Hysteria 2 监听器上发布 HTTP/3。HTTP/1.1 支持 WebSocket Upgrade，HTTP/2 支持原生 gRPC 双向流和尾部元数据，提供 TLS 或显式 h2c。
 4. 需要代理握手、隧道控制或 VPN 认证时，由对应服务拥有协议处理。普通网关监听器不试探这些协议，也不自动启用其他服务。
 
 ### 7.3 发布、出口与 frp 兼容
@@ -528,7 +531,6 @@ tauEDGE/
 | PACE | MIT | 全部 |
 | OpenSSL 3.5 或 AWS-LC | Apache-2.0 / Apache-2.0+ISC | PACE crypto provider |
 | glaze | MIT | `edge/config`、`edge/backend` |
-| llhttp | MIT | HTTP/1.1 流式回源的增量响应解析 |
 | ikcp | MIT | `tau_proxy`（frp kcp；体量小，也可以自研） |
 | snappy | BSD-3 | `tau_proxy`（frp 压缩） |
 | libmaxminddb | Apache-2.0 | `edge/route` |
@@ -610,5 +612,5 @@ tauEDGE/
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。已锁定 tab-repo 的 1.2.0。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。已锁定 tab-repo 的 1.2.1。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。

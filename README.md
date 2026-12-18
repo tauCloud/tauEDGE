@@ -7,7 +7,7 @@ any listener outside a private test environment. Native OS IKEv2 client compatib
 tauEDGE forwards TCP connections and UDP datagrams to configured upstreams, publishes HTTP services and
 routes TLS by server name. The full build also includes proxy protocols, reverse tunnels, opt-in VPN
 services and a TUN client SDK.
-Built with C++23, xmake and [PACE 1.2.0](https://github.com/TabNahida/PACE/releases/tag/v1.2.0).
+Built with C++23, xmake and [PACE 1.2.1](https://github.com/TabNahida/PACE/releases/tag/v1.2.1).
 
 To forward encrypted datagrams to an existing VPN server, use the UDP gateway. The upstream server keeps
 its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the full CLI. [WireGuard](docs/WIREGUARD.md)
@@ -44,7 +44,8 @@ before building. Use `xmake f -m debug -o build --gateway_only=n -y` to restore 
 See [upstream groups and probes](examples/gateway-pool.toml) and
 [HTTPS reverse proxying and TLS passthrough](examples/gateway-web.toml).
 The current branch also serves [static sites and HTTP/1.1, HTTP/2 and HTTP/3 reverse proxies](docs/WEB.md)
-with streaming uploads, downloads and upstream connection reuse in either build. Try the [loopback site](examples/gateway-site.toml).
+with streaming uploads, downloads and upstream connection reuse in either build. See the [loopback site](examples/gateway-site.toml)
+and [WebSocket and native gRPC routes](examples/gateway-web.toml).
 The full build supports [VLESS REALITY client connections](docs/REALITY.md), [proxy account quotas and device rules](examples/proxy-access.toml),
 [reverse TCP and UDP service publishing](docs/TUNNEL.md) and
 [frp v1 over TLS](docs/FRP.md) with official frpc and frps 0.71.0 and 0.72.1. Set `tcp_mux = true`
@@ -69,7 +70,7 @@ to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configur
 | [`libs/tau_transfer`](libs/tau_transfer/README.md) | Shared stream, datagram, IP packet and connection contracts |
 | `libs/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2, frp v1 framing and yamux |
 | `libs/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](libs/tau_vpn/README.md) |
-| `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, static files, HTTP/1.1–3 reverse proxying and SNI passthrough |
+| `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, static files, HTTP/1.1–3, WebSocket and gRPC reverse proxying and SNI passthrough |
 | `edge/services/tunnel` | Native multi-service TLS endpoints and dedicated frp services with fixed loopback targets |
 | `edge/services/vpn`, `edge/services/vnet` | WireGuard and IKEv2 responders, device forwarding, address leases and authorized subnet routes |
 | `edge/backend` | Policy cache, durable traffic ledger and signed HTTP client |

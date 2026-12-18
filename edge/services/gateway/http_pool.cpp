@@ -1,3 +1,4 @@
+#include <pace/http1/protocol.hpp>
 #include <pace/http2/protocol.hpp>
 #include <pace/http3/protocol.hpp>
 #include <pace/runtime/sync.hpp>
@@ -14,10 +15,63 @@
 
 namespace tau::edge::services::gateway
 {
+pace::task<pace::any_stream> dial_web_stream(
+    session_handler& handler,
+    session_meta session,
+    std::string host,
+    detail::backend_protocol protocol,
+    std::shared_ptr<const pace::crypto::trust_store> trust
+)
+{
+    using enum detail::backend_protocol;
+    auto destination = session.destination.host;
+    auto stream = co_await handler.connect_stream(std::move(session), std::move(host));
+    if (!stream)
+    {
+        throw std::system_error(std::make_error_code(std::errc::connection_refused));
+    }
+    detail::owned_stream transport(std::move(stream));
+    if (protocol == http || protocol == h2c)
+    {
+        co_return pace::any_stream(std::move(transport));
+    }
+    pace::tls::config tls;
+    tls.trust = std::move(trust);
+    tls.alpn = {protocol == h2 ? "h2" : "http/1.1"};
+    pace::tls::stream secured(std::move(transport), std::move(tls), pace::tls::role::client);
+    co_await secured.handshake(destination);
+    if (protocol == h2 && secured.selected_protocol() != "h2")
+    {
+        throw pace::http::protocol_error("expected HTTP/2");
+    }
+    co_return pace::any_stream(std::move(secured));
+}
+
 namespace
 {
 using namespace std::chrono_literals;
-using client = std::variant<pace::any_stream, pace::http2::connection, pace::http3::connection>;
+
+// PACE reports EOF before the status line as a protocol error too. Distinguish an idle
+// peer's FIN from a malformed or partial response without parsing the response ourselves.
+struct observed_stream : pace::any_stream
+{
+    explicit observed_stream(pace::any_stream stream)
+        : any_stream(std::move(stream))
+    {
+    }
+
+    bool received = false;
+
+    pace::task<std::size_t> read_some(std::span<std::byte> bytes)
+    {
+        const auto count = co_await any_stream::read_some(bytes);
+        received |= count != 0;
+        co_return count;
+    }
+};
+
+using http1_client = pace::http1::basic_connection<pace::any_stream>;
+using client = std::variant<http1_client, pace::http2::connection, pace::http3::connection>;
 using trust_ptr = std::shared_ptr<const pace::crypto::trust_store>;
 
 struct pool_key
@@ -34,10 +88,10 @@ pace::task<client> dial(session_handler& handler, session_meta session, const po
 {
     using enum detail::backend_protocol;
     const auto authority = detail::format_target(key.destination);
-    pace::tls::config tls;
-    tls.trust = key.trust;
     if (key.protocol == h3)
     {
+        pace::tls::config tls;
+        tls.trust = key.trust;
         tls.alpn = {"h3"};
         auto path = co_await handler.connect_datagram(std::move(session), key.host);
         if (!path)
@@ -47,40 +101,30 @@ pace::task<client> dial(session_handler& handler, session_meta session, const po
         auto transport = co_await detail::connect_quic(std::move(path), key.destination, std::move(tls));
         co_return client(std::in_place_type<pace::http3::connection>, std::move(transport), authority);
     }
-    auto stream = co_await handler.connect_stream(std::move(session), key.host);
-    if (!stream)
+    auto stream = co_await dial_web_stream(handler, std::move(session), key.host, key.protocol, key.trust);
+    if (key.protocol == h2 || key.protocol == h2c)
     {
-        throw std::system_error(std::make_error_code(std::errc::connection_refused));
+        auto scheme = key.protocol == h2 ? pace::http::scheme::https : pace::http::scheme::http;
+        co_return client(
+            std::in_place_type<pace::http2::connection>,
+            pace::http::tunnel::own(std::move(stream)),
+            authority,
+            scheme,
+            pace::http2::limits{.max_pings_per_window = http2_ping_budget}
+        );
     }
-    detail::owned_stream transport(std::move(stream));
-    if (key.protocol == http)
-    {
-        co_return client(std::in_place_type<pace::any_stream>, std::move(transport));
-    }
-    tls.alpn = {key.protocol == h2 ? "h2" : "http/1.1"};
-    pace::tls::stream secured(std::move(transport), std::move(tls), pace::tls::role::client);
-    co_await secured.handshake(key.destination.host);
-    if (key.protocol == h2)
-    {
-        if (secured.selected_protocol() != "h2")
-        {
-            throw pace::http::protocol_error("expected HTTP/2");
-        }
-        co_return client(std::in_place_type<pace::http2::connection>, std::move(secured), authority);
-    }
-    co_return client(std::in_place_type<pace::any_stream>, std::move(secured));
+    co_return client(std::in_place_type<http1_client>, observed_stream(std::move(stream)));
 }
 
-pace::task<bool> exchange(client& transport, pace::http::request& request, web_exchange& body)
+pace::task<void> exchange(client& transport, pace::http::request& request, web_exchange& body)
 {
-    if (auto* stream = std::get_if<pace::any_stream>(&transport))
-    {
-        co_return co_await exchange_http1(*stream, request, body);
-    }
-
     pace::http::request_stream flow;
     flow.content_length = body.length;
     flow.upload = [&body] { return body.upload(); };
+    if (body.grpc)
+    {
+        flow.trailers = [&body] { return body.upload_trailers(); };
+    }
     flow.receive = [&body](const pace::http::response& head, pace::http::body_reader& input) -> pace::task<void>
     {
         co_await body.start(head);
@@ -93,8 +137,19 @@ pace::task<bool> exchange(client& transport, pace::http::request& request, web_e
             }
             co_await body.write(chunk);
         }
+        if (body.grpc)
+        {
+            co_await body.finish(input.trailers());
+        }
     };
-    if (auto* h2 = std::get_if<pace::http2::connection>(&transport))
+    // Keep the request head for a single safe retry on a stale HTTP/1 keep-alive connection.
+    if (auto* h1 = std::get_if<http1_client>(&transport))
+    {
+        h1->transport().target<observed_stream>()->received = false;
+        request.keep_alive = true;
+        co_await h1->request(request, std::move(flow));
+    }
+    else if (auto* h2 = std::get_if<pace::http2::connection>(&transport))
     {
         co_await h2->request(std::move(request), std::move(flow));
     }
@@ -106,7 +161,6 @@ pace::task<bool> exchange(client& transport, pace::http::request& request, web_e
     {
         throw pace::http::protocol_error("missing upstream response");
     }
-    co_return true;
 }
 } // namespace
 
@@ -135,7 +189,31 @@ pace::task<void> http_pool::forward(
     web_exchange& body
 )
 {
-    const bool multiplex = protocol == detail::backend_protocol::h2 || protocol == detail::backend_protocol::h3;
+    using enum detail::backend_protocol;
+    if (request.headers.find("upgrade") != request.headers.end())
+    {
+        // Upgrade takes over both transports. It must never borrow or populate a pool entry.
+        co_await upgrade_websocket(
+            handler,
+            std::move(request),
+            std::move(session),
+            std::move(host),
+            protocol,
+            std::move(trust),
+            body
+        );
+        co_return;
+    }
+    strip_headers(request.headers);
+    if (body.grpc)
+    {
+        request.headers.push_back({"te", "trailers"});
+    }
+    request.connection.reset();
+    request.version.clear();
+    request.chunked = false;
+    request.trailers.clear();
+    const bool multiplex = protocol == h2 || protocol == h2c || protocol == h3;
     if (!multiplex)
     {
         request.headers.push_back({"Host", detail::format_target(session.destination)});
@@ -193,10 +271,7 @@ pace::task<void> http_pool::forward(
         bool stale = false;
         try
         {
-            if (!co_await exchange(*selected->transport, request, body))
-            {
-                selected->retired = true;
-            }
+            co_await exchange(*selected->transport, request, body);
         }
         catch (const std::system_error& error)
         {
@@ -204,8 +279,9 @@ pace::task<void> http_pool::forward(
             // safe HTTP/1 exchange. Never replay a streamed upload or a committed response.
             if (!reused || multiplex || body.committed || body.length != 0
                 || (request.method != "GET" && request.method != "HEAD")
-                || (error.code() != std::errc::connection_reset && error.code() != std::errc::broken_pipe
-                    && error.code() != std::errc::connection_aborted))
+                || std::get<http1_client>(*selected->transport).transport().target<observed_stream>()->received
+                || (error.code() != std::errc::protocol_error && error.code() != std::errc::connection_reset
+                    && error.code() != std::errc::broken_pipe && error.code() != std::errc::connection_aborted))
             {
                 throw;
             }
@@ -220,10 +296,7 @@ pace::task<void> http_pool::forward(
                 selected->retired = true;
             }
             selected->transport.emplace(co_await dial(handler, std::move(session), key));
-            if (!co_await exchange(*selected->transport, request, body))
-            {
-                selected->retired = true;
-            }
+            co_await exchange(*selected->transport, request, body);
         }
     }
     catch (...)

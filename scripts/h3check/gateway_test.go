@@ -59,6 +59,10 @@ func testGateway(t *testing.T, shared bool) {
 	const size = 9 * 1024 * 1024
 	data := strings.Repeat("0abcdef1", size/8)
 	origin := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/one/ws") {
+			serveSocket(w, r)
+			return
+		}
 		w.Header().Set("X-Origin-Connection", r.RemoteAddr)
 		if strings.HasSuffix(r.URL.Path, "/stream") {
 			prefix := make([]byte, 5)
@@ -101,6 +105,8 @@ func testGateway(t *testing.T, shared bool) {
 	h3Server := http3.Server{Handler: origin, TLSConfig: &tls.Config{Certificates: []tls.Certificate{pair}}}
 	go h3Server.Serve(udp)
 	defer h3Server.Close()
+	plainRPC := serveRPC(t, nil)
+	secureRPC := serveRPC(t, &pair)
 	dir := t.TempDir()
 	must(t, os.Mkdir(filepath.Join(dir, "www"), 0700))
 	must(t, os.Mkdir(filepath.Join(dir, "assets"), 0700))
@@ -155,8 +161,25 @@ target = "h2://%s"
 [[inbound.routes]]
 path = "/three"
 target = "h3://%s"
-`, network, kind, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr())
+[[inbound.routes]]
+path = "/grpc.testing.TestService/UnaryCall"
+target = "h2c://%s"
+[[inbound.routes]]
+path = "/grpc.testing.TestService"
+target = "h2://%s"
+`, network, kind, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr(), plainRPC, secureRPC)
 	}
+	clear, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	fmt.Fprintf(&config, `
+[[inbound]]
+tag = "clear-rpc"
+type = "reverse_proxy"
+listen = "%s"
+h2c = true
+upstream_ca_file = %q
+target = "h2://%s"
+`, clear.Addr(), ca, secureRPC)
 	config.WriteString(`
 [[route.rules]]
 protocol = ["http"]
@@ -164,6 +187,7 @@ domain = ["blocked.example"]
 action = "reject"
 `)
 	write("node.toml", config.String())
+	clear.Close()
 	probe.Close()
 	socket.Close()
 	cmd := exec.Command(binary, "run", "-c", filepath.Join(dir, "node.toml"))
@@ -197,6 +221,9 @@ action = "reject"
 		case <-time.After(20 * time.Millisecond):
 		}
 	}
+	t.Run("WebSocket", func(t *testing.T) { testSocket(t, addr, roots) })
+	t.Run("gRPC", func(t *testing.T) { testRPC(t, addr, roots) })
+	t.Run("gRPC-h2c", func(t *testing.T) { testRPC(t, clear.Addr().String(), nil) })
 	for _, version := range []int{1, 2, 3} {
 		t.Run(fmt.Sprint(version), func(t *testing.T) {
 			tlsConfig := &tls.Config{RootCAs: roots, ServerName: "localhost"}

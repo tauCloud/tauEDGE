@@ -21,7 +21,6 @@ target("tauedge_core")
     -- Headers are included as <edge/<module>/<file>.hpp>.
     add_includedirs("$(projectdir)", {public = true})
     add_packages("pace", "glaze", {public = true})
-    add_packages("llhttp")
 target_end()
 
 if has_config("tests") then
