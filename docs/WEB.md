@@ -114,7 +114,7 @@ TLS 回源验证服务器证书和目标主机名，默认使用系统信任根�
 
 ## 流式转发
 
-三种入站协议均可向三种上游版本流式上传和下载。每次等待写入完成再继续读取，支持大文件和分段推送。三种版本统一使用 PACE 1.2.1 的流式客户端，HTTP/1.1 通过 [PACE #62](https://github.com/TabNahida/PACE/issues/62) 提供的接口在节点选定的字节流上收发。
+三种入站协议均可向三种上游版本流式上传和下载。每次等待写入完成再继续读取，支持大文件和分段推送。三种版本统一使用 PACE 1.2.2 的流式客户端，HTTP/1.1 通过 [PACE #62](https://github.com/TabNahida/PACE/issues/62) 提供的接口在节点选定的字节流上收发。
 
 默认不限制代理正文总字节数。要保留先前的 1 MiB 请求和 8 MiB 响应限制，可在入站下设置以下字段。
 
@@ -142,12 +142,12 @@ routes = [
 
 客户端连接 `wss://localhost:18443/ws` 时，Gateway 在 HTTP/1.1 上处理 WebSocket 13 升级。回源使用 `http://` 或 `https://`，也支持明文 HTTP/1.1 入口。升级请求和普通请求走相同的选路、准入与计量。源站会收到原始路径、查询串、Origin、Cookie、Authorization 和子协议列表，Host 按回源地址填写。
 
-Gateway 为每次握手新建独立连接，验证源站的 101、挑战应答和子协议，保留两端与握手一起到达的帧。源站拒绝升级时返回 3xx 至 5xx 状态及过滤后的响应头，省略拒绝正文。无效升级响应返回 502。握手成功后由 PACE 双向转发，连续空闲 10 分钟关闭连接。HTTP 正文字节上限不适用于升级后的帧。
+Gateway 为每次握手新建独立连接，通过 PACE 的 [`request_upgrade`](https://github.com/TabNahida/PACE/issues/63) 验证源站的 101、挑战应答和子协议，保留两端与握手一起到达的帧。源站拒绝升级时，Gateway 返回原始 HTTP 状态、过滤后的响应头和正文。拒绝正文由 PACE 缓冲，最多 1 MiB，若配置了更小的 `max_response_bytes` 则使用该值。拒绝正文超限或升级响应无效时返回 502。握手成功后由 PACE 双向转发，连续空闲 10 分钟关闭连接。HTTP 正文字节上限不适用于升级后的帧。
 
-目前不协商压缩等 WebSocket 扩展，也不支持普通 CONNECT 或 HTTP/2、HTTP/3 扩展 CONNECT。PACE 1.2.1 公开了服务端的隧道接管接口，源站的升级握手由 Gateway 处理，后续跟进 [PACE #63](https://github.com/TabNahida/PACE/issues/63)。
+目前不协商压缩等 WebSocket 扩展，也不支持普通 CONNECT 或 HTTP/2、HTTP/3 扩展 CONNECT。
 
 ### gRPC
 
 按 `/包名.服务名` 或完整的 `/包名.服务名/方法名` 匹配。例如 `/example.Echo/Send` 会命中上面的第二条路由，源站收到完整方法路径。入口与源站都必须使用 HTTP/2。跨主机回源可配置 `h2://rpc.example.org:443`。明文 `h2c` 适合回环或可信内网，使用独立的 TCP 入口，不能与 TLS 同时启用，也不接受 HTTP/1.1 的 h2c Upgrade。
 
-原生 gRPC 的 POST 请求使用 `application/grpc` 或 `application/grpc+...`。Gateway 在 HTTP/2 连接池上转发消息流、超时、元数据和尾部字段，支持一元调用、双向流以及只有状态的错误响应。不会在 gRPC-Web 与原生 gRPC 之间转换。上述请求接收时限、回源空闲时限及正文限制也适用于 RPC。为兼容 grpc-go 传输期间的带宽探测，两端每条 HTTP/2 连接的 PING 上限为每秒 1024 次，详见 [PACE #64](https://github.com/TabNahida/PACE/issues/64)。
+原生 gRPC 的 POST 请求使用 `application/grpc` 或 `application/grpc+...`。Gateway 在 HTTP/2 连接池上转发消息流、超时、元数据和尾部字段，支持一元调用、双向流以及只有状态的错误响应。不会在 gRPC-Web 与原生 gRPC 之间转换。上述请求接收时限、回源空闲时限及正文限制也适用于 RPC。两端均使用 PACE 的[按数据传输进度计算的 PING 限额](https://github.com/TabNahida/PACE/issues/64)。[仅状态的错误响应](https://github.com/TabNahida/PACE/issues/65)由 PACE 在首个 HEADERS 帧结束流，保留 gRPC 状态和尾部元数据。

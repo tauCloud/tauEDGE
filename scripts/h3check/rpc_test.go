@@ -52,15 +52,29 @@ func serveSocket(w http.ResponseWriter, r *http.Request) {
 func testSocket(t *testing.T, addr string, roots *x509.CertPool) {
 	dialer := websocket.Dialer{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "localhost"}, HandshakeTimeout: 5 * time.Second, Subprotocols: []string{"other", "echo"}, EnableCompression: true}
 	url := "wss://" + addr + "/one/ws"
-	for path, want := range map[string]int{"": 403, "/invalid": 502} {
-		c, resp, err := dialer.Dial(url+path, nil)
+	for _, tc := range []struct {
+		path   string
+		header http.Header
+		status int
+		body   string
+	}{
+		{"", nil, 403, "denied\n"},
+		{"/invalid", nil, 502, "Bad Gateway\n"},
+		{"?id=test", http.Header{"Host": {"blocked.example"}, "Authorization": {"test"}}, 403, "Forbidden\n"},
+	} {
+		c, resp, err := dialer.Dial(url+tc.path, tc.header)
 		if c != nil {
 			c.Close()
 		}
-		if err == nil || resp == nil || resp.StatusCode != want {
-			t.Fatalf("expected %d, got %v %v", want, resp, err)
+		if err == nil || resp == nil || resp.StatusCode != tc.status {
+			t.Fatalf("expected %d, got %v %v", tc.status, resp, err)
 		}
+		body, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
+		must(t, err)
+		if string(body) != tc.body {
+			t.Fatalf("upgrade refusal %q: got %q, want %q", tc.path, body, tc.body)
+		}
 	}
 	c, resp, err := dialer.Dial(url+"?id=test", http.Header{"Authorization": {"test"}, "X-Forwarded-For": {"discard"}})
 	must(t, err)
@@ -155,7 +169,7 @@ func testRPC(t *testing.T, addr string, roots *x509.CertPool) {
 		t.Fatalf("unary: %v %v", header, trailer)
 	}
 	_, err = client.UnaryCall(ctx, &pb.SimpleRequest{}, grpc.Trailer(&trailer))
-	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "denied % test" || len(trailer.Get("x-denied")) != 1 {
+	if status.Code(err) != codes.PermissionDenied || status.Convert(err).Message() != "denied % test" || !slices.Equal(trailer.Get("x-denied"), []string{"true"}) {
 		t.Fatalf("trailers-only: %v %v", err, trailer)
 	}
 	s, err := client.FullDuplexCall(ctx)

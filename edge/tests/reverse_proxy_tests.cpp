@@ -233,6 +233,11 @@ TEST_CASE("gateway: reverse proxy strips connection and identity fields and reje
                           "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: other\r\n\r\n",
                           "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
                           "Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: bogus\r\n\r\n",
+                          "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n"
+                          "Upgrade: other\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "
+                          "dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+                          "GET / HTTP/1.1\r\nHost: site.test\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\n"
+                          "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
                           "GET / HTTP/1.1\r\nHost: site.test\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"})
                     {
                         INFO(request);
@@ -417,7 +422,10 @@ TEST_CASE("gateway: WebSocket validates selected protocol and relays buffered by
         {
             auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
             co_await with_site(
-                std::format("target = \"http://127.0.0.1:{}\"\n", backend.local_endpoint().port),
+                std::format(
+                    "target = \"http://127.0.0.1:{}\"\nmax_response_bytes = 2\n",
+                    backend.local_endpoint().port
+                ),
                 [&](pace::task_group& group, node::edge_node&, const pace::tcp::endpoint& site) -> pace::task<void>
                 {
                     constexpr auto request =
@@ -433,6 +441,11 @@ TEST_CASE("gateway: WebSocket validates selected protocol and relays buffered by
                                 "Upgrade: websocket\r\nX-Hop: discard\r\nSec-WebSocket-Accept: "
                                 "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n"
                                 "Sec-WebSocket-Protocol: ";
+                            auto oversized = co_await backend.accept();
+                            (void)co_await read_request_head(oversized);
+                            co_await oversized.write_all(
+                                pace::as_bytes("HTTP/1.1 403 Forbidden\r\nContent-Length: 3\r\n\r\nbad")
+                            );
                             auto rejected = co_await backend.accept();
                             (void)co_await read_request_head(rejected);
                             auto wrong = head + "Echo\r\n\r\n";
@@ -444,6 +457,8 @@ TEST_CASE("gateway: WebSocket validates selected protocol and relays buffered by
                             CHECK(tau::edge::testing::to_text(co_await peer.read_exact(6)) == "\x81\x80mask");
                         }
                     );
+                    // The refusal body is bounded, a bad subprotocol fails, and upgraded frames bypass HTTP limits.
+                    CHECK((co_await raw_head(site, request)).starts_with("HTTP/1.1 502 "));
                     CHECK((co_await raw_head(site, request)).starts_with("HTTP/1.1 502 "));
                     auto client = co_await pace::tcp::connect(site);
                     auto early = std::string(request) + "\x81\x80mask";

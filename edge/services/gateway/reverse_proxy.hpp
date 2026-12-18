@@ -15,10 +15,6 @@
 
 namespace tau::edge::services::gateway
 {
-// grpc-go samples bandwidth with PING during active DATA transfer on either leg.
-// A single multi-MiB echo can exceed PACE's default of 32 in a one-second window.
-inline constexpr std::size_t http2_ping_budget = 1024;
-
 struct http_destination
 {
     target address;

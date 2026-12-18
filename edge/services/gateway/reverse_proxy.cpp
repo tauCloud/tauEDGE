@@ -1,3 +1,4 @@
+#include <pace/http1/protocol.hpp>
 #include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 
@@ -58,11 +59,10 @@ bool grpc_content_type(std::string_view value)
     auto type = value.substr(0, value.find_first_of("+; "));
     return iequals(type, "application/grpc");
 }
-} // namespace
 
 // Both HTTP legs have their own framing. Remove fields nominated by *every* Connection header, including
 // ones that occur before that header. Identity headers from untrusted clients cannot describe the next hop.
-void strip_headers(pace::http::header_map& fields, std::string* content_type)
+std::set<std::string> strip_headers(pace::http::header_map& fields, std::string* content_type = nullptr)
 {
     static constexpr std::string_view managed[]{
         "connection",
@@ -127,10 +127,35 @@ void strip_headers(pace::http::header_map& fields, std::string* content_type)
                    || name.starts_with("x-forwarded-") || name.starts_with("hysteria-");
         }
     );
+    return removed;
 }
 
-namespace
+void prepare_request(pace::http::request& request, bool websocket, bool grpc)
 {
+    const auto nominated = strip_headers(request.headers);
+    request.connection.reset();
+    request.version.clear();
+    request.chunked = false;
+    request.trailers.clear();
+    if (websocket)
+    {
+        // Reject malformed offers before admitting a new upstream session.
+        if (!nominated.contains("upgrade") || nominated.contains("close")
+            || !pace::http1::valid_websocket_key(request.header("sec-websocket-key"))
+            || request.header("sec-websocket-version") != "13")
+        {
+            throw std::invalid_argument("invalid WebSocket Upgrade");
+        }
+        request.headers.erase_if([](const auto& f) { return iequals(f.name, "sec-websocket-extensions"); });
+        request.headers.push_back({"Upgrade", "websocket"});
+        request.keep_alive = true;
+    }
+    else if (grpc)
+    {
+        request.headers.push_back({"te", "trailers"});
+    }
+}
+
 void check_backend(const http_destination& backend)
 {
     if (!backend.files && (backend.address.host.empty() || !backend.address.port))
@@ -178,6 +203,18 @@ pace::task<std::string> web_exchange::upload()
     co_return chunk;
 }
 
+pace::task<pace::http::tunnel> web_exchange::accept_upgrade(pace::http::response response)
+{
+    const auto nominated = strip_headers(response.headers, &response.content_type);
+    if (nominated.contains("sec-websocket-accept") || nominated.contains("sec-websocket-protocol"))
+    {
+        throw pace::http::protocol_error("hop-by-hop WebSocket negotiation");
+    }
+    response.headers.push_back({"Upgrade", "websocket"});
+    committed = true;
+    co_return co_await output.accept_tunnel(std::move(response));
+}
+
 pace::task<void> web_exchange::start(pace::http::response response)
 {
     auto declared = content_length(response.header("content-length"));
@@ -194,12 +231,6 @@ pace::task<void> web_exchange::start(pace::http::response response)
         throw pace::http::protocol_error(std::errc::message_size, "response limit");
     }
     strip_headers(response.headers, &response.content_type);
-    // A gRPC Trailers-Only response has END_STREAM on its initial HEADERS. A streaming
-    // writer emits separate HEADERS, so send that status and metadata at finish instead.
-    if (grpc && !response.header("grpc-status").empty())
-    {
-        status_trailers = std::exchange(response.headers, {});
-    }
     response.chunked = false;
     response.close = false;
     response.trailers.clear();
@@ -234,10 +265,6 @@ pace::task<void> web_exchange::finish(pace::http::header_map trailers)
 {
     std::string ignored;
     strip_headers(trailers, &ignored);
-    if (!status_trailers.empty())
-    {
-        trailers = std::move(status_trailers);
-    }
     co_await output.finish(std::move(trailers));
 }
 
@@ -376,6 +403,7 @@ pace::task<void> http_publisher::dispatch(
     body.progress();
     try
     {
+        prepare_request(request, websocket, body.grpc);
         co_await pace::with_cancellation(
             body.stop.token(),
             pool.forward(

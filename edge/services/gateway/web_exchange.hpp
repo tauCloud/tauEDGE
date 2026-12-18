@@ -5,8 +5,6 @@
 
 namespace tau::edge::services::gateway
 {
-void strip_headers(pace::http::header_map& fields, std::string* content_type = nullptr);
-
 /// One exchange, owned by the handler until both directions have finished.
 struct web_exchange
 {
@@ -18,7 +16,6 @@ struct web_exchange
     std::size_t upload_left;
     std::size_t download_left;
     bool grpc = false;
-    pace::http::header_map status_trailers{};
     bool committed = false;
     bool uploaded = false;
     bool bad_upload = false;
@@ -27,6 +24,7 @@ struct web_exchange
 
     void progress();
     pace::task<std::string> upload();
+    pace::task<pace::http::tunnel> accept_upgrade(pace::http::response response);
     pace::task<void> start(pace::http::response response);
     pace::task<void> write(std::string_view bytes);
     pace::http::header_map upload_trailers() const;

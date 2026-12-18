@@ -1,11 +1,14 @@
 #include <pace/http1/protocol.hpp>
 #include <pace/http2/protocol.hpp>
 #include <pace/http3/protocol.hpp>
+#include <pace/net/any_stream.hpp>
+#include <pace/net/relay.hpp>
 #include <pace/runtime/sync.hpp>
 #include <pace/tls/stream.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <utility>
 #include <variant>
 
 #include <edge/core/detail/owned_stream.hpp>
@@ -15,6 +18,10 @@
 
 namespace tau::edge::services::gateway
 {
+namespace
+{
+using namespace std::chrono_literals;
+
 pace::task<pace::any_stream> dial_web_stream(
     session_handler& handler,
     session_meta session,
@@ -47,10 +54,6 @@ pace::task<pace::any_stream> dial_web_stream(
     co_return pace::any_stream(std::move(secured));
 }
 
-namespace
-{
-using namespace std::chrono_literals;
-
 // PACE reports EOF before the status line as a protocol error too. Distinguish an idle
 // peer's FIN from a malformed or partial response without parsing the response ourselves.
 struct observed_stream : pace::any_stream
@@ -73,6 +76,31 @@ struct observed_stream : pace::any_stream
 using http1_client = pace::http1::basic_connection<pace::any_stream>;
 using client = std::variant<http1_client, pace::http2::connection, pace::http3::connection>;
 using trust_ptr = std::shared_ptr<const pace::crypto::trust_store>;
+
+pace::task<void> upgrade_websocket(pace::any_stream stream, pace::http::request request, web_exchange& body)
+{
+    // PACE validates the 101, including the WebSocket challenge and selected subprotocol,
+    // and transfers the transport with any buffered frame bytes to an owned tunnel.
+    pace::http1::limits limits;
+    limits.max_body_bytes = std::min(limits.max_body_bytes, body.download_left);
+    http1_client origin(std::move(stream), limits);
+    auto [response, tunnel] = co_await origin.request_upgrade(std::move(request));
+    body.uploaded = true;
+    if (!tunnel)
+    {
+        auto bytes = std::exchange(response.body, {});
+        co_await body.start(std::move(response));
+        if (!bytes.empty())
+        {
+            co_await body.write(bytes);
+        }
+        co_return;
+    }
+    auto client = co_await body.accept_upgrade(std::move(response));
+    body.timer.cancel();
+    constexpr pace::relay_options relaying{.idle_timeout = 10min, .linger = 5s};
+    (void)co_await pace::relay(client, *tunnel, relaying);
+}
 
 struct pool_key
 {
@@ -109,8 +137,7 @@ pace::task<client> dial(session_handler& handler, session_meta session, const po
             std::in_place_type<pace::http2::connection>,
             pace::http::tunnel::own(std::move(stream)),
             authority,
-            scheme,
-            pace::http2::limits{.max_pings_per_window = http2_ping_budget}
+            scheme
         );
     }
     co_return client(std::in_place_type<http1_client>, observed_stream(std::move(stream)));
@@ -190,33 +217,18 @@ pace::task<void> http_pool::forward(
 )
 {
     using enum detail::backend_protocol;
-    if (request.headers.find("upgrade") != request.headers.end())
-    {
-        // Upgrade takes over both transports. It must never borrow or populate a pool entry.
-        co_await upgrade_websocket(
-            handler,
-            std::move(request),
-            std::move(session),
-            std::move(host),
-            protocol,
-            std::move(trust),
-            body
-        );
-        co_return;
-    }
-    strip_headers(request.headers);
-    if (body.grpc)
-    {
-        request.headers.push_back({"te", "trailers"});
-    }
-    request.connection.reset();
-    request.version.clear();
-    request.chunked = false;
-    request.trailers.clear();
     const bool multiplex = protocol == h2 || protocol == h2c || protocol == h3;
     if (!multiplex)
     {
         request.headers.push_back({"Host", detail::format_target(session.destination)});
+    }
+    if (!request.header("upgrade").empty())
+    {
+        // An Upgrade takes over both transports. Never borrow or populate a pool entry.
+        auto stream =
+            co_await dial_web_stream(handler, std::move(session), std::move(host), protocol, std::move(trust));
+        co_await upgrade_websocket(std::move(stream), std::move(request), body);
+        co_return;
     }
     const pool_key
         key{handler.http_pool_scope(session), std::move(host), session.destination, protocol, std::move(trust)};

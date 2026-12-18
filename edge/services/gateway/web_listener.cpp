@@ -27,10 +27,14 @@ pace::http1::admission admit(const pace::http1::request_head& head)
     {
         return pace::http1::admission::reject(pace::http::text("Method Not Allowed\n", 405));
     }
+    const auto count = [&](std::string_view name)
+    { return std::ranges::count_if(head.headers, [&](const auto& field) { return iequals(field.name, name); }); };
+    const auto upgrades = count("upgrade");
     if (head.form != pace::http::target_form::origin || head.target.contains('#')
-        || (std::ranges::any_of(head.headers, [](const auto& field) { return iequals(field.name, "upgrade"); })
-            && (head.method != "GET" || head.version != "HTTP/1.1" || head.chunked
-                || head.content_length.value_or(0) != 0 || !iequals(head.header("upgrade"), "websocket"))))
+        || (upgrades != 0
+            && (upgrades != 1 || head.method != "GET" || head.version != "HTTP/1.1" || head.chunked
+                || head.content_length.value_or(0) != 0 || !iequals(head.header("upgrade"), "websocket")
+                || count("sec-websocket-key") != 1 || count("sec-websocket-version") != 1)))
     {
         return pace::http1::admission::reject(pace::http::text("Bad Request\n", 400));
     }
@@ -63,7 +67,6 @@ private:
         h2.request_timeout = 5min;
         h2.send_timeout = 30s;
         h2.bounds.max_concurrent_handlers = 8;
-        h2.bounds.max_pings_per_window = http2_ping_budget;
         if (options_.h2c)
         {
             co_await pace::http2::serve_connection(std::move(client), std::move(handle), h2);
