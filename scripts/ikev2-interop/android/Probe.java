@@ -6,9 +6,11 @@ import android.net.Ikev2VpnProfile;
 import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.net.RouteInfo;
 import android.net.VpnManager;
 import android.net.ipsec.ike.*;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.system.OsConstants;
 import android.util.Log;
 
@@ -56,18 +58,34 @@ public final class Probe extends Activity {
 
     private void checkTunnel() throws Exception {
         ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+        InetAddress peer = InetAddress.getByName("10.23.0.2");
+        Network candidate = null;
+        long readySince = 0;
         for (int i = 0; i < 120; ++i) {
             Network net = cm.getActiveNetwork();
             NetworkCapabilities caps = net == null ? null : cm.getNetworkCapabilities(net);
             LinkProperties props = net == null ? null : cm.getLinkProperties(net);
             if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) || props == null ||
-                !props.getLinkAddresses().stream().anyMatch(a -> "10.23.0.1".equals(a.getAddress().getHostAddress()))) {
+                !props.getLinkAddresses().stream().anyMatch(a -> "10.23.0.1".equals(a.getAddress().getHostAddress())) ||
+                !props.getRoutes().stream().anyMatch(r -> r.getType() == RouteInfo.RTN_UNICAST && r.matches(peer))) {
+                candidate = null;
                 Thread.sleep(250);
                 continue;
             }
+            // The AVD can publish the VPN address while it is still migrating the initial
+            // Child SA. Require the same network and route for two seconds before sending.
+            if (!net.equals(candidate)) {
+                candidate = net;
+                readySince = SystemClock.elapsedRealtime();
+            }
+            if (SystemClock.elapsedRealtime() - readySince < 2000) {
+                Thread.sleep(250);
+                continue;
+            }
+            Log.i(TAG, "VPN " + net + " ready on " + props.getInterfaceName());
             try (DatagramSocket socket = new DatagramSocket()) {
                 net.bindSocket(socket);
-                socket.connect(InetAddress.getByName("10.23.0.2"), 10987);
+                socket.connect(peer, 10987);
                 socket.setSoTimeout(3000);
                 SecureRandom random = new SecureRandom();
                 for (int round = 0; round < 3; ++round) {
@@ -83,7 +101,7 @@ public final class Probe extends Activity {
             }
             return;
         }
-        throw new IllegalStateException("no VPN with the assigned address");
+        throw new IllegalStateException("no stable VPN with assigned address and route to " + peer);
     }
 
     private void runProbe() {
