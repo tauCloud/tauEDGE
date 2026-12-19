@@ -204,6 +204,39 @@ TEST_CASE("socks inbound: SOCKS5 UDP ASSOCIATE round trip")
     );
 }
 
+TEST_CASE("socks inbound: only the control peer and declared UDP port can start the session")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            echo_handler handler;
+            socks_inbound inbound(io, socks_options(), handler);
+            const pace::proxy::address proxy{"127.0.0.1", inbound.local_endpoint().port};
+            co_await serving(
+                inbound,
+                [&]() -> pace::task<void>
+                {
+                    pace::udp::socket client(io, {"127.0.0.1", 0});
+                    pace::udp::socket other(io, {"127.0.0.1", 0});
+                    const auto port = client.local_endpoint().port;
+                    auto control =
+                        co_await pace::proxy::open(proxy, pace::proxy::command::udp_associate, {"192.0.2.42", port});
+                    auto packets = pace::proxy::socks5::wire::encode_udp({"ignored.test", 53}, pace::as_bytes("wrong"));
+                    co_await other.send_to(packets.front(), {control.bound.host, control.bound.port});
+                    auto association =
+                        co_await pace::proxy::udp_association::attach(std::move(control), std::move(client));
+                    co_await association.send_to(pace::as_bytes("right"), {"origin.test", 80});
+                    auto reply = co_await pace::with_deadline(pace::deadline::after(5s), association.receive_from());
+                    CHECK(pace::as_string_view(reply.data) == "right");
+                    REQUIRE(handler.datagrams.size() == 1);
+                    CHECK(handler.datagrams.front().source == target{"127.0.0.1", port});
+                    CHECK(handler.datagrams.front().destination == target{"origin.test", 80});
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("socks inbound: UDP ASSOCIATE is refused when udp is off; BIND always")
 {
     pace::run(

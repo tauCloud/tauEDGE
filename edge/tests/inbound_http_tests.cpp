@@ -40,7 +40,29 @@ std::string proxy_url(std::string_view scheme, const tau::edge::proxy_inbound& i
            + "127.0.0.1:" + std::to_string(inbound.local_endpoint().port);
 }
 
-/// A forwarded request as the echo handler returns it: the head the origin server would receive.
+// Tunnels echo arbitrary bytes. Forward requests need an HTTP origin with a framed response.
+class http_origin final : public echo_handler
+{
+public:
+    std::string until;
+    std::string forwarded;
+
+    pace::task<void> handle_stream(tau::edge::session_meta meta, std::unique_ptr<tau::edge::stream> client) override
+    {
+        if (until.empty())
+        {
+            co_await echo_handler::handle_stream(std::move(meta), std::move(client));
+            co_return;
+        }
+        streams.push_back(std::move(meta));
+        forwarded = co_await read_until(*client, std::exchange(until, {}));
+        co_await client->write_all(
+            pace::as_bytes("HTTP/1.1 204 No Content\r\nConnection: X-Hop\r\nX-Hop: private\r\nX-End: kept\r\n\r\n")
+        );
+    }
+};
+
+/// Send a request through the proxy and read the final response head.
 pace::task<std::string> forward_raw(std::uint16_t port, std::string request)
 {
     auto client = co_await pace::tcp::connect({"127.0.0.1", port});
@@ -64,7 +86,7 @@ TEST_CASE("http inbound: CONNECT through PACE's proxy chain")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            echo_handler handler;
+            http_origin handler;
             http_inbound inbound(io, options_for("http-in"), handler);
             co_await serving(
                 inbound,
@@ -99,7 +121,7 @@ TEST_CASE("http inbound: Basic authentication, 407 without it")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            echo_handler handler;
+            http_origin handler;
             http_inbound inbound(io, options_for("http-auth", {{"alice", "secret"}}), handler);
             const auto port = inbound.local_endpoint().port;
             co_await serving(
@@ -133,13 +155,15 @@ TEST_CASE("http inbound: Basic authentication, 407 without it")
                     CHECK(refused);
 
                     // A forwarded request needs it too; "alice:secret".
-                    const auto forwarded = co_await forward_raw(
+                    handler.until = "\r\n\r\n";
+                    const auto response = co_await forward_raw(
                         port,
                         "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n"
                         "Proxy-Authorization: Basic YWxpY2U6c2VjcmV0\r\n\r\n"
                     );
-                    CHECK(forwarded.starts_with("GET / HTTP/1.1\r\n"));
-                    CHECK(forwarded.find("Proxy-Authorization") == std::string::npos);
+                    CHECK(response.starts_with("HTTP/1.1 204"));
+                    CHECK(handler.forwarded.starts_with("GET / HTTP/1.1\r\n"));
+                    CHECK(handler.forwarded.find("Proxy-Authorization") == std::string::npos);
                     REQUIRE(handler.streams.size() == 2);
                     CHECK(handler.streams[1].user == "alice");
                 }
@@ -153,13 +177,14 @@ TEST_CASE("http inbound: a forwarded request reaches the handler in origin form"
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            echo_handler handler;
+            http_origin handler;
             http_inbound inbound(io, options_for("http-in"), handler);
             const auto port = inbound.local_endpoint().port;
             co_await serving(
                 inbound,
                 [&]() -> pace::task<void>
                 {
+                    handler.until = "\r\n\r\nbody";
                     auto client = co_await pace::tcp::connect({"127.0.0.1", port});
                     co_await client.write_all(
                         pace::as_bytes(
@@ -172,10 +197,14 @@ TEST_CASE("http inbound: a forwarded request reaches the handler in origin form"
                             "Content-Length: 4\r\n"
                             "User-Agent: test\r\n"
                             "\r\n"
-                            "body"
+                            "bodyGET /pipelined HTTP/1.1\r\nHost: other.example\r\n\r\n"
                         )
                     );
-                    const auto echoed = co_await read_until(client, "\r\n\r\nbody");
+                    const auto response = co_await read_until(client, "\r\n\r\n");
+                    CHECK(response.starts_with("HTTP/1.1 204"));
+                    CHECK(response.find("X-Hop") == std::string::npos);
+                    CHECK(response.find("X-End: kept") != std::string::npos);
+                    const auto& echoed = handler.forwarded;
                     CHECK(echoed.starts_with("POST /path?q=1 HTTP/1.1\r\n"));
                     CHECK(echoed.find("Host: example.com:8080\r\n") != std::string::npos);
                     CHECK(echoed.find("Content-Length: 4\r\n") != std::string::npos);
@@ -191,7 +220,9 @@ TEST_CASE("http inbound: a forwarded request reaches the handler in origin form"
                     CHECK(handler.streams.front().destination == target{"example.com", 8080});
 
                     // The default port, and an IPv6 literal.
+                    handler.until = "\r\n\r\n";
                     (void)co_await forward_raw(port, "GET http://example.org/ HTTP/1.1\r\nHost: example.org\r\n\r\n");
+                    handler.until = "\r\n\r\n";
                     (void)co_await forward_raw(port, "GET http://[2001:db8::2]/ HTTP/1.0\r\n\r\n");
                     REQUIRE(handler.streams.size() == 3);
                     CHECK(handler.streams[1].destination == target{"example.org", 80});
@@ -263,7 +294,7 @@ TEST_CASE("mixed inbound: SOCKS5, SOCKS4a and HTTP on one port")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            echo_handler handler;
+            http_origin handler;
             mixed_inbound inbound(io, options_for("mixed-in"), handler);
             const auto port = inbound.local_endpoint().port;
             co_await serving(
@@ -278,11 +309,13 @@ TEST_CASE("mixed inbound: SOCKS5, SOCKS4a and HTTP on one port")
                     auto b = co_await http.connect({"connect.example", 2});
                     CHECK(co_await echo_once(b, "connect") == "connect");
 
-                    const auto forwarded = co_await forward_raw(
+                    handler.until = "\r\n\r\n";
+                    const auto response = co_await forward_raw(
                         port,
                         "GET http://forward.example:3/x HTTP/1.1\r\nHost: forward.example:3\r\n\r\n"
                     );
-                    CHECK(forwarded.starts_with("GET /x HTTP/1.1\r\n"));
+                    CHECK(response.starts_with("HTTP/1.1 204"));
+                    CHECK(handler.forwarded.starts_with("GET /x HTTP/1.1\r\n"));
 
                     auto c = co_await pace::tcp::connect({"127.0.0.1", port});
                     co_await c.write_all(
@@ -330,7 +363,7 @@ TEST_CASE("mixed inbound: users apply to every protocol")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            echo_handler handler;
+            http_origin handler;
             mixed_inbound inbound(io, options_for("mixed-auth", {{"alice", "secret"}}), handler);
             const auto port = inbound.local_endpoint().port;
             co_await serving(
@@ -371,7 +404,7 @@ TEST_CASE("http inbound: tunnels outlive the handshake timeout")
     pace::run(
         [](pace::io_context& io) -> pace::task<void>
         {
-            echo_handler handler;
+            http_origin handler;
             auto options = options_for("http-in");
             options.handshake_timeout = 100ms;
             http_inbound inbound(io, options, handler);
@@ -382,14 +415,18 @@ TEST_CASE("http inbound: tunnels outlive the handshake timeout")
                 {
                     const pace::proxy::chain route({proxy_url("http", inbound)});
                     auto tunnel = co_await route.connect({"example.com", 443});
+                    handler.until = "\r\n\r\nand here";
                     auto forward = co_await pace::tcp::connect({"127.0.0.1", port});
                     co_await forward.write_all(
-                        pace::as_bytes("GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                        pace::as_bytes(
+                            "POST http://example.com/ HTTP/1.1\r\nHost: example.com\r\nContent-Length: 8\r\n\r\n"
+                        )
                     );
-                    (void)co_await read_until(forward, "\r\n\r\n");
                     co_await pace::this_context().sleep_for(300ms);
                     CHECK(co_await echo_once(tunnel, "still here") == "still here");
-                    CHECK(co_await echo_once(forward, "and here") == "and here");
+                    co_await forward.write_all(pace::as_bytes("and here"));
+                    CHECK((co_await read_until(forward, "\r\n\r\n")).starts_with("HTTP/1.1 204"));
+                    CHECK(handler.forwarded.ends_with("and here"));
                 }
             );
         }

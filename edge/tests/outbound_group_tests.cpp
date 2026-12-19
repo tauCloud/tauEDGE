@@ -153,6 +153,47 @@ TEST_CASE("urltest outbound: measures through each member and picks the fastest"
     );
 }
 
+TEST_CASE("urltest outbound: wait for the final head without downloading the body")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            direct_outbound direct;
+            const auto url = std::format("http://127.0.0.1:{}/probe", listener.local_endpoint().port);
+            urltest_outbound group("auto", {&direct}, {.url = url, .timeout = 2s});
+            co_await pace::with_task_group(
+                [&](pace::task_group& tasks) -> pace::task<void>
+                {
+                    (void)tasks.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (int i = 0; i < 2; ++i)
+                            {
+                                auto client = co_await listener.accept();
+                                (void)co_await tau::edge::testing::read_request_head(client);
+                                co_await client.write_all(pace::as_bytes("HTTP/1.1 103 Early Hints\r\n\r\n"));
+                                if (i == 1)
+                                {
+                                    co_await client.write_all(
+                                        pace::as_bytes("HTTP/1.1 404 Not Found\r\nContent-Length: 1000000\r\n\r\n")
+                                    );
+                                    co_await pace::sleep_for(5s);
+                                }
+                            }
+                        }
+                    );
+                    co_await group.check();
+                    CHECK_FALSE(group.results().front().delay.has_value());
+                    co_await group.check();
+                    CHECK(group.results().front().delay.has_value());
+                    tasks.cancel();
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("urltest outbound: tolerance keeps the current member")
 {
     pace::run(

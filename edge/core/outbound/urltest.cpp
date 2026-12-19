@@ -1,11 +1,12 @@
-#include <pace/net/buffer.hpp>
+#include <pace/http1/protocol.hpp>
+#include <pace/net/any_stream.hpp>
+#include <pace/runtime/ascii.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
 #include <pace/runtime/this_context.hpp>
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <charconv>
 #include <format>
 #include <mutex>
@@ -48,8 +49,7 @@ probe_url parse_probe(std::string_view url)
     {
         throw invalid();
     }
-    std::string scheme(url.substr(0, scheme_end));
-    std::ranges::transform(scheme, scheme.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    const auto scheme = pace::ascii::to_lower(std::string(url.substr(0, scheme_end)));
     if (scheme == "https")
     {
         probe.secure = true;
@@ -224,28 +224,20 @@ pace::task<void> fetch_probe(outbound& member, const probe_url& probe)
         outbound_tls_options tls{.enabled = true, .alpn = {"http/1.1"}};
         connection = co_await detail::start_tls(std::move(connection), tls, probe.host);
     }
-    const auto request = std::format(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: tauEDGE\r\nAccept: */*\r\nConnection: close\r\n\r\n",
-        probe.target,
-        probe.authority
-    );
-    std::exception_ptr failure;
-    try
-    {
-        co_await connection->write_all(pace::as_bytes(request));
-        const auto head = co_await detail::read_http_head(*connection);
-        // Any status counts, as in sing-box: the probe measures the path, not the answer.
-        (void)detail::parse_http_status(head.text);
-    }
-    catch (...)
-    {
-        failure = std::current_exception();
-    }
-    connection->close();
-    if (failure)
-    {
-        std::rethrow_exception(failure);
-    }
+    pace::http1::limits bounds;
+    bounds.max_header_bytes = 16384;
+    pace::http1::basic_connection<pace::any_stream> client(detail::owned_stream(std::move(connection)), bounds);
+    pace::http::request request{
+        .method = "GET",
+        .target = probe.target,
+        .headers = {{"Host", probe.authority}, {"User-Agent", "tauEDGE"}, {"Accept", "*/*"}},
+        .keep_alive = false,
+    };
+    // Any final status counts. Return at the head even when the origin streams indefinitely.
+    pace::http::request_stream probe_body;
+    probe_body.receive = [](const pace::http::response&, pace::http::body_reader&) -> pace::task<void> { co_return; };
+    (void)co_await client.request(std::move(request), std::move(probe_body));
+    client.close();
 }
 
 /// Measures one member; empty on failure. Never throws (a task group child that throws would cancel the others).

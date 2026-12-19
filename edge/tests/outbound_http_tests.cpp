@@ -32,6 +32,7 @@ struct proxy_behaviour
 {
     /// Required Proxy-Authorization value; empty accepts anything.
     std::string authorization;
+    std::string informational;
     /// Sent right after the 200 answer, in the same write, before relaying.
     std::string banner;
     /// The last request head seen.
@@ -97,7 +98,7 @@ pace::task<void> serve_connect(Stream& client, proxy_behaviour behaviour)
         co_await client.write_all(pace::as_bytes("HTTP/1.1 502 Bad Gateway\r\n\r\n"));
         co_return;
     }
-    const auto answer = "HTTP/1.1 200 Connection established\r\n\r\n" + behaviour.banner;
+    const auto answer = behaviour.informational + "HTTP/1.1 200 Connection established\r\n\r\n" + behaviour.banner;
     co_await client.write_all(pace::as_bytes(answer));
     (void)co_await pace::relay(client, *upstream);
 }
@@ -243,7 +244,8 @@ TEST_CASE("http outbound: answers other than 2xx and bytes after the answer")
         [](pace::io_context& io) -> pace::task<void>
         {
             const auto echo = start_tcp_echo(io);
-            const auto proxy = start_connect_proxy(io, {.banner = "BANNER"});
+            const auto proxy =
+                start_connect_proxy(io, {.informational = "HTTP/1.1 103 Early Hints\r\n\r\n", .banner = "BANNER"});
             http_outbound http("http", proxy_at(proxy));
 
             // The proxy cannot reach the destination: 502.

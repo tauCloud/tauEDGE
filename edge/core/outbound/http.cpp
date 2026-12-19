@@ -1,6 +1,11 @@
+#include <pace/http/authorization.hpp>
 #include <pace/net/buffer.hpp>
+#include <pace/proxy/stream.hpp>
 #include <pace/runtime/operation.hpp>
 
+#include <algorithm>
+#include <array>
+#include <charconv>
 #include <format>
 #include <stdexcept>
 #include <system_error>
@@ -36,6 +41,58 @@ std::string connect_request(const target& destination, const http_options& optio
     return request;
 }
 
+// PACE 1.2.3 http_connect has no custom headers and maps every rejection to reply::denied.
+// Preserve the public distinction between credential failures and unreachable destinations.
+pace::task<std::unique_ptr<stream>> read_connect_reply(std::unique_ptr<stream> connection)
+{
+    constexpr std::size_t limit = 16384;
+    std::array<std::byte, 1024> buffer{};
+    std::string head;
+    std::size_t total = 0;
+    while (total < limit)
+    {
+        auto bytes = std::span(buffer).first(std::min(buffer.size(), limit - total));
+        const auto count = co_await connection->read_some(bytes);
+        if (!count)
+        {
+            throw std::system_error(std::make_error_code(std::errc::connection_reset), "EOF in CONNECT response");
+        }
+        total += count;
+        const auto search = head.size() > 3 ? head.size() - 3 : 0;
+        head.append(pace::as_string_view(bytes.first(count)));
+        for (auto end = head.find("\r\n\r\n", search); end != std::string::npos; end = head.find("\r\n\r\n"))
+        {
+            const auto line = std::string_view(head).substr(0, head.find("\r\n"));
+            int status = 0;
+            if (line.size() < 12 || !(line.starts_with("HTTP/1.1 ") || line.starts_with("HTTP/1.0 "))
+                || (line.size() > 12 && line[12] != ' ')
+                || std::from_chars(line.data() + 9, line.data() + 12, status).ptr != line.data() + 12 || status < 100)
+            {
+                throw std::system_error(std::make_error_code(std::errc::protocol_error), "invalid CONNECT response");
+            }
+            if (status >= 200 && status <= 299)
+            {
+                const auto extra = pace::as_bytes(std::string_view(head).substr(end + 4));
+                if (extra.empty())
+                {
+                    co_return connection;
+                }
+                co_return make_stream(
+                    pace::proxy::stream(pace::any_stream(detail::owned_stream(std::move(connection))), extra)
+                );
+            }
+            if (status >= 300 || status == 101)
+            {
+                const auto code =
+                    status == 407 || status == 403 ? std::errc::permission_denied : std::errc::connection_refused;
+                throw std::system_error(std::make_error_code(code), std::format("HTTP proxy answered \"{}\"", line));
+            }
+            head.erase(0, end + 4);
+        }
+    }
+    throw std::system_error(std::make_error_code(std::errc::message_size), "CONNECT response exceeds 16 KiB");
+}
+
 pace::task<std::unique_ptr<stream>> tunnel(
     outbound& detour,
     session_meta hop,
@@ -48,28 +105,8 @@ pace::task<std::unique_ptr<stream>> tunnel(
     {
         connection = co_await detail::start_tls(std::move(connection), options.tls, options.server.host);
     }
-    std::exception_ptr failure;
-    try
-    {
-        co_await connection->write_all(pace::as_bytes(request));
-        auto head = co_await detail::read_http_head(*connection);
-        const auto status = detail::parse_http_status(head.text);
-        if (status < 200 || status > 299)
-        {
-            const auto line = head.text.substr(0, head.text.find("\r\n"));
-            const auto code =
-                status == 407 || status == 403 ? std::errc::permission_denied : std::errc::connection_refused;
-            throw std::system_error(std::make_error_code(code), std::format("HTTP proxy answered \"{}\"", line));
-        }
-        // Bytes the proxy sent after its answer (a server that speaks first) belong to the tunnel.
-        co_return detail::with_replay(std::move(connection), std::move(head.extra));
-    }
-    catch (...)
-    {
-        failure = std::current_exception();
-    }
-    connection->close();
-    std::rethrow_exception(failure);
+    co_await connection->write_all(pace::as_bytes(request));
+    co_return co_await read_connect_reply(std::move(connection));
 }
 } // namespace
 
@@ -103,7 +140,7 @@ http_outbound::http_outbound(std::string tag, http_options options, outbound* de
     }
     if (!options_.username.empty())
     {
-        authorization_ = "Basic " + detail::base64(options_.username + ":" + options_.password);
+        authorization_ = pace::http::basic_authorization(options_.username, options_.password);
     }
     if (!detour_)
     {

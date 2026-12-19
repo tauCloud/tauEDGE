@@ -6,7 +6,7 @@ namespace tau::edge
 {
 /// A SOCKS inbound (sing-box's `socks`): SOCKS5 and SOCKS4/4a on one port, told apart by the version byte.
 ///
-/// SOCKS5 (RFC 1928) uses PACE's frame codecs and authentication policies.
+/// SOCKS5 (RFC 1928) uses PACE's server handshake and UDP association.
 /// - authentication: no-auth without users, else username/password (RFC 1929) only; a wrong password is
 ///   refused with status 1 and the connection closes;
 /// - CONNECT: answered with success at once, before the handler connects anywhere, as sing-box does, so a router
@@ -16,7 +16,7 @@ namespace tau::edge
 ///   reply. Datagrams are accepted from the control connection's client address only (and from the declared port,
 ///   when the request gave one); the first sender becomes the client. The first datagram opens the session: its
 ///   destination is session_meta::destination, and the datagram_session is full-cone (each datagram names its
-///   destination; replies go back to the client as from the peer that sent them). Fragmented datagrams are
+///   destination; replies go back to the client as from the peer that sent them). Fragmented client datagrams are
 ///   dropped. The association ends when its control connection closes, and closes that connection when the
 ///   handler ends it;
 /// - BIND: refused with command_unsupported.

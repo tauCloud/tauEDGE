@@ -14,16 +14,10 @@ namespace tau::edge
 /// - Forward proxying of `GET http://host[:port]/path …` (any method but CONNECT): the destination is the request's
 ///   authority (port 80 by default). The handler's stream first delivers the request in origin form
 ///   (`GET /path HTTP/1.1`) with the proxy fields (Proxy-Authorization, Proxy-Connection, Keep-Alive, TE and the
-///   fields Connection names) removed and `Connection: close` added, then the request body and anything else the
-///   client sends, unchanged; the server's answer goes back unchanged. So one connection carries one forwarded
-///   request: the server closes after its response, and a keep-alive client opens a new connection for the next
-///   one. A request that upgrades (`Connection: Upgrade`, such as WebSocket) keeps its Upgrade field and
-///   `Connection: Upgrade`, and the connection becomes the upgraded tunnel. `https://` targets are refused (400):
-///   clients use CONNECT for them.
+///   fields Connection names) removed and `Connection: close` added, then exactly one framed request body.
+///   PACE removes hop-by-hop response fields and discards pipelined requests. A successful Upgrade
+///   switches to a tunnel. Clients must use CONNECT for https:// targets.
 /// - Malformed requests get PACE's 400/431/505 answers.
-///
-/// The stream handed to the handler is borrowed from PACE's connection task: it is valid until handle_stream()
-/// completes (the inbound awaits it), so a handler must not keep it beyond that.
 class http_inbound final : public proxy_inbound
 {
 public:

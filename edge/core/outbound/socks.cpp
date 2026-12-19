@@ -1,5 +1,4 @@
-#include <pace/net/stream_io.hpp>
-#include <pace/proxy/protocol.hpp>
+#include <pace/proxy/client.hpp>
 #include <pace/runtime/operation.hpp>
 
 #include <algorithm>
@@ -25,7 +24,6 @@ namespace
 {
 namespace wire = pace::proxy::socks5::wire;
 using pace::proxy::command;
-using wire::phase;
 
 /// The largest SOCKS5 UDP packet: a 65,535-byte UDP payload.
 constexpr std::size_t max_packet = 65535;
@@ -35,77 +33,8 @@ constexpr std::size_t max_packet = 65535;
     throw std::system_error(std::make_error_code(std::errc::operation_canceled));
 }
 
-/// Reads exactly one SOCKS5 frame, never past it, so the stream carries only payload afterwards.
-pace::task<std::vector<std::byte>> read_frame(stream& connection, phase kind)
-{
-    std::vector<std::byte> frame;
-    while (true)
-    {
-        const auto needed = wire::frame_size(kind, frame);
-        if (frame.size() >= needed)
-        {
-            co_return frame;
-        }
-        const auto have = frame.size();
-        frame.resize(needed);
-        co_await pace::read_exact(connection, std::span<std::byte>(frame).subspan(have));
-    }
-}
-
-/// Method negotiation, authentication and one command; returns the address in the server's reply.
-pace::task<pace::proxy::address> handshake(
-    stream& control,
-    command cmd,
-    pace::proxy::address destination,
-    const socks_options& options
-)
-{
-    const bool login = !options.username.empty();
-    std::vector<std::byte> methods{std::byte{0}};
-    if (login)
-    {
-        methods.push_back(std::byte{2});
-    }
-    co_await control.write_all(wire::greeting(methods));
-    const auto selection = co_await read_frame(control, phase::selection);
-    const auto method = std::to_integer<std::uint8_t>(selection[1]);
-    if (method == 2 && login)
-    {
-        co_await control.write_all(wire::encode_credentials({options.username, options.password}));
-        const auto status = co_await read_frame(control, phase::auth_status);
-        if (status[1] != std::byte{0})
-        {
-            throw std::system_error(
-                std::make_error_code(std::errc::permission_denied),
-                "SOCKS5 server rejected the username or password"
-            );
-        }
-    }
-    else if (method != 0)
-    {
-        throw std::system_error(
-            std::make_error_code(std::errc::permission_denied),
-            login ? "SOCKS5 server accepts neither no authentication nor username/password"
-                  : "SOCKS5 server requires authentication"
-        );
-    }
-    co_await control.write_all(wire::encode_request(cmd, destination));
-    const auto response = wire::decode_reply(co_await read_frame(control, phase::response));
-    if (response.status != pace::proxy::reply::success)
-    {
-        throw std::system_error(pace::proxy::make_error_code(response.status), "SOCKS5 server");
-    }
-    co_return response.bound;
-}
-
-struct control_connection
-{
-    std::unique_ptr<stream> transport;
-    pace::proxy::address bound;
-};
-
-/// Reaches the server through the detour and runs the handshake for one command.
-pace::task<control_connection> establish(
+/// Keep the routed transport and the outer deadline across every handshake phase.
+pace::task<pace::proxy::connection> establish(
     outbound& detour,
     session_meta hop,
     command cmd,
@@ -113,19 +42,27 @@ pace::task<control_connection> establish(
     const socks_options& options
 )
 {
-    auto transport = co_await detour.connect(hop);
-    std::exception_ptr failure;
-    try
+    pace::any_stream transport(detail::owned_stream(co_await detour.connect(hop)));
+    pace::proxy::handshake_options limits;
+    limits.negotiation_timeout = options.connect_timeout;
+    limits.authentication_timeout = options.connect_timeout;
+    limits.request_timeout = options.connect_timeout;
+    if (options.username.empty())
     {
-        auto bound = co_await handshake(*transport, cmd, std::move(destination), options);
-        co_return control_connection{std::move(transport), std::move(bound)};
+        co_return co_await pace::proxy::open(
+            std::move(transport),
+            cmd,
+            std::move(destination),
+            pace::proxy::authentication{pace::proxy::no_auth{}},
+            limits
+        );
     }
-    catch (...)
-    {
-        failure = std::current_exception();
-    }
-    transport->close();
-    std::rethrow_exception(failure);
+    // Also offer no-auth for servers which do not require a login.
+    pace::proxy::authentication auth{
+        pace::proxy::no_auth{},
+        pace::proxy::password_method{.login = {options.username, options.password}}
+    };
+    co_return co_await pace::proxy::open(std::move(transport), cmd, std::move(destination), std::move(auth), limits);
 }
 
 /// What a UDP association's session and its control watcher share.
@@ -305,30 +242,17 @@ pace::task<std::unique_ptr<datagram_session>> associate(
         // A server bound to the wildcard address answers with it: its relay is on the address we reached it at.
         relay.host = options.server.host;
     }
-    std::exception_ptr failure;
-    try
+    if (relay.port == 0)
     {
-        if (relay.port == 0)
-        {
-            throw std::system_error(
-                std::make_error_code(std::errc::protocol_error),
-                "SOCKS5 server answered UDP ASSOCIATE with port 0"
-            );
-        }
-        auto path = co_await detour.open_datagram(detail::hop_session(session, relay, network::udp));
-        co_return std::make_unique<socks_datagram>(
-            std::make_shared<association>(std::move(control.transport), std::move(path), std::move(relay))
+        throw std::system_error(
+            std::make_error_code(std::errc::protocol_error),
+            "SOCKS5 server answered UDP ASSOCIATE with port 0"
         );
     }
-    catch (...)
-    {
-        failure = std::current_exception();
-    }
-    if (control.transport)
-    {
-        control.transport->close();
-    }
-    std::rethrow_exception(failure);
+    auto path = co_await detour.open_datagram(detail::hop_session(session, relay, network::udp));
+    co_return std::make_unique<socks_datagram>(
+        std::make_shared<association>(make_stream(std::move(control.transport)), std::move(path), std::move(relay))
+    );
 }
 
 void check_network(const socks_options& options, network wanted, std::string_view tag)
@@ -399,7 +323,7 @@ pace::task<std::unique_ptr<stream>> socks_outbound::connect(const session_meta& 
             options_
         )
     );
-    co_return std::move(control.transport);
+    co_return make_stream(std::move(control.transport));
 }
 
 pace::task<std::unique_ptr<datagram_session>> socks_outbound::open_datagram(const session_meta& session)

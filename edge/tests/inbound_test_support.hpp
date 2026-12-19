@@ -20,7 +20,7 @@ namespace tau::edge::testing
 {
 /// Records every session and echoes it: stream bytes back to the client, datagrams back as from the destination
 /// they were sent to.
-class echo_handler final : public session_handler
+class echo_handler : public session_handler
 {
 public:
     pace::task<void> handle_stream(session_meta session, std::unique_ptr<stream> client) override
