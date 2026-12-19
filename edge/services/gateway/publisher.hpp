@@ -4,8 +4,6 @@
 
 namespace tau::edge::services::gateway
 {
-struct http_pool;
-
 /// Shared per-request routing on the listening context, independent of the HTTP transport.
 class http_publisher
 {
@@ -26,7 +24,7 @@ private:
     pace::task<void> dispatch(
         pace::http::request request,
         target source,
-        http_pool& pool,
+        std::uint64_t connection,
         pace::http::body_reader& input,
         pace::http::body_writer& output
     );

@@ -59,7 +59,7 @@ func testSocket(t *testing.T, addr string, roots *x509.CertPool) {
 		body   string
 	}{
 		{"", nil, 403, "denied\n"},
-		{"/invalid", nil, 502, "Bad Gateway\n"},
+		{"/invalid", nil, 502, "Invalid upstream response\n"},
 		{"?id=test", http.Header{"Host": {"blocked.example"}, "Authorization": {"test"}}, 403, "Forbidden\n"},
 	} {
 		c, resp, err := dialer.Dial(url+tc.path, tc.header)

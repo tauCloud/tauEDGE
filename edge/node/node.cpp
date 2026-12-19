@@ -11,6 +11,7 @@
 #include <edge/core/detail/owned_stream.hpp>
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
+#include <edge/core/outbound/block.hpp>
 #include <edge/node/build.hpp>
 #include <edge/node/credentials.hpp>
 #ifndef TAUEDGE_GATEWAY_ONLY
@@ -200,7 +201,7 @@ public:
     {
     }
 
-    std::shared_ptr<const void> http_pool_scope(const session_meta& session) const override
+    pace::task<std::optional<std::uint64_t>> authorize_http(session_meta session, std::string host) override
     {
         auto generation = owner_.current();
         const auto& config = generation->configuration();
@@ -214,9 +215,20 @@ public:
                 ))
             || !owner_.sessions_.unrestricted(session))
         {
-            return {};
+            co_return std::nullopt;
         }
-        return generation;
+        // A local refusal is not a transport failure. Reject it before PACE selects or evicts a connection.
+        auto* selected = co_await generation->router().http_outbound_for(session, std::move(host));
+        if (dynamic_cast<block_outbound*>(selected))
+        {
+            throw std::system_error(std::make_error_code(std::errc::permission_denied));
+        }
+        const std::lock_guard lock(owner_.mutex_);
+        if (generation != owner_.current_)
+        {
+            co_return std::nullopt;
+        }
+        co_return owner_.status_.generation;
     }
 
     pace::task<std::unique_ptr<stream>> connect_stream(session_meta session, std::string host) override

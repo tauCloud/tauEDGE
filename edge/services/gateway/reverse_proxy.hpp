@@ -15,11 +15,14 @@
 
 namespace tau::edge::services::gateway
 {
+class web_proxy;
+
 struct http_destination
 {
     target address;
     detail::backend_protocol protocol = detail::backend_protocol::http;
     std::optional<pace::gateway::static_files> files;
+    std::shared_ptr<const web_proxy> proxy;
 };
 
 struct http_route

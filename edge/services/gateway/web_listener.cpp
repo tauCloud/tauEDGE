@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ranges>
 #include <utility>
 
 #include <edge/core/inbound/tcp_inbound.hpp>
@@ -20,6 +21,27 @@ namespace
 {
 using namespace std::chrono_literals;
 using pace::ascii::iequals;
+
+bool has_upgrade_token(const pace::http1::request_head& head)
+{
+    for (const auto& field : head.headers)
+    {
+        if (iequals(field.name, "connection"))
+        {
+            for (auto part : field.value | std::views::split(','))
+            {
+                std::string_view token(part.begin(), part.end());
+                const auto first = token.find_first_not_of(" \t");
+                if (first != std::string_view::npos
+                    && iequals(token.substr(first, token.find_last_not_of(" \t") - first + 1), "upgrade"))
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
 
 pace::http1::admission admit(const pace::http1::request_head& head)
 {
@@ -34,6 +56,8 @@ pace::http1::admission admit(const pace::http1::request_head& head)
         || (upgrades != 0
             && (upgrades != 1 || head.method != "GET" || head.version != "HTTP/1.1" || head.chunked
                 || head.content_length.value_or(0) != 0 || !iequals(head.header("upgrade"), "websocket")
+                || !head.keep_alive || !has_upgrade_token(head) || head.header("sec-websocket-version") != "13"
+                || !pace::http1::valid_websocket_key(head.header("sec-websocket-key"))
                 || count("sec-websocket-key") != 1 || count("sec-websocket-version") != 1)))
     {
         return pace::http1::admission::reject(pace::http::text("Bad Request\n", 400));

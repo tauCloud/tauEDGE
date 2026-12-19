@@ -3,6 +3,7 @@
 #include <pace/runtime/task.hpp>
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -33,11 +34,11 @@ class session_handler
 public:
     virtual ~session_handler() = default;
 
-    /// A stable routing snapshot for an anonymous HTTP connection. Empty forbids pooling.
-    /// The client endpoint, Host, backend, protocol and listener must also match.
-    virtual std::shared_ptr<const void> http_pool_scope(const session_meta&) const
+    /// Check policy before pool lookup. Denials throw permission_denied. Return a stable
+    /// routing generation only when anonymous requests can safely reuse a connection.
+    virtual pace::task<std::optional<std::uint64_t>> authorize_http(session_meta, std::string)
     {
-        return {};
+        co_return std::nullopt;
     }
 
     /// Dial a fixed HTTP backend under the same policy as a relayed stream. The caller drives HTTP framing.

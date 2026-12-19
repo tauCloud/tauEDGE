@@ -365,6 +365,75 @@ TEST_CASE("gateway: stopping the reverse proxy cancels a pending upstream respon
     );
 }
 
+TEST_CASE("gateway: PACE isolates origin connections by client, Host and routing generation")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto settings = std::format("target = \"127.0.0.1:{}\"\n", backend.local_endpoint().port);
+            settings += R"(
+[[route.rules]]
+domain = ["blocked.test"]
+action = "reject"
+)";
+            co_await with_site(
+                settings,
+                [&](pace::task_group& group,
+                    node::edge_node& running,
+                    const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (unsigned id = 1;; ++id)
+                            {
+                                auto peer = co_await backend.accept();
+                                (void)group.spawn(
+                                    pace::http1::serve_connection(
+                                        std::move(peer),
+                                        [id] { return pace::http::text(std::to_string(id)); }
+                                    )
+                                );
+                            }
+                        }
+                    );
+                    pace::http1::connection a(co_await pace::tcp::connect(site));
+                    pace::http1::connection b(co_await pace::tcp::connect(site));
+                    CHECK((co_await a.request(get("one.test", "/"))).body == "1");
+                    CHECK((co_await a.request(get("two.test", "/"))).body == "2");
+                    CHECK((co_await b.request(get("one.test", "/"))).body == "3");
+                    CHECK((co_await a.request(get("blocked.test", "/"))).status == 403);
+                    CHECK((co_await a.request(get("ONE.test.:80", "/again"))).body == "1");
+
+                    auto updated = co_await running.apply(site_config(settings + R"(
+[[route.rules]]
+domain = ["other.test"]
+action = "reject"
+)"));
+                    REQUIRE_MESSAGE(updated.applied, updated.error);
+                    CHECK((co_await a.request(get("one.test", "/"))).body == "4");
+                    CHECK((co_await a.request(get("one.test", "/again"))).body == "4");
+
+                    // Dynamic routes must re-enter admission for every request, even on one client.
+                    auto dynamic = co_await running.apply(site_config(settings + R"(
+[route]
+resolve_strategy = "ipv4_only"
+
+[[dns.servers]]
+tag = "local"
+address = "udp://127.0.0.1:5353"
+)"));
+                    REQUIRE_MESSAGE(dynamic.applied, dynamic.error);
+                    CHECK((co_await a.request(get("one.test", "/"))).body == "5");
+                    CHECK((co_await a.request(get("blocked.test", "/"))).status == 403);
+                    CHECK((co_await a.request(get("one.test", "/again"))).body == "6");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("gateway: pooled HTTP/1 recovers from an idle FIN and honors policy changes on a live client")
 {
     pace::run(
