@@ -1,9 +1,11 @@
 #include <pace/crypto/certificates.hpp>
+#include <pace/crypto/primitives.hpp>
 #include <pace/http3.hpp>
+#include <pace/net/buffer.hpp>
 #include <pace/runtime.hpp>
+#include <pace/runtime/ascii.hpp>
 #include "session.hpp"
 
-#include <algorithm>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -15,37 +17,6 @@ namespace tau::proxy::hysteria2
 {
 namespace
 {
-// Compares without an early exit on the first differing byte; lengths are not secret.
-bool same_secret(std::string_view a, std::string_view b) noexcept
-{
-    if (a.size() != b.size())
-    {
-        return false;
-    }
-    unsigned char difference = 0;
-    for (std::size_t i = 0; i < a.size(); ++i)
-    {
-        difference |= static_cast<unsigned char>(a[i] ^ b[i]);
-    }
-    return difference == 0;
-}
-
-bool same_name(std::string_view a, std::string_view b) noexcept
-{
-    return a.size() == b.size()
-           && std::equal(
-               a.begin(),
-               a.end(),
-               b.begin(),
-               [](char x, char y)
-               {
-                   const auto lower = [](char c)
-                   { return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c; };
-                   return lower(x) == lower(y);
-               }
-           );
-}
-
 // A failed connection or handler must not end its siblings.
 pace::task<void> guarded(pace::task<void> work)
 {
@@ -111,7 +82,7 @@ struct server::impl : std::enable_shared_from_this<impl>
     {
         for (const auto& entry : options.users)
         {
-            if (same_secret(auth, entry.password))
+            if (pace::crypto::constant_time_equal(pace::as_bytes(auth), pace::as_bytes(entry.password)))
             {
                 return &entry;
             }
@@ -125,7 +96,8 @@ struct server::impl : std::enable_shared_from_this<impl>
         const auto password = auth.substr(colon + 1);
         for (const auto& entry : options.users)
         {
-            if (same_name(name, entry.name) && same_secret(password, entry.password))
+            if (pace::ascii::iequals(name, entry.name)
+                && pace::crypto::constant_time_equal(pace::as_bytes(password), pace::as_bytes(entry.password)))
             {
                 return &entry;
             }

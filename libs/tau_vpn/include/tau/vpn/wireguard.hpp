@@ -3,6 +3,7 @@
 #include <array>
 #include <chrono>
 #include <memory>
+#include <string_view>
 
 #include <tau/transfer/packet.hpp>
 #include <tau/vpn/wireguard_message.hpp>
@@ -11,6 +12,9 @@ namespace tau::vpn::wireguard
 {
 using key = std::array<std::byte, 32>;
 using transfer::packet;
+
+/// Read a nonzero WireGuard key in padded standard Base64. Invalid input throws std::invalid_argument.
+void decode_key(std::string_view text, key& output);
 
 [[nodiscard]] key public_key(const key& private_key);
 

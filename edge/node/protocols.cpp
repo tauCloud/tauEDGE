@@ -4,6 +4,7 @@
 
 #include <pace/crypto/certificates.hpp>
 #include <pace/http_client/client.hpp>
+#include <pace/runtime/ascii.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -114,9 +115,7 @@ pace::task<pace::http::response> fetch_from(std::string base, pace::http::reques
     outgoing.body = std::move(request.body);
     for (const auto& field : request.headers)
     {
-        std::string name = field.name;
-        std::ranges::transform(name, name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        if (name != "host" && !name.starts_with(':'))
+        if (!pace::ascii::iequals(field.name, "host") && !field.name.starts_with(':'))
         {
             outgoing.headers.push_back(field);
         }

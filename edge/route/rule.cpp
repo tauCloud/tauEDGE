@@ -1,3 +1,5 @@
+#include <pace/runtime/ascii.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <stdexcept>
@@ -9,11 +11,6 @@ namespace tau::edge::route
 {
 namespace
 {
-char lower(char c) noexcept
-{
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
-}
-
 std::uint16_t parse_port(std::string_view text, std::uint16_t fallback, std::string_view whole)
 {
     if (text.empty())
@@ -41,9 +38,7 @@ std::string normalize_domain(std::string_view domain)
     {
         domain.remove_suffix(1);
     }
-    std::string result(domain);
-    std::ranges::transform(result, result.begin(), lower);
-    return result;
+    return pace::ascii::to_lower(std::string(domain));
 }
 
 tau::tun::ip_address unmap_ipv4(const tau::tun::ip_address& address) noexcept

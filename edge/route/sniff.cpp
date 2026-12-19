@@ -1,3 +1,4 @@
+#include <pace/runtime/ascii.hpp>
 #include <pace/tls/client_hello.hpp>
 #ifdef PACE_HAS_CRYPTO
 #include <pace/crypto/primitives.hpp>
@@ -81,20 +82,7 @@ constexpr std::array<std::string_view, 9> http_methods{
 };
 constexpr std::size_t max_http_head = 16 * 1024;
 
-bool iequals(std::string_view a, std::string_view b)
-{
-    return a.size() == b.size()
-           && std::ranges::equal(
-               a,
-               b,
-               [](char x, char y)
-               {
-                   const auto lx = x >= 'A' && x <= 'Z' ? x - 'A' + 'a' : x;
-                   const auto ly = y >= 'A' && y <= 'Z' ? y - 'A' + 'a' : y;
-                   return lx == ly;
-               }
-           );
-}
+using pace::ascii::iequals;
 
 std::string_view trim(std::string_view text)
 {

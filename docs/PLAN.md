@@ -61,7 +61,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | [#41](https://github.com/TabNahida/PACE/issues/41) | 包配置暴露 `cxxstandard` | ✅ 已关闭；包配方迁到 `TabNahida/repo-xmake`，tauEDGE 以 `cxxstandard = "cxx23"` 引入 |
 | [#42](https://github.com/TabNahida/PACE/issues/42) | 包支持 `android` / `iphoneos` 安装 | ✅ 1.0.0；CI 构建 Android 与 iOS |
 | [#47](https://github.com/TabNahida/PACE/issues/47) | 目录事件 | 已用 `directory_watch` 监视 conf.d，保留单文件监听和定期扫描兜底 |
-| [#48](https://github.com/TabNahida/PACE/issues/48)–[#51](https://github.com/TabNahida/PACE/issues/51) | 调用方提供传输、HTTP/1 客户端和正向代理、SOCKS5 握手 | 1.1.0 已提供。HTTP 反代已迁移到高层接口，见 #66。既有代理适配器仍需逐项迁移并验证握手时机、读前缀与取消语义 |
+| [#48](https://github.com/TabNahida/PACE/issues/48)–[#51](https://github.com/TabNahida/PACE/issues/51) | 调用方提供传输、HTTP/1 客户端和正向代理、SOCKS5 握手 | 已使用 `serve_proxy`、`accept_request`、`server_udp_association` 和 `open`。URLTest 使用流式 HTTP/1 客户端读取最终响应头。反代见 #66 |
 | [#52](https://github.com/TabNahida/PACE/issues/52) | DNS 自定义传输、原始报文与 TTL | 已接入 DoT、DoH（HTTP/2）、DoQ 的指定出站及原始报文交换，域名上游需提供 bootstrap |
 | [#53](https://github.com/TabNahida/PACE/issues/53) | 异步同步原语 | UDP 共享 socket 已使用 `async_mutex`，AnyTLS 使用原生互斥锁和事件 |
 | [#54](https://github.com/TabNahida/PACE/issues/54)、[#58](https://github.com/TabNahida/PACE/issues/58) | HTTP/3 移交、QUIC 保活与端口切换 | 已使用原生 handoff、PING 和 `switch_route`。双向 UDP、分片和回环端口跳跃通过 |
@@ -83,9 +83,16 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 原生 QUIC：自定义拥塞控制、datagram、包变换、注入式 socket、迁移、多路径 | Hysteria2（Brutal、Salamander、端口跳跃）、TUIC、UDP 端口复用 |
 | HTTP/1/2/3、WebSocket、extended CONNECT、CONNECT-UDP、handler 接管连接、HTTP/3 handoff | WS/gRPC/HTTPUpgrade/H2 传输、Naive、Hy2 认证后切换到裸流、网关 |
 | 网关：vhost、反代、Upgrade/CONNECT 隧道、PROXY v1/v2 | 端口复用中的 HTTP 部分；frp 的 http/https |
-| proxy 模块：SOCKS5 服务端、SOCKS5/HTTP CONNECT 出站链 | mixed/socks/http 的 inbound 和 outbound |
+| HTTP 正向代理与 SOCKS5 | `mixed`、`socks`、`http` 共用 PACE 入站握手，SOCKS5 出站通过节点选定的传输握手 |
+| `pace::base64`、`pace::ascii`、`pace::crypto::constant_time_equal` | 密钥与持久化编码、域名和字段名比较、口令校验 |
 | 原生 DNS：DoT/DoH/DoQ、HTTPS/SVCB 记录 | 上游解析 |
 | `relay`、`channel`、`snapshot`、`on`、`shard_for`、`file_watch`、信号、`wait_handle`、TUN fd 就绪、socket 选项 | 转发热路径、热替换、TUN、防路由回环 |
+
+### 2.3 PACE 1.2.3 仍需节点适配的部分
+
+- HTTP CONNECT 出站允许自定义请求头，并区分 403/407 与其他非成功响应。PACE 的 `http_connect` 不支持附加请求头，拒绝统一返回 `reply::denied`。保留这段握手，Basic 认证和响应后的预读字节回放使用 PACE。
+- SOCKS5 入站只允许控制连接对端发送 UDP，首个有效数据报决定会话目标。出站 UDP 需通过指定出站传送并解析中继域名。PACE 的 `udp_association::attach` 在自定义数据报路径上要求数字地址，因此保留出站路径与控制连接管理。SOCKS4/4a 继续由节点处理。
+- 普通 TCP 转发使用 `pace::relay`。加密代理的下载方向保留按需增大缓冲区的逻辑，匹配 TLS 记录、AnyTLS 帧头和 QUIC 批量发送。PACE 1.2.3 的通用转发使用固定 16 KiB 缓冲区。
 
 ---
 

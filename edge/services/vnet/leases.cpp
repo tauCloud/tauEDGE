@@ -1,4 +1,5 @@
 #include <pace/crypto/primitives.hpp>
+#include <pace/runtime/base64.hpp>
 
 #include <algorithm>
 #include <optional>
@@ -9,7 +10,6 @@
 
 #include <edge/core/detail/local_file.hpp>
 #include <edge/services/vnet/leases.hpp>
-#include <glaze/base64/base64.hpp>
 #include <glaze/json.hpp>
 
 namespace tau::edge::services::vnet
@@ -73,7 +73,7 @@ std::string serialize(const snapshot& state)
 {
     const auto text = encode(state);
     const auto digest = pace::crypto::digest(pace::crypto::hash::sha256, std::as_bytes(std::span(text)));
-    return encode(envelope{glz::write_base64({reinterpret_cast<const char*>(digest.data()), digest.size()}), text});
+    return encode(envelope{pace::base64::encode(digest), text});
 }
 
 auto identity(const row& value)

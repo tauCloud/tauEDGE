@@ -1,3 +1,5 @@
+#include <pace/runtime/ascii.hpp>
+
 #include <algorithm>
 #include <stdexcept>
 #include <utility>
@@ -38,11 +40,6 @@ void put_u32(std::vector<std::byte>& out, std::uint32_t value)
 {
     put_u16(out, static_cast<std::uint16_t>(value >> 16));
     put_u16(out, static_cast<std::uint16_t>(value & 0xffff));
-}
-
-char lower(char c) noexcept
-{
-    return c >= 'A' && c <= 'Z' ? static_cast<char>(c - 'A' + 'a') : c;
 }
 
 /// A name starting at `offset`, with compression pointers followed. `next` receives the offset after the name as
@@ -107,11 +104,6 @@ std::optional<std::string> read_name(std::span<const std::byte> message, std::si
     }
 }
 
-bool same_name(std::string_view a, std::string_view b) noexcept
-{
-    return std::ranges::equal(a, b, [](char x, char y) { return lower(x) == lower(y); });
-}
-
 std::string format_address(std::span<const std::byte> data)
 {
     if (data.size() == 4)
@@ -128,9 +120,7 @@ std::string normalize_name(std::string_view name)
     {
         name.remove_suffix(1);
     }
-    std::string result(name);
-    std::ranges::transform(result, result.begin(), lower);
-    return result;
+    return pace::ascii::to_lower(std::string(name));
 }
 
 std::optional<query_question> parse_query(std::span<const std::byte> message)
@@ -355,7 +345,7 @@ std::optional<address_response> parse_address_response(std::span<const std::byte
         bool moved = false;
         for (const auto& item : records)
         {
-            if (item.type == type::cname && same_name(item.owner, current))
+            if (item.type == type::cname && pace::ascii::iequals(item.owner, current))
             {
                 std::size_t ignored = 0;
                 auto target = read_name(message, item.data_offset, ignored);
@@ -377,7 +367,7 @@ std::optional<address_response> parse_address_response(std::span<const std::byte
     for (const auto& item : records)
     {
         const bool address_type = item.type == type::a || item.type == type::aaaa;
-        if (!address_type || item.type != result.question_type || !same_name(item.owner, current))
+        if (!address_type || item.type != result.question_type || !pace::ascii::iequals(item.owner, current))
         {
             continue;
         }

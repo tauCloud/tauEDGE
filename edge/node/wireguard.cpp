@@ -15,7 +15,6 @@
 #include <edge/services/vnet/addressing.hpp>
 #include <edge/services/vnet/leases.hpp>
 #include <edge/services/vpn/wireguard.hpp>
-#include <glaze/base64/base64.hpp>
 #include <tau/tun/device.hpp>
 
 namespace tau::edge::node
@@ -47,23 +46,7 @@ struct key_material
 
     void decode(std::string_view text)
     {
-        if (text.size() != 44 || text.back() != '='
-            || text.substr(0, 43).find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/")
-                   != std::string_view::npos)
-        {
-            throw std::invalid_argument("WireGuard keys require 32 bytes in standard Base64");
-        }
-        auto decoded = glz::read_base64(text);
-        const wipe_on_exit clear{std::as_writable_bytes(std::span(decoded))};
-        if (decoded.size() != bytes.size() || glz::write_base64(decoded) != text)
-        {
-            throw std::invalid_argument("invalid WireGuard key encoding");
-        }
-        std::ranges::copy(std::as_bytes(std::span(decoded)), bytes.begin());
-        if (std::ranges::all_of(bytes, [](auto byte) { return byte == std::byte{}; }))
-        {
-            throw std::invalid_argument("all-zero WireGuard key");
-        }
+        wg::decode_key(text, bytes);
     }
 
     void read(const std::string& path)

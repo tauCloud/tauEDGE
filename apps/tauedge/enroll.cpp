@@ -4,6 +4,7 @@
 #include <pace/crypto/primitives.hpp>
 #include <pace/http1/protocol.hpp>
 #include <pace/runtime.hpp>
+#include <pace/runtime/base64.hpp>
 
 #include <algorithm>
 #include <array>
@@ -20,7 +21,6 @@
 #include <edge/backend/json.hpp>
 #include <edge/backend/signature.hpp>
 #include <edge/core/detail/local_file.hpp>
-#include <glaze/base64/base64.hpp>
 #include <tau/tun/device.hpp>
 #include <tau/vpn/wireguard.hpp>
 
@@ -139,32 +139,17 @@ bool equal(std::string_view a, std::string_view b)
     return crypto::constant_time_equal(pace::as_bytes(a), pace::as_bytes(b));
 }
 
-std::string base64(const wg::key& value)
-{
-    return glz::write_base64({reinterpret_cast<const char*>(value.data()), value.size()});
-}
-
 wg::key key_bytes(std::string_view value)
 {
-    require(
-        value.size() == 44 && value.back() == '='
-            && value.substr(0, 43).find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/")
-                   == value.npos,
-        "expected a WireGuard key"
-    );
-    auto decoded = glz::read_base64(value);
     wg::key result{};
-    require(decoded.size() == result.size(), "invalid WireGuard key size");
-    std::ranges::copy(std::as_bytes(std::span(decoded)), result.begin());
-    crypto::erase(std::as_writable_bytes(std::span(decoded)));
-    require(result != wg::key{} && base64(result) == value, "invalid WireGuard key encoding");
+    wg::decode_key(value, result);
     return result;
 }
 
 std::string public_key(std::string_view key)
 {
     auto bytes = key_bytes(key);
-    auto result = base64(wg::public_key(bytes));
+    auto result = pace::base64::encode(wg::public_key(bytes));
     crypto::erase(bytes);
     return result;
 }
@@ -179,7 +164,7 @@ device fresh_device(std::size_t count)
         key[0] &= std::byte{248};
         key[31] &= std::byte{127};
         key[31] |= std::byte{64};
-        result.private_keys.push_back(base64(key));
+        result.private_keys.push_back(pace::base64::encode(key));
         crypto::erase(key);
     }
     return result;

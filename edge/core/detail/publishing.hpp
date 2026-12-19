@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pace/runtime/ascii.hpp>
+
 #include <charconv>
 #include <cstddef>
 #include <optional>
@@ -88,10 +90,7 @@ enum class backend_protocol
         }
         else
         {
-            if (c >= 'A' && c <= 'Z')
-            {
-                c = static_cast<char>(c - 'A' + 'a');
-            }
+            c = pace::ascii::to_lower(c);
             if (++length > 63 || !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || (c == '-' && length > 1)))
             {
                 return std::nullopt;

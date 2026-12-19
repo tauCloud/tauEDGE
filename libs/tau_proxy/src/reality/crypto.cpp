@@ -1,6 +1,7 @@
 #include <pace/crypto/certificates.hpp>
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/crypto/primitives.hpp>
+#include <pace/runtime/base64.hpp>
 
 #include <algorithm>
 #include <cstring>
@@ -18,31 +19,6 @@ namespace crypto = pace::crypto;
 /// random (32), then the session id length byte at offset 38.
 constexpr std::size_t session_id_length_offset = 38;
 constexpr std::size_t session_id_offset = 39;
-
-int base64_value(char c) noexcept
-{
-    if (c >= 'A' && c <= 'Z')
-    {
-        return c - 'A';
-    }
-    if (c >= 'a' && c <= 'z')
-    {
-        return c - 'a' + 26;
-    }
-    if (c >= '0' && c <= '9')
-    {
-        return c - '0' + 52;
-    }
-    if (c == '-' || c == '+')
-    {
-        return 62;
-    }
-    if (c == '_' || c == '/')
-    {
-        return 63;
-    }
-    return -1;
-}
 
 int hex_value(char c) noexcept
 {
@@ -70,62 +46,28 @@ bool has_session_id(std::span<const std::byte> client_hello) noexcept
 
 std::optional<x25519_key> parse_key(std::string_view text)
 {
-    while (!text.empty() && text.back() == '=')
-    {
-        text.remove_suffix(1);
-    }
-    if (text.size() != 43)
-    {
-        return std::nullopt;
-    }
-    std::vector<std::uint8_t> out;
-    std::uint32_t accumulator = 0;
-    int bits = 0;
-    for (const char c : text)
-    {
-        const int value = base64_value(c);
-        if (value < 0)
-        {
-            return std::nullopt;
-        }
-        accumulator = (accumulator << 6) | static_cast<std::uint32_t>(value);
-        bits += 6;
-        if (bits >= 8)
-        {
-            bits -= 8;
-            out.push_back(static_cast<std::uint8_t>((accumulator >> bits) & 0xff));
-        }
-    }
-    if (out.size() != 32 || (accumulator & ((1u << bits) - 1)) != 0)
-    {
-        return std::nullopt;
-    }
     x25519_key key{};
-    std::transform(out.begin(), out.end(), key.begin(), [](std::uint8_t b) { return static_cast<std::byte>(b); });
+    if (text.size() != 43 && text.size() != 44)
+    {
+        return std::nullopt;
+    }
+    // Accept the URL-safe alphabet and legacy standard Base64 keys.
+    auto bytes = pace::base64::decode(text, pace::base64::alphabet::url);
+    if (!bytes)
+    {
+        bytes = pace::base64::decode(text);
+    }
+    if (!bytes || bytes->size() != key.size())
+    {
+        return std::nullopt;
+    }
+    std::ranges::copy(*bytes, key.begin());
     return key;
 }
 
 std::string format_key(const x25519_key& key)
 {
-    static constexpr char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    std::string out;
-    std::uint32_t accumulator = 0;
-    int bits = 0;
-    for (const auto b : key)
-    {
-        accumulator = (accumulator << 8) | std::to_integer<std::uint32_t>(b);
-        bits += 8;
-        while (bits >= 6)
-        {
-            bits -= 6;
-            out += alphabet[(accumulator >> bits) & 0x3f];
-        }
-    }
-    if (bits > 0)
-    {
-        out += alphabet[(accumulator << (6 - bits)) & 0x3f];
-    }
-    return out;
+    return pace::base64::encode(key, pace::base64::alphabet::url, false);
 }
 
 x25519_key public_key_of(const x25519_key& private_key)

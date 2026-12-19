@@ -205,7 +205,12 @@ TEST_CASE("reality: keys, short ids and the authentication key vector")
     CHECK(text_key.size() == 43);
     CHECK(reality::parse_key(text_key) == alice);
     CHECK(reality::parse_key(text_key + "=") == alice);
+    CHECK_FALSE(reality::parse_key(text_key + "=="));
     CHECK_FALSE(reality::parse_key(text_key.substr(1)));
+    const auto standard = reality::parse_key(std::string(42, '/') + "8=");
+    REQUIRE(standard);
+    CHECK(reality::format_key(*standard) == std::string(42, '_') + "8");
+    CHECK_FALSE(reality::parse_key(std::string(42, '_') + "9"));
     CHECK_FALSE(reality::parse_key(text_key.substr(0, 42) + "*"));
 
     CHECK(*reality::parse_short_id("0123456789abcdef") == array_from_hex<8>("0123456789abcdef"));

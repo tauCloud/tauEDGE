@@ -1,3 +1,5 @@
+#include <pace/runtime/ascii.hpp>
+
 #include <algorithm>
 #include <cstdint>
 #include <format>
@@ -31,13 +33,7 @@ std::optional<server_address> check_target(std::vector<problem>& out, const std:
     }
     if (target->is_domain)
     {
-        for (char& c : target->host)
-        {
-            if (c >= 'A' && c <= 'Z')
-            {
-                c = static_cast<char>(c - 'A' + 'a');
-            }
-        }
+        target->host = pace::ascii::to_lower(std::move(target->host));
     }
     else
     {

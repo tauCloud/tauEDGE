@@ -4,6 +4,7 @@
 #include <charconv>
 #include <chrono>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 
 #include <doctest/doctest.h>
@@ -83,6 +84,19 @@ thread_local peer::clock::time_point now{};
 peer::clock::time_point read_time() noexcept
 {
     return now;
+}
+
+TEST_CASE("WireGuard: configuration keys require canonical padded standard Base64")
+{
+    key decoded{};
+    const std::string text = std::string(42, '/') + "8=";
+    decode_key(text, decoded);
+    CHECK(decoded == fixed(255));
+    CHECK_THROWS_AS(decode_key(text.substr(0, 43), decoded), std::invalid_argument);
+    CHECK_THROWS_AS(decode_key(std::string(42, '_') + "8=", decoded), std::invalid_argument);
+    CHECK_THROWS_AS(decode_key(std::string(42, '/') + "9=", decoded), std::invalid_argument);
+    CHECK_THROWS_AS(decode_key(std::string(43, 'A') + "=", decoded), std::invalid_argument);
+    CHECK(decoded == fixed(255));
 }
 
 TEST_CASE("WireGuard: static key comparison is independent of in-flight handshakes")

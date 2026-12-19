@@ -1,5 +1,6 @@
 #include <pace/crypto/key_exchange.hpp>
 #include <pace/crypto/primitives.hpp>
+#include <pace/runtime/base64.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -299,6 +300,29 @@ std::optional<std::size_t> ip_length(bytes data)
     return {};
 }
 } // namespace
+
+void decode_key(std::string_view text, key& output)
+{
+    if (text.size() != 44 || text.back() != '=')
+    {
+        throw std::invalid_argument("WireGuard keys require 32 bytes in standard Base64");
+    }
+    auto bytes = pace::base64::decode(text);
+    if (!bytes)
+    {
+        throw std::invalid_argument("invalid WireGuard key encoding");
+    }
+    const bool valid = bytes->size() == output.size() && !crypto::constant_time_equal(*bytes, key{});
+    if (valid)
+    {
+        std::ranges::copy(*bytes, output.begin());
+    }
+    crypto::erase(*bytes);
+    if (!valid)
+    {
+        throw std::invalid_argument("invalid or all-zero WireGuard key");
+    }
+}
 
 key public_key(const key& private_key)
 {

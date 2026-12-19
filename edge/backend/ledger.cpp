@@ -1,4 +1,6 @@
 #include <pace/crypto/primitives.hpp>
+#include <pace/net/buffer.hpp>
+#include <pace/runtime/base64.hpp>
 
 #include <algorithm>
 #include <array>
@@ -15,7 +17,6 @@
 #include <edge/backend/ledger.hpp>
 #include <edge/core/detail/local_file.hpp>
 #include <edge/core/log.hpp>
-#include <glaze/base64/base64.hpp>
 
 namespace tau::edge::backend
 {
@@ -147,8 +148,23 @@ bool canonical_base64(std::string_view value, std::size_t bytes)
     {
         return false;
     }
-    const auto decoded = glz::read_base64(value);
-    return decoded.size() == bytes && glz::write_base64(decoded) == value;
+    const auto decoded = pace::base64::decode(value);
+    return decoded && decoded->size() == bytes;
+}
+
+std::string decode_policy(std::string_view encoded)
+{
+    if (encoded.size() > 4 * ((max_policy_bytes + 2) / 3))
+    {
+        throw std::length_error("ledger: excessive encrypted policy length");
+    }
+    // PACE validates the alphabet and tail bits. The on-disk format also requires padding.
+    const auto policy = pace::base64::decode(encoded);
+    if (encoded.size() % 4 || !policy || policy->size() > max_policy_bytes)
+    {
+        throw std::runtime_error("ledger: invalid encrypted policy");
+    }
+    return std::string(pace::as_string_view(*policy));
 }
 
 std::uint64_t period_of(const ledger_format::entry& row) noexcept
@@ -241,7 +257,7 @@ std::size_t validate(const snapshot& state)
 std::string checksum(std::string_view text)
 {
     const auto digest = pace::crypto::digest(pace::crypto::hash::sha256, std::as_bytes(std::span(text)));
-    return glz::write_base64({reinterpret_cast<const char*>(digest.data()), digest.size()});
+    return pace::base64::encode(digest);
 }
 
 std::string encode(const auto& value)
@@ -291,15 +307,7 @@ snapshot load(const fs::path& file, std::string_view node_id, footprint& usage)
     {
         throw std::runtime_error("ledger: snapshot belongs to a different node");
     }
-    if (state.policy_base64.size() > 4 * ((max_policy_bytes + 2) / 3))
-    {
-        throw std::length_error("ledger: excessive encrypted policy length");
-    }
-    const auto policy = glz::read_base64(state.policy_base64);
-    if (policy.size() > max_policy_bytes || glz::write_base64(policy) != state.policy_base64)
-    {
-        throw std::runtime_error("ledger: invalid encrypted policy");
-    }
+    (void)decode_policy(state.policy_base64);
     usage = {validate(state), text.size()};
     return state;
 }
@@ -516,12 +524,12 @@ migration_result ledger::rebind(
     const bool cached = !state.policy_base64.empty();
     if (cached)
     {
-        const auto encrypted = reseal(glz::read_base64(state.policy_base64));
+        const auto encrypted = reseal(decode_policy(state.policy_base64));
         if (encrypted.empty() || encrypted.size() > max_policy_bytes)
         {
             throw std::length_error("ledger: invalid re-encrypted policy size");
         }
-        state.policy_base64 = glz::write_base64(encrypted);
+        state.policy_base64 = pace::base64::encode(encrypted);
     }
     const migration_result result{state.acknowledged_seq, state.pending_seq, state.rows.size(), cached};
     footprint usage;
@@ -557,7 +565,7 @@ std::size_t ledger::archive_period(
         .reporting_url_sha256 = state.reporting_url_sha256,
         .period = period,
         .acknowledged_seq = state.acknowledged_seq,
-        .archive_id = glz::write_base64({reinterpret_cast<const char*>(id.data()), id.size()}),
+        .archive_id = pace::base64::encode(id),
     };
     std::erase_if(
         state.rows,
@@ -830,7 +838,7 @@ bool ledger::acknowledge(std::uint64_t seq)
 
 std::string ledger::policy() const
 {
-    return glz::read_base64(storage_->current.policy_base64);
+    return decode_policy(storage_->current.policy_base64);
 }
 
 void ledger::set_policy(std::string encrypted)
@@ -840,7 +848,7 @@ void ledger::set_policy(std::string encrypted)
         throw std::length_error("ledger: encrypted policy exceeds 2 MiB");
     }
     auto next = storage_->current;
-    next.policy_base64 = glz::write_base64(encrypted);
+    next.policy_base64 = pace::base64::encode(encrypted);
     if (next.policy_base64 != storage_->current.policy_base64)
     {
         storage_->commit(std::move(next));

@@ -1,5 +1,6 @@
 #include <pace/crypto/primitives.hpp>
 #include <pace/runtime.hpp>
+#include <pace/runtime/base64.hpp>
 
 #include <array>
 #include <charconv>
@@ -30,7 +31,6 @@
 
 #include <edge/backend/json.hpp>
 #include <edge/node/wireguard.hpp>
-#include <glaze/base64/base64.hpp>
 #include <tau/proxy/reality/reality.hpp>
 #include <tau/proxy/uuid.hpp>
 #include <tau/vpn/wireguard.hpp>
@@ -508,10 +508,8 @@ int generate(std::string_view what)
         secret[0] &= std::byte{248};
         secret[31] &= std::byte{127};
         secret[31] |= std::byte{64};
-        const auto encode = [](const auto& bytes)
-        { return glz::write_base64({reinterpret_cast<const char*>(bytes.data()), bytes.size()}); };
-        std::println("PrivateKey: {}", encode(secret));
-        std::println("PublicKey: {}", encode(tau::vpn::wireguard::public_key(secret)));
+        std::println("PrivateKey: {}", pace::base64::encode(secret));
+        std::println("PublicKey: {}", pace::base64::encode(tau::vpn::wireguard::public_key(secret)));
         pace::crypto::erase(secret);
         return 0;
     }

@@ -1,5 +1,6 @@
 #include <pace/crypto/primitives.hpp>
 #include <pace/net/buffer.hpp>
+#include <pace/runtime/base64.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/sync.hpp>
 #include <pace/runtime/task_group.hpp>
@@ -22,7 +23,6 @@
 #include <edge/core/detail/address.hpp>
 #include <edge/services/tunnel/frp_udp.hpp>
 #include <edge/services/tunnel/udp.hpp>
-#include <glaze/base64/base64.hpp>
 #include <glaze/json.hpp>
 
 namespace tau::edge::services::tunnel
@@ -75,7 +75,7 @@ void check_loopback(const pace::udp::endpoint& local)
 
 frp::message encode_packet(const address& source, std::span<const std::byte> bytes)
 {
-    packet data{.c = glz::write_base64(pace::as_string_view(bytes)), .r = source};
+    packet data{.c = pace::base64::encode(bytes), .r = source};
     auto body = glz::write_json(data);
     if (!body || body->size() > frp::max_body)
     {
@@ -96,13 +96,13 @@ std::optional<packet> decode_packet(const frp::message& frame)
     {
         return {};
     }
-    // Go omits c for an empty datagram. The decoder accepts prefixes, so verify canonical padding and bytes.
-    auto payload = glz::read_base64(data.c);
-    if (payload.size() > payload_limit || glz::write_base64(payload) != data.c)
+    // Go omits c for an empty datagram and uses padded standard Base64 otherwise.
+    const auto payload = pace::base64::decode(data.c);
+    if (data.c.size() % 4 || !payload || payload->size() > payload_limit)
     {
         return {};
     }
-    data.c = std::move(payload);
+    data.c = pace::as_string_view(*payload);
     return data;
 }
 
