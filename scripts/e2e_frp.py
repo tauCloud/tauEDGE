@@ -14,6 +14,7 @@ import signal
 import socket
 import socketserver
 import ssl
+import struct
 import subprocess
 import tempfile
 import threading
@@ -590,6 +591,165 @@ def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=Fa
             raise
 
 
+class Stun(socketserver.BaseRequestHandler):
+    def handle(self):
+        query, sock = self.request
+        if len(query) < 20 or query[4:8] != bytes.fromhex("2112a442"):
+            return
+        ip, port = self.client_address
+        if self.server.blackhole:
+            port = self.server.blackhole
+        address = struct.unpack("!I", socket.inet_aton(ip))[0]
+        response = (struct.pack("!HH", 257, 24) + query[4:20] +
+                    struct.pack("!HHHHI", 32, 8, 1, port ^ 0x2112, address ^ 0x2112a442) +
+                    struct.pack("!HHHHI", 0x802c, 8, 1, self.server.other, address))
+        sock.sendto(response, self.client_address)
+
+
+def private_case(binary, frp, root, network, edge, tcp, stun, failure):
+    endpoint, port, _ = ports("tcp")
+    token = secrets.token_hex(32)
+    secret = secrets.token_hex(32)
+    visitor_key = secrets.token_hex(32) if failure == "secret" else secret
+    (root / "token").write_text(token)
+    for name in ("example.pem", "example.key", "example-ca.pem"):
+        shutil.copyfile(TLS / name, root / name)
+    with contextlib.ExitStack() as stack:
+        peers = []
+        for role in ("server", "client", "visitor"):
+            sk = visitor_key if role == "visitor" else secret
+            (root / role).write_text(sk)
+            local = tcp if role == "client" else port
+            if role == edge:
+                text = f"""[node]
+id = "private"
+services = ["tunnel"]
+[log]
+level = "debug"
+[[tunnel]]
+protocol = "frp"
+tag = "echo"
+role = "{role}"
+network = "{network}"
+endpoint = "{HOST}:{endpoint}"
+token_file = "token"
+secret_file = "{role}"
+tcp_mux = true
+"""
+                if role == "server" or (role == "client" and network == "xtcp"):
+                    text += 'certificate_path="example.pem"\nkey_path="example.key"\n'
+                if role != "server":
+                    text += f'local="{HOST}:{local}"\nca_file="example-ca.pem"\nserver_name="localhost"\n'
+                    if network == "xtcp":
+                        text += f'bind="{HOST}"\nallow=["{HOST}"]\nstun=["{HOST}:{stun[0]}","{HOST}:{stun[1]}"]\n'
+                        if role == "visitor":
+                            text += 'xtcp_native_tls=true\nfallback="backup"\n'
+            else:
+                text = f"""auth.method = "token"
+auth.token = "{token}"
+auth.additionalScopes = ["HeartBeats","NewWorkConns"]
+log.level = "debug"
+log.disablePrintColor = true
+"""
+                if role == "server":
+                    text += f"""bindAddr = "{HOST}"
+bindPort = {endpoint}
+transport.tls.force = true
+transport.tls.certFile = "example.pem"
+transport.tls.keyFile = "example.key"
+"""
+                else:
+                    text += f"""serverAddr = "{HOST}"
+serverPort = {endpoint}
+natHoleStunServer = "{HOST}:{stun[0]}"
+transport.wireProtocol = "v1"
+transport.tls.enable = true
+transport.tls.trustedCaFile = "example-ca.pem"
+transport.tls.serverName = "localhost"
+"""
+                    if role == "client":
+                        text += f"""[[proxies]]
+name = "echo"
+type = "{network}"
+secretKey = "{sk}"
+localIP = "{HOST}"
+localPort = {tcp}
+"""
+                        if edge == "visitor" and network == "xtcp":
+                            text += f"""[[proxies]]
+name = "backup"
+type = "stcp"
+secretKey = "{visitor_key}"
+localIP = "{HOST}"
+localPort = {tcp}
+"""
+                    else:
+                        text += f"""[[visitors]]
+name = "visit"
+serverName = "echo"
+type = "{network}"
+secretKey = "{sk}"
+bindAddr = "{HOST}"
+bindPort = {port}
+"""
+                        if network == "xtcp":
+                            text += 'protocol = "quic"\n'
+            (root / f"{role}.toml").write_text(text)
+            executable = binary if role == edge else frp / ("frps" if role == "server" else "frpc")
+            peers.append(stack.enter_context(process(executable, root, role, role == edge)))
+            if role == "server":
+                wait_log(root, role, "started reverse tunnel" if edge == role else "frps started", *peers)
+            if role == "client":
+                wait_log(root, role, "service registered" if edge == role else "start proxy success", *peers)
+        time.sleep(.45)
+        assert all(p.poll() is None for p in peers)
+        with socket.create_connection((HOST, port), timeout=18) as visitor:
+            if failure == "secret":
+                visitor.sendall(b"denied")
+                try:
+                    assert not visitor.recv(1)
+                except ConnectionResetError:
+                    pass
+            else:
+                exchange_tcp(visitor, secrets.token_bytes(32768))
+        if network == "xtcp" and edge == "visitor":
+            log = (root / "visitor.log").read_text()
+            assert ("punch timed out" in log) == (failure == "timeout")
+            if not failure:
+                assert "punched UDP path" in log
+    print("PASS", network, edge, failure or "transfer", flush=True)
+
+
+def private_cases(binary, frp):
+    with contextlib.ExitStack() as stack:
+        echo = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Echo))
+        echo.resume, echo.keepalive, echo.received = None, False, threading.Event()
+        blackhole = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+        blackhole.bind((HOST, 0))
+        servers = [stack.enter_context(socketserver.UDPServer((HOST, 0), Stun)) for _ in range(2)]
+        stun = [item.server_address[1] for item in servers]
+        for i, server in enumerate(servers):
+            server.other = stun[1-i]
+        for service in [echo, *servers]:
+            threading.Thread(target=service.serve_forever, daemon=True).start()
+        for network in ("stcp", "xtcp"):
+            for edge in ("server", "client", "visitor"):
+                cases = [None, "secret"] if edge == "visitor" else [None]
+                if edge == "visitor" and network == "xtcp":
+                    cases.append("timeout")
+                for failure in cases:
+                    for server in servers:
+                        server.blackhole = blackhole.getsockname()[1] if failure == "timeout" else None
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        try:
+                            private_case(binary, frp, root, network, edge, echo.server_address[1], stun, failure)
+                        except BaseException:
+                            for file in root.glob("*.log"):
+                                print(file.name, file.read_text(errors="replace")[-1500:])
+                            raise
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tauedge", type=Path)
@@ -597,9 +757,12 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stress", type=int, metavar="N", help="exercise capacity, N reconnects and silent loss")
     mode.add_argument("--keepalive", action="store_true", help="run only the 95-second idle multiplexing checks")
+    mode.add_argument("--private", action="store_true")
     args = parser.parse_args()
     binary = args.tauedge.resolve(strict=True)
     frp = args.frp_dir.resolve(strict=True)
+    if args.private:
+        return private_cases(binary, frp)
     if args.stress is not None:
         if args.stress < 1:
             parser.error("--stress must be positive")

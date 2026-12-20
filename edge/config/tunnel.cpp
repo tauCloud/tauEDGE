@@ -34,13 +34,49 @@ void check_tunnels(std::vector<problem>& out, const std::vector<tunnel_config>& 
         const auto endpoint = parse_listen(entry.endpoint);
         const auto local = parse_listen(entry.local);
         const bool web = entry.protocol == "frp" && (entry.network == "http" || entry.network == "https");
+        const bool visitor = entry.role == "visitor";
+        const bool xtcp = entry.protocol == "frp" && entry.network == "xtcp";
+        const bool priv = xtcp || (entry.protocol == "frp" && entry.network == "stcp");
+        const bool publisher = xtcp && entry.role == "client";
+        if (priv != !entry.secret_file.empty() || (visitor && !priv))
+        {
+            out.push_back({path + ".secret_file", "frp stcp and xtcp require an independent secret"});
+        }
+        if (xtcp && entry.role != "server")
+        {
+            if (entry.bind.empty() || entry.allow.empty() || entry.stun.size() != 2)
+            {
+                out.push_back({path, "xtcp peers require bind, allow and two STUN endpoints"});
+            }
+            for (auto& value : entry.stun)
+            {
+                auto addr = parse_listen(value);
+                if (!addr || !addr->port || addr->wildcard() || addr->host.contains(':') || addr->transport)
+                {
+                    out.push_back({path + ".stun", "expected IPv4:port"});
+                }
+            }
+        }
+        else if (!entry.bind.empty() || !entry.stun.empty() || !entry.allow.empty())
+        {
+            out.push_back({path, "candidate settings require xtcp client or visitor"});
+        }
+        if ((!entry.fallback.empty() || entry.xtcp_native_tls)
+            && (!xtcp || !visitor || entry.fallback == entry.tag || entry.fallback.size() > 255))
+        {
+            out.push_back({path, "xtcp visitor requires a distinct STCP fallback name"});
+        }
+        if (publisher && (entry.certificate_path.empty() || entry.key_path.empty()))
+        {
+            out.push_back({path, "xtcp publication requires a QUIC certificate and key"});
+        }
         if (web ? !edge::detail::canonical_route_host(entry.domain, true) : !entry.domain.empty())
         {
             out.push_back({path + ".domain", "frp http and https require exactly one DNS name"});
         }
         if (entry.protocol == "frp")
         {
-            if (!web && entry.role == "client" && !entry.remote_port.value_or(0))
+            if (!priv && !web && entry.role == "client" && !entry.remote_port.value_or(0))
             {
                 out.push_back({path + ".remote_port", "an frp client needs an explicit nonzero published port"});
             }
@@ -57,25 +93,34 @@ void check_tunnels(std::vector<problem>& out, const std::vector<tunnel_config>& 
         {
             out.push_back({path + ".tcp_mux", "only valid for frp"});
         }
-        if (entry.remote_port && (entry.role != "client" || entry.protocol != "frp" || web))
+        if (entry.remote_port && (entry.role != "client" || entry.protocol != "frp" || web || priv))
         {
             out.push_back({path + ".remote_port", "only valid on an frp tcp or udp client"});
         }
         const bool udp = entry.network == "udp";
-        if (!udp && !web && entry.network != "tcp")
+        if (!udp && !priv && !web && entry.network != "tcp")
         {
-            out.push_back({path + ".network", "expected tcp or udp, or http/https with frp"});
+            out.push_back({path + ".network", "expected tcp/udp or frp http/https/stcp/xtcp"});
         }
         if (!endpoint || !endpoint->port || endpoint->transport == transport::udp)
         {
             out.push_back({path + ".endpoint", "expected a numeric IP and a nonzero TCP port"});
         }
-        else if (entry.role == "client" && edge::detail::is_unspecified_host(endpoint->host))
+        else if (entry.role != "server" && edge::detail::is_unspecified_host(endpoint->host))
         {
             out.push_back({path + ".endpoint", "a client requires a concrete server address"});
         }
-        if (!local || !local->port || (local->transport && (*local->transport == transport::udp) != udp)
-            || (local->host != "127.0.0.1" && local->host != "::1"))
+        if (priv && entry.role == "server")
+        {
+            if (!entry.local.empty())
+            {
+                out.push_back({path + ".local", "private registration has no public listener"});
+            }
+        }
+        else if (
+            !local || !local->port || (local->transport && (*local->transport == transport::udp) != udp)
+            || (local->host != "127.0.0.1" && local->host != "::1")
+        )
         {
             out.push_back({path + ".local", "expected 127.0.0.1 or ::1 and a nonzero port matching network"});
         }
@@ -87,7 +132,8 @@ void check_tunnels(std::vector<problem>& out, const std::vector<tunnel_config>& 
         {
             out.push_back({path + ".token_file", "required"});
         }
-        for (const auto* file : {&entry.token_file, &entry.certificate_path, &entry.key_path, &entry.ca_file})
+        for (const auto* file :
+             {&entry.secret_file, &entry.token_file, &entry.certificate_path, &entry.key_path, &entry.ca_file})
         {
             if (file->contains('\0'))
             {
@@ -139,9 +185,9 @@ void check_tunnels(std::vector<problem>& out, const std::vector<tunnel_config>& 
                 out.push_back({path, "ca_file, server_name and pool_size are client-only"});
             }
         }
-        else if (entry.role == "client")
+        else if (entry.role == "client" || visitor)
         {
-            if (!entry.certificate_path.empty() || !entry.key_path.empty())
+            if (!publisher && (!entry.certificate_path.empty() || !entry.key_path.empty()))
             {
                 out.push_back({path, "certificate_path and key_path are server-only"});
             }
@@ -156,7 +202,7 @@ void check_tunnels(std::vector<problem>& out, const std::vector<tunnel_config>& 
         }
         else
         {
-            out.push_back({path + ".role", "expected server or client"});
+            out.push_back({path + ".role", "expected server, client or private visitor"});
         }
     }
 }

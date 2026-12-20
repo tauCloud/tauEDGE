@@ -47,7 +47,7 @@ tunnel::options options_of(const config::tunnel_config& config)
         .server = config.role == "server",
         .tag = config.tag,
         .endpoint = address(config.endpoint),
-        .local = address(config.local),
+        .local = config.local.empty() ? target{} : address(config.local),
         .token = std::move(token),
         .server_name = config.server_name,
         .pool_size = config.pool_size.value_or(4),
@@ -57,12 +57,29 @@ tunnel::options options_of(const config::tunnel_config& config)
         .domain = config.domain,
         .tcp_mux = config.tcp_mux.value_or(false),
     };
-    if (options.server)
+    options.visitor = config.role == "visitor";
+    options.fallback = config.fallback;
+    options.bind = config.bind;
+    options.allow = config.allow;
+    options.xtcp_native_tls = config.xtcp_native_tls;
+    for (auto& value : config.stun)
+    {
+        options.stun.push_back(address(value));
+    }
+    if (!config.secret_file.empty())
+    {
+        options.secret = read_file(config.secret_file, "frp private secret");
+        while (!options.secret.empty() && (options.secret.back() == '\r' || options.secret.back() == '\n'))
+        {
+            options.secret.pop_back();
+        }
+    }
+    if (options.server || (config.network == "xtcp" && !options.visitor))
     {
         options.certificate_pem = read_file(config.certificate_path, "tunnel certificate");
         options.key_pem = read_file(config.key_path, "tunnel key");
     }
-    else if (!config.ca_file.empty())
+    if (!config.ca_file.empty())
     {
         options.ca_pem = read_file(config.ca_file, "tunnel CA");
         if (options.ca_pem.empty())
@@ -240,7 +257,10 @@ tunnel_update prepare_tunnels(
                 const auto mac = pace::crypto::hmac(
                     pace::crypto::hash::sha256,
                     pace::as_bytes(settings.token),
-                    pace::as_bytes(settings.ca_pem)
+                    pace::as_bytes(
+                        settings.ca_pem + "\n" + settings.secret + "\n" + settings.certificate_pem + "\n"
+                        + settings.key_pem
+                    )
                 );
                 std::vector<std::byte> fingerprint(mac.begin(), mac.end());
                 if (old && *old == entry && previous->second.client_fingerprint == fingerprint)

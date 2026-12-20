@@ -22,6 +22,7 @@
 #include <edge/services/tunnel/frp.hpp>
 #include <edge/services/tunnel/tunnel.hpp>
 #include <edge/services/tunnel/udp.hpp>
+#include <tau/tun/device.hpp>
 
 namespace tau::edge::services::tunnel
 {
@@ -77,7 +78,30 @@ pace::tls::config configure(const options& settings)
     {
         throw std::invalid_argument("tunnel: expected a numeric endpoint with a nonzero port");
     }
-    if (!settings.local.port || (settings.local.host != "127.0.0.1" && settings.local.host != "::1"))
+    const bool priv = settings.frp && (settings.network == "stcp" || settings.network == "xtcp");
+    if (priv
+        && (settings.secret.size() < 32 || settings.secret.size() > 4096 || settings.secret == settings.token
+            || settings.secret.find_first_of("\r\n\0", 0, 3) != std::string::npos))
+    {
+        throw std::invalid_argument("frp: independent private secret of 32 to 4096 bytes required");
+    }
+    if (settings.network == "xtcp" && !settings.server)
+    {
+        auto ip = tau::tun::ip_address::parse(settings.bind);
+        if (!ip || ip->size() != 4 || settings.bind == "0.0.0.0" || settings.stun.size() != 2 || settings.allow.empty())
+        {
+            throw std::invalid_argument("frp: concrete IPv4 bind, two STUN endpoints and allow required");
+        }
+        for (auto& value : settings.allow)
+        {
+            if (!tau::tun::ip_prefix::parse(value))
+            {
+                throw std::invalid_argument("frp: invalid allow CIDR");
+            }
+        }
+    }
+    if (!(priv && settings.server && settings.local.host.empty())
+        && (!settings.local.port || (settings.local.host != "127.0.0.1" && settings.local.host != "::1")))
     {
         throw std::invalid_argument("tunnel: local must use 127.0.0.1 or ::1 and a nonzero port");
     }
@@ -95,11 +119,11 @@ pace::tls::config configure(const options& settings)
     {
         const bool web = settings.network == "http" || settings.network == "https";
         if (web ? !detail::canonical_route_host(settings.domain, true)
-                : (!settings.domain.empty() || (settings.network != "tcp" && settings.network != "udp")))
+                : (!settings.domain.empty() || (settings.network != "tcp" && settings.network != "udp" && !priv)))
         {
             throw std::invalid_argument("frp: expected tcp/udp or http/https with one DNS name");
         }
-        if ((settings.server || web) == (settings.remote_port != 0))
+        if ((settings.server || web || priv) == (settings.remote_port != 0))
         {
             throw std::invalid_argument("frp: only a tcp or udp client supplies a nonzero remote_port");
         }
@@ -117,6 +141,13 @@ pace::tls::config configure(const options& settings)
     }
     else
     {
+        if (settings.network == "xtcp" && !settings.visitor)
+        {
+            tls.identity = std::make_shared<const crypto::credentials>(
+                crypto::certificates_from_pem(settings.certificate_pem),
+                pace::as_bytes(settings.key_pem)
+            );
+        }
         if (!settings.server_name.empty() && !detail::canonical_route_host(settings.server_name))
         {
             throw std::invalid_argument("tunnel: invalid TLS server_name");

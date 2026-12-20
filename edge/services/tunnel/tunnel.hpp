@@ -36,6 +36,11 @@ struct options
     std::string domain;
     bool tcp_mux = false;
     bool dual_stack = false;
+    bool visitor = false;
+    std::string secret, bind, fallback;
+    std::vector<target> stun;
+    std::vector<std::string> allow;
+    bool xtcp_native_tls = false;
 };
 
 /// Validate addresses, credentials and trust configuration without opening a socket.

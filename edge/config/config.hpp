@@ -82,6 +82,9 @@ struct tunnel_config
     std::string domain;
     /// Optional frp v1 yamux transport inside TLS. Existing configurations use independent TLS connections.
     std::optional<bool> tcp_mux;
+    std::string secret_file, bind, fallback;
+    std::vector<std::string> stun, allow;
+    bool xtcp_native_tls = false;
 
     friend bool operator==(const tunnel_config&, const tunnel_config&) = default;
 };

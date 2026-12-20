@@ -346,6 +346,7 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
         for (auto& tunnel : *part.tunnel)
         {
             relative_path(tunnel.token_file);
+            relative_path(tunnel.secret_file);
             relative_path(tunnel.certificate_path);
             relative_path(tunnel.key_path);
             relative_path(tunnel.ca_file);

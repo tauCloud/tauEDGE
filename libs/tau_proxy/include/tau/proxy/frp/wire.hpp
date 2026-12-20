@@ -28,7 +28,14 @@ enum class type : unsigned char
     start = 's',
     ping = 'h',
     pong = '4',
-    datagram = 'u'
+    datagram = 'u',
+    visitor = 'v',
+    visitor_response = '3',
+    hole_visitor = 'i',
+    hole_client = 'n',
+    hole_response = 'm',
+    hole_sid = '5',
+    hole_report = '6'
 };
 
 struct message

@@ -942,8 +942,8 @@ std::vector<problem> validate(const edge_config& config)
             const auto wireguard_key = [&](const auto& peer) { return shared(peer.preshared_key_file); };
             const auto tunnel_file = [&](const auto& tunnel)
             {
-                return same(tunnel.token_file) || same(tunnel.certificate_path) || same(tunnel.key_path)
-                       || same(tunnel.ca_file);
+                return same(tunnel.secret_file) || same(tunnel.token_file) || same(tunnel.certificate_path)
+                       || same(tunnel.key_path) || same(tunnel.ca_file);
             };
             if (file->empty() || file->contains('\0') || path.filename().empty() || path.filename() == "."
                 || path.filename() == ".."

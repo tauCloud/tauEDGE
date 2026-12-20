@@ -497,6 +497,7 @@ jobs:
         run: |
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
+          python3 -I scripts/e2e_frp.py "$binary" interop-bin --private
           python3 -I scripts/e2e_frp.py "$binary" interop-bin --stress 3
       - name: Interop
         timeout-minutes: 30
