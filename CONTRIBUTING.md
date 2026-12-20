@@ -31,6 +31,8 @@ xmake build -a
 xmake test
 ```
 
+On Windows, CI uses MSVC 14.44 (v143). If the default toolset is 14.52, install the v143 x64/x86 tools and add `--vs_toolset=14.44` to the xmake configure command. MSVC 14.52 reports C4737 in the PACE 1.3.0 reverse proxy during an optimized build ([PACE #72](https://github.com/TabNahida/PACE/issues/72)).
+
 If an existing package repository cannot find PACE 1.3.0, run `xmake repo -u tab-repo` and configure again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 

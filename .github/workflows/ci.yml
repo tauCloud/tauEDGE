@@ -37,8 +37,10 @@ jobs:
             toolchain: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
           - os: macos-15
             toolchain: ""
+          # PACE 1.3.0 hits C4737 in gateway/services.cpp on MSVC 14.52 (TabNahida/PACE#72).
+          # Use the runner's v143 toolset for the package, the application and the standalone TUN build.
           - os: windows-2025
-            toolchain: ""
+            toolchain: --vs_toolset=14.44
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

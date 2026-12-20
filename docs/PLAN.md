@@ -643,5 +643,5 @@ tauEDGE/
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.3.0。Windows 的 MSVC 14.52 在 C++23 下编译反代协程再次报 C4737，见 [PACE #72](https://github.com/TabNahida/PACE/issues/72)。仅 PACE 包使用 `/Ob1`，保留 C++23、`/MD` 和 release 优化。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.3.0。Windows 的 MSVC 14.52 在 C++23 下编译反代协程再次报 C4737，见 [PACE #72](https://github.com/TabNahida/PACE/issues/72)。Windows CI 固定使用镜像自带的 `--vs_toolset=14.44`，保留 C++23、`/MD` 和 release 优化。上游修复后复测默认工具集。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。
