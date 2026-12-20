@@ -50,16 +50,16 @@ def udp(src, dst, payload, port=12345):
     return header[:10] + struct.pack('!H', checksum ^ 65535) + header[12:] + body
 
 
-def login(port, token):
+def login(port, token, alpn=ALPN):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations(cafile=str(TLS / 'example-ca.pem'))
-    ctx.set_alpn_protocols([ALPN])
+    ctx.set_alpn_protocols([alpn])
     with socket.create_connection((HOST, port), timeout=3) as raw:
         s = ctx.wrap_socket(raw, server_hostname='localhost')
     try:
-        assert s.selected_alpn_protocol() == ALPN
+        assert s.selected_alpn_protocol() == alpn
         nonce = exact(s, 32)
-        data = f'{ALPN}/{NETWORK}/'.encode() + nonce
+        data = f'{alpn}/{NETWORK}/'.encode() + nonce
         s.sendall(hmac.new(token, data, hashlib.sha256).digest())
         return s, socket.inet_ntoa(exact(s, 4))
     except BaseException:
@@ -178,6 +178,141 @@ def native(directory, settings, token):
     print('PASS native TUN join, both UDP directions and interface cleanup')
 
 
+def fixed(directory, ids, name, base=20, metered=False):
+    devices = []
+    for offset, identity in enumerate(ids):
+        (directory / identity).write_text(secrets.token_hex(32))
+        devices.append(dict(id=identity, token_file=identity, host=base+offset,
+                            revoked_file=identity+'.revoked'))
+    return dict(id=name, direct=True, gateway_metered=metered, devices=devices)
+
+
+def discovery(directory, port):
+    def key(name):
+        return (directory / name).read_bytes()
+
+    def register(stack, name, address):
+        stream, actual = login(port, key(name), 'tau-vnet/2')
+        stack.enter_context(stream)
+        assert actual == '10.77.0.' + str(address)
+        public = secrets.token_bytes(32)
+        frame(stream, b'\1' + public)
+        sock = stack.enter_context(socket.socket(type=socket.SOCK_DGRAM))
+        return stream, sock, public
+
+    def wait(peer, kind):
+        for _ in range(10):
+            data = packet(peer[0])
+            if data[0] == 2:
+                peer[1].sendto(data[1:], (HOST, port))
+            if data[0] == kind:
+                return data
+        raise AssertionError('missing v2 frame')
+
+    with contextlib.ExitStack() as stack:
+        a = register(stack, 'phone', 20)
+        b = register(stack, 'pc', 21)
+        foreign = register(stack, 'other', 20)
+        wait(a, 2)
+        wait(b, 2)
+        wait(foreign, 2)
+        for peer, remote, host in ((a, b, 21), (b, a, 20)):
+            offer = wait(peer, 3)
+            assert offer == struct.pack('!BBH', 3, host, remote[1].getsockname()[1]) + remote[2] + socket.inet_aton(HOST)
+        frame(a[0], b'\5' + struct.pack('!Q', 99))
+        refused(port, key('pc'))
+        frame(foreign[0])
+        while data := packet(foreign[0]):
+            assert data[0] == 2, 'cross-account discovery'
+        marker = directory / 'pc.revoked'
+        marker.touch()
+        assert wait(a, 4) == b'\4\x15'
+        refused(port, key('pc'))
+        marker.unlink()
+        fresh = register(stack, 'pc', 21)
+        wait(fresh, 2)
+        assert wait(a, 3)[4:36] == fresh[2]
+        billed = register(stack, 'billed', 20)
+        frame(billed[0])
+        assert packet(billed[0]) == b''
+        legacy, ip = login(port, key('legacy'))
+        with legacy:
+            assert ip == '10.77.0.21'
+            message = udp('10.77.0.20', ip, b'metered')
+            frame(billed[0], message)
+            assert packet(legacy) == message
+            frame(billed[0])
+            assert packet(billed[0]) == b''
+    print('PASS device proofs, accounts, revocation, stable reconnect, gateway-only billing and v1 compatibility')
+
+
+def native_pair(directory, settings):
+    """Called only inside the private network namespace created below."""
+    def run(*args):
+        subprocess.run(args, check=True, timeout=6)
+
+    def wait(path, text, proc, count=1):
+        for _ in range(140):
+            if path.read_text().count(text) >= count:
+                return
+            assert proc.poll() is None, path.read_text()
+            time.sleep(.1)
+        raise AssertionError((text, path.read_text()))
+
+    def stop(child):
+        if child.poll() is None:
+            child.terminate()
+        child.wait(timeout=5)
+
+    with contextlib.ExitStack() as stack:
+        Path('/proc/sys/net/ipv4/ip_forward').write_text('1')
+        peers = []
+        for idx, name in enumerate(('left', 'right')):
+            ns = subprocess.Popen(['unshare', '--net', 'sleep', '100'])
+            stack.callback(stop, ns)
+            pid = str(ns.pid)
+            for _ in range(100):
+                if os.readlink('/proc/self/ns/net') != os.readlink(f'/proc/{pid}/ns/net'):
+                    break
+                time.sleep(.01)
+            else:
+                raise AssertionError('could not isolate peer')
+            inside = ['nsenter', '-t', pid, '-n']
+            link = 'wire' + str(idx)
+            router = f'192.0.2.{idx*4+1}'
+            ip = f'192.0.2.{idx*4+2}'
+            run('ip', 'link', 'add', link, 'type', 'veth', 'peer', 'name', 'uplink', 'netns', pid)
+            run('ip', 'addr', 'add', router+'/30', 'dev', link)
+            run('ip', 'link', 'set', link, 'up')
+            run(*inside, 'ip', 'link', 'set', 'lo', 'up')
+            run(*inside, 'ip', 'addr', 'add', ip+'/30', 'dev', 'uplink')
+            run(*inside, 'ip', 'link', 'set', 'uplink', 'up')
+            run(*inside, 'ip', 'route', 'add', 'default', 'via', router)
+            config = directory / (name + '.json')
+            config.write_text(json.dumps(dict(**settings, host='192.0.2.1', token_file=name, direct=True)))
+            log = directory / (name + '.log')
+            proc = subprocess.Popen([*inside, BIN, 'vnet', 'join', config],
+                                    stdout=stack.enter_context(log.open('wb')), stderr=subprocess.STDOUT)
+            stack.callback(stop, proc)
+            peers.append((inside, ip, log, proc))
+        for _, _, log, proc in peers:
+            wait(log, 'via WireGuard', proc)
+        def ping():
+            run(*peers[0][0], 'ping', '-c', '2', '-W', '1', '10.77.0.21')
+        ping()
+        for i, (inside, _, _, _) in enumerate(peers):
+            run(*inside, 'ip', 'route', 'add', 'blackhole', peers[1-i][1]+'/32')
+        for _, _, log, proc in peers:
+            wait(log, 'via gateway', proc)
+        ping()
+        for i, (inside, _, _, _) in enumerate(peers):
+            run(*inside, 'ip', 'route', 'del', 'blackhole', peers[1-i][1]+'/32')
+        for _, _, log, proc in peers:
+            wait(log, 'via WireGuard', proc, 2)
+        ping()
+    print('PASS native WireGuard paths, packet loss fallback and recovery')
+
+
 def main(directory):
     with socket.socket() as temp:
         temp.bind((HOST, 0))
@@ -188,8 +323,13 @@ def main(directory):
     for name, token in tokens.items():
         (directory / name).write_bytes(token + b'\n')
         accounts.append(dict(id=name, token_file=name, capacity=2))
+    accounts.extend([fixed(directory, ['phone','pc'], 'fixed'), fixed(directory, ['other'], 'foreign'),
+                     fixed(directory, ['billed','legacy'], 'paid', metered=True),
+                     fixed(directory, ['left','right'], 'native-pair')])
     server = dict(**common, accounts=accounts, certificate_file=str(TLS / 'example.pem'),
                   key_file=str(TLS / 'example.key'))
+    if '--tun' in sys.argv:
+        server['host'] = '0.0.0.0'
     with start(directory, 'serve', server) as proc:
         for _ in range(100):
             assert proc.poll() is None
@@ -199,11 +339,14 @@ def main(directory):
             except ConnectionRefusedError:
                 time.sleep(.05)
         test_hub(port, tokens['alice'], tokens['bob'])
+        discovery(directory, port)
         if '--expiry' in sys.argv:
             expiry(port, tokens['idle'])
         if '--tun' in sys.argv:
             native(directory, dict(**common, server_name='localhost', ca_file=str(TLS / 'example-ca.pem'),
                                    token_file='native'), tokens['native'])
+            native_pair(directory, dict(port=port, subnet=NETWORK, server_name='localhost',
+                                        ca_file=str(TLS / 'example-ca.pem')))
 
 
 if __name__ == '__main__':

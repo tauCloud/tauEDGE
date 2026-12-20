@@ -21,11 +21,19 @@ namespace net = services::vnet;
 namespace crypto = pace::crypto;
 using std::filesystem::path;
 
+struct device
+{
+    std::string id, token_file, revoked_file;
+    unsigned host = 0;
+};
+
 struct account
 {
     std::string id;
     std::string token_file;
     unsigned capacity = 0;
+    std::vector<device> devices;
+    bool direct = false, gateway_metered = false;
 };
 
 struct server
@@ -46,6 +54,7 @@ struct client
     std::string server_name;
     std::string ca_file;
     std::string token_file;
+    bool direct = false;
 };
 
 std::string read(const path& dir, const std::string& file)
@@ -132,7 +141,31 @@ int vnet(std::span<char*> args)
         std::vector<net::membership> accounts;
         for (const auto& user : cfg.accounts)
         {
-            accounts.push_back({user.id, token(dir, user.token_file), user.capacity});
+            net::membership entry{user.id, {}, user.capacity};
+            if (!user.token_file.empty())
+            {
+                entry.token = token(dir, user.token_file);
+            }
+            entry.direct = user.direct;
+            entry.gateway_metered = user.gateway_metered;
+            for (auto& fixed : user.devices)
+            {
+                net::credential identity{fixed.id, token(dir, fixed.token_file), fixed.host, {}};
+                if (!fixed.revoked_file.empty())
+                {
+                    if (fixed.revoked_file.contains('\0'))
+                    {
+                        throw std::invalid_argument("invalid revocation marker");
+                    }
+                    identity.revoked = [marker = dir / fixed.revoked_file]()
+                    {
+                        std::error_code ec;
+                        return std::filesystem::exists(marker, ec) || bool(ec);
+                    };
+                }
+                entry.devices.push_back(std::move(identity));
+            }
+            accounts.push_back(std::move(entry));
         }
         run(net::serve(opts, accounts));
     }
@@ -148,6 +181,7 @@ int vnet(std::span<char*> args)
         {
             pace::tls::load_verify_pem(opts.tls, read(dir, cfg.ca_file));
         }
+        opts.direct = cfg.direct;
         const auto secret = token(dir, cfg.token_file);
         run(net::join(opts, cfg.server_name, secret));
     }

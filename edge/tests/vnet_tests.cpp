@@ -1,3 +1,4 @@
+#include <pace/runtime.hpp>
 #include "config_test_support.hpp"
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 
 #include <doctest/doctest.h>
 #include <edge/services/vnet/addressing.hpp>
+#include <edge/services/vnet/direct.hpp>
 #include <edge/services/vnet/leases.hpp>
 #include <edge/services/vnet/switch.hpp>
 #include <tau/tun/packet.hpp>
@@ -548,4 +550,65 @@ TEST_CASE("node egress needs an explicit private grant for upstream networks")
     CHECK(table.node_egress(0, udp(remote, phone4), true));
     CHECK_FALSE(table.node_egress(0, udp(phone4, ip_address::v4(10, 77, 2, 12)), false));
     CHECK_FALSE(table.node_egress(1, udp(laptop4, remote), false));
+}
+
+TEST_CASE("vnet: WireGuard direct paths require current grants and the authorized inner source")
+{
+    using namespace tau::edge::services::vnet;
+    using namespace std::chrono_literals;
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            const auto a = ip_address::v4(10, 77, 0, 11);
+            const auto b = ip_address::v4(10, 77, 0, 12);
+            direct_paths left(a, {"127.0.0.1", 1}, "127.0.0.1");
+            direct_paths right(b, {"127.0.0.1", 1}, "127.0.0.1");
+            auto public_key = [](const direct_paths& item)
+            {
+                peer_key key;
+                auto data = item.registration();
+                std::copy(data.begin() + 1, data.end(), key.begin());
+                return key;
+            };
+            auto payload = udp(a, b);
+            auto reply = udp(b, a);
+            REQUIRE_FALSE(co_await left.send(payload));
+            auto to_right = grant(12, right.endpoint(), public_key(right));
+            auto to_left = grant(11, left.endpoint(), public_key(left));
+            co_await left.update(to_right);
+            co_await right.update(to_left);
+            packet received, returned;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(left.receive([&](packet_view bytes)
+                                                   { returned.assign(bytes.begin(), bytes.end()); }));
+                    (void)group.spawn(right.receive([&](packet_view bytes)
+                                                    { received.assign(bytes.begin(), bytes.end()); }));
+                    (void)group.spawn(left.maintain());
+                    (void)group.spawn(right.maintain());
+                    for (unsigned i = 0; i < 100 && received.empty(); ++i)
+                    {
+                        co_await pace::sleep_for(40ms);
+                        (void)co_await left.send(payload);
+                    }
+                    REQUIRE(received == payload);
+                    REQUIRE(co_await right.send(reply));
+                    for (unsigned i = 0; i < 50 && returned.empty(); ++i)
+                    {
+                        co_await pace::sleep_for(10ms);
+                    }
+                    CHECK(returned == reply);
+                    auto forged = udp(phone4, b);
+                    CHECK_FALSE(co_await left.send(forged));
+                    packet revoke{std::byte(control::withdraw), std::byte{12}};
+                    co_await left.update(revoke);
+                    CHECK_FALSE(co_await left.send(payload));
+                    co_await left.update(to_right);
+                    CHECK_FALSE(co_await left.send(payload));
+                    group.cancel();
+                }
+            );
+        }
+    );
 }
