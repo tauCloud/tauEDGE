@@ -50,7 +50,8 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux
+          sudo systemctl mask --runtime coturn.service
+          sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux coturn nftables
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
@@ -59,6 +60,10 @@ jobs:
         run: xmake f -m debug -y -vD ${{ matrix.toolchain }}
       - name: Build
         run: xmake build -a -y
+      - name: ICE fallback through coturn (isolated network namespace)
+        if: runner.os == 'Linux'
+        timeout-minutes: 2
+        run: bash scripts/e2e_peer_turn.sh "$(find build -type f -name tauedge_core_tests -print -quit)"
       - name: WireGuard kernel peers (isolated Linux network namespaces)
         if: runner.os == 'Linux'
         timeout-minutes: 2

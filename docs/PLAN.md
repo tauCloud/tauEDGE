@@ -626,6 +626,8 @@ tauEDGE/
 
 **M14** 在 `tau_transfer` 封装单对端数据报。由上层经认证信令交换每代独立凭据和经授权的候选，限制数量、地址范围和有效期。每个 UDP socket 只有一个读者，收集和建连沿用同一映射。区分直连、TURN 与业务中继，连接超时才按策略回退，取消、身份或策略失败立即终止。运行中失效需重新协商并淘汰旧代。ICE 不提供业务加密，调用方仅传输受保护的数据。
 
+[peer_path](../libs/tau_transfer/README.md#peer-paths) 在建连前检查信令中的候选，建连后再次核验实际对端。PACE 1.3.0 可能先回复通过认证的新映射，详见 [#71](https://github.com/TabNahida/PACE/issues/71)。要求所有检查包都受白名单约束时仍走受控中继。Linux CI [隔离测试](../scripts/e2e_peer_turn.sh) 阻断直连，要求 coturn 实际承载双向流量。
+
 **M15** 在 `tau_proxy` 对接官方 Realms 会合与打洞流程。复用已建立的 UDP 路径承载 QUIC，保留证书校验、SNI 和 Hysteria 认证。会合凭据独立配置。用自建会合服务及官方两端验证重连、失败和普通模式回归。
 
 **M16** 先实现 STCP 注册与 Visitor 鉴权，再对接 frp 原生 NatHole 协商、XTCP 打洞与 QUIC。官方线协议优先，不能把 ICE 当成 frp 或 Realms 握手。仅允许在显式配置且获授权时因直连超时回退到 STCP，禁止鉴权失败后降级。保留 tcp/udp/http/https 回归。
