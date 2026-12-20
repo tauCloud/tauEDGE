@@ -31,6 +31,9 @@ add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
 add_requires("pace 1.3.0", {configs = {
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
+    -- Limit automatic inlining in the dependency only. MSVC 14.52 fails to lower the
+    -- reverse proxy coroutine at /O2 /Ob2 with C4737 (TabNahida/PACE#72).
+    cxxflags = is_plat("windows") and "/Ob1" or nil,
     tls = true, crypto = "openssl", certificate_compression = "brotli",
     quic = true,
     http2 = true, http3 = true, websocket = true,
