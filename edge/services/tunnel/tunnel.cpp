@@ -94,9 +94,10 @@ pace::tls::config configure(const options& settings)
         }
         for (auto& value : settings.allow)
         {
-            if (!tau::tun::ip_prefix::parse(value))
+            if (auto prefix = tau::tun::ip_prefix::parse(value);
+                !prefix || (settings.xtcp_random_ports && (prefix->address.size() != 4 || prefix->length != 32)))
             {
-                throw std::invalid_argument("frp: invalid allow CIDR");
+                throw std::invalid_argument("frp: invalid allow CIDR (random ports require exact IPv4 addresses)");
             }
         }
     }

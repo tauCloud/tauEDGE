@@ -173,6 +173,7 @@ struct access
 {
     access(options& settings, pace::tls::config config)
         : tls(std::move(config))
+        , random_ports(settings.xtcp_random_ports)
     {
         secret.assign(pace::as_bytes(settings.secret));
         crypto::erase(std::as_writable_bytes(std::span(settings.secret)));
@@ -193,6 +194,7 @@ struct access
     }
 
     pace::tls::config tls;
+    bool random_ports;
     crypto::secret_buffer token, secret;
     pace::cancellation_source revoked;
 };
@@ -223,6 +225,7 @@ struct registration
     }
 
     std::string id;
+    std::string control_ip;
     pace::channel<frp::message> outgoing;
     std::list<pending*> requests;
     pace::cancellation_source revoked;
@@ -296,6 +299,7 @@ struct frp_service::state
         fallback = settings.fallback;
         if (network == "xtcp" && !settings.server)
         {
+            direct_options.random_ports = settings.xtcp_random_ports;
             direct_options.bind = settings.bind;
             direct_options.allow = settings.allow;
             direct_options.stun = settings.stun;
@@ -396,6 +400,10 @@ struct frp_service::state
             );
             auto client = co_await ticket.receive();
             require(active == publisher && ready && client.proxy_name == tag);
+            auto client_nat = xtcp::varies(client, publisher->control_ip);
+            auto visitor_nat = xtcp::varies(request, visitor.control_ip);
+            const bool random = identity->random_ports && client_nat && visitor_nat && *client_nat != *visitor_nat;
+            // The changing side sends from its mapped port. The stable side opens extra sockets.
             auto response = [&](const auto& dest, const auto& peer, bool sender)
             {
                 xtcp::signal reply;
@@ -406,10 +414,25 @@ struct frp_service::state
                 reply.assisted_addrs = peer.assisted_addrs;
                 reply.detect_behavior.role = sender ? "sender" : "receiver";
                 reply.detect_behavior.send_delay_ms = sender ? 100 : 0;
+                if (random)
+                {
+                    auto& behavior = reply.detect_behavior;
+                    behavior.mode = 2;
+                    behavior.read_timeout = 20000;
+                    if (sender)
+                    {
+                        behavior.send_random_ports = 1000;
+                        behavior.send_delay_ms = 500;
+                    }
+                    else
+                    {
+                        behavior.listen_random_ports = 256;
+                    }
+                }
                 return xtcp::encode(type::hole_response, reply);
             };
-            publisher->send(response(client, request, false));
-            visitor.send(response(request, client, true));
+            publisher->send(response(client, request, random && *client_nat));
+            visitor.send(response(request, client, !random || *visitor_nat));
         }
         catch (const std::system_error&)
         {
@@ -682,11 +705,17 @@ struct frp_service::state
         );
     }
 
-    task<void> handle_control(frp::channel& channel, const access& credentials, frp::yamux* session)
+    task<void> handle_control(
+        frp::channel& channel,
+        const access& credentials,
+        frp::yamux* session,
+        const std::string& control_ip
+    )
     {
         const bool priv = network == "stcp" || network == "xtcp";
         require(priv || !active);
         auto control = std::make_shared<registration>(io);
+        control->control_ip = control_ip;
         controls.emplace(control->id, control);
         if (!priv)
         {
@@ -782,7 +811,13 @@ struct frp_service::state
         );
     }
 
-    task<void> accept_first(wire stream, const access& credentials, pace::deadline first, frp::yamux* session)
+    task<void> accept_first(
+        wire stream,
+        const access& credentials,
+        pace::deadline first,
+        frp::yamux* session,
+        const std::string& control_ip
+    )
     {
         frp::channel channel(stream);
         auto frame = co_await pace::with_deadline(first, channel.read());
@@ -798,11 +833,12 @@ struct frp_service::state
         }
         require(frame.code == type::login && credentials.authentic(parse(frame)));
         credentials.revoked.token().throw_if_cancelled();
-        co_await handle_control(channel, credentials, session);
+        co_await handle_control(channel, credentials, session, control_ip);
     }
 
     task<void> accept_peer(tcp incoming, const access& credentials)
     {
+        const auto control_ip = incoming.remote_endpoint().address;
         const auto first = pace::deadline::after(timeout);
         std::array<std::byte, 1> prefix{};
         co_await pace::with_deadline(first, pace::read_exact(incoming, prefix));
@@ -813,7 +849,7 @@ struct frp_service::state
         co_await pace::with_deadline(first, stream.handshake());
         if (!tcp_mux)
         {
-            co_await accept_first(std::move(stream), credentials, first, nullptr);
+            co_await accept_first(std::move(stream), credentials, first, nullptr, control_ip);
             co_return;
         }
         frp::yamux session(std::move(stream), frp::yamux::role::server);
@@ -822,7 +858,7 @@ struct frp_service::state
             {
                 (void)group.spawn(session.run());
                 auto control = co_await pace::with_deadline(first, session.accept());
-                co_await accept_first(std::move(control), credentials, first, &session);
+                co_await accept_first(std::move(control), credentials, first, &session, control_ip);
                 group.cancel();
             }
         );
@@ -1129,8 +1165,8 @@ std::function<void()> frp_service::prepare_update(options next, pace::tls::confi
     }
     auto fresh = std::make_shared<access>(next, std::move(tls));
     const auto& old = state_->identity;
-    if (fresh->tls.identity->chain() == old->tls.identity->chain() && fresh->secret == old->secret
-        && crypto::constant_time_equal(fresh->token, old->token))
+    if (fresh->tls.identity->chain() == old->tls.identity->chain() && fresh->random_ports == old->random_ports
+        && fresh->secret == old->secret && crypto::constant_time_equal(fresh->token, old->token))
     {
         return {};
     }

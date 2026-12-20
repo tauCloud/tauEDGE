@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v5）
 
 > tauEDGE 是部署在边缘节点上的 Gateway。最小节点只需要监听端口、应用路由规则、把连接和数据报转给上游。
-> C++23 · xmake · PACE 1.3.0 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.3.1 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是可独立部署的转发节点。** 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)均有可运行的验收测试。各阶段状态见 [§14](#14-里程碑)。
 
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.3.0）
+## 2. PACE 能力核对（1.3.1）
 
 ### 2.1 已提 issue 的状态
 
@@ -88,7 +88,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 原生 DNS：DoT/DoH/DoQ、HTTPS/SVCB 记录 | 上游解析 |
 | `relay`、`channel`、`snapshot`、`on`、`shard_for`、`file_watch`、信号、`wait_handle`、TUN fd 就绪、socket 选项 | 转发热路径、热替换、TUN、防路由回环 |
 
-### 2.3 PACE 1.3.0 与节点的分工
+### 2.3 PACE 1.3.1 与节点的分工
 
 - [#67](https://github.com/TabNahida/PACE/issues/67) 的 `http_connect` 处理附加请求头、Basic、最终状态与预读数据。节点选择出站、建立 TLS，并转换拒绝原因。
 - [#68](https://github.com/TabNahida/PACE/issues/68) 的 `udp_association` 管理控制连接、分片与中继。节点通过指定路径发送，域名中继由该路径验证完整来源，禁止仅凭端口接收。无法核验来源的链式出站需使用数字中继地址。入站保留控制对端限制。
@@ -587,7 +587,7 @@ tauEDGE/
 | M10 ✅ | tauTransfer 与统一会话 | [传输契约和能力声明](../libs/tau_transfer/README.md)、连接与业务会话 ID、统一 IP 包回调。精简构建、分层和代理互通纳入回归 |
 | M11 ✅ | 服务端分级路由 | 账号命名表、跨 Gateway 的 AnyTLS 转发和 [Linux WireGuard、XFRM 出口](NETWORKS.md)。[隔离网络测试](../scripts/e2e_vpn_outbound.sh)验证 TCP、UDP、错误接口和断链 |
 | M12 ✅ | 动态或持久的虚拟网络 | [动态 VNet](../scripts/e2e_vnet.py)和[持久设备](ENROLLMENT.md)覆盖双向互访、账号隔离、断线回收、重连与单入口多网段订阅 |
-| M13 ✅ | PACE 1.3.0 与代理清理 | 替换 §2.3 四处实现。验证两种构建、认证与错误映射、UDP 来源校验、半关闭和协议互通 |
+| M13 ✅ | PACE 1.3.1 与代理清理 | 替换 §2.3 四处实现。验证两种构建、认证与错误映射、UDP 来源校验、半关闭和协议互通 |
 | M14 ✅ | tauTransfer 直连与中继路径 | PACE ICE/STUN、可选 TURN、可信候选、超时回退、取消与重启。回环验证双向传输和失败路径 |
 | M15 ✅ | Hysteria 2 Realms | 官方客户端和服务端分别与 tauEDGE 互通，覆盖 TCP、UDP、错误凭据和 NAT 映射保持 |
 | M16 ✅ | frp 私有访问 | STCP、XTCP、Visitor 与失败回退。两端分别与官方 frpc/frps 验证授权、直连及中继 |
@@ -622,15 +622,15 @@ tauEDGE/
 
 ### 14.3 P2P 分阶段交付
 
-**M13** 按 [1.3 迁移说明](https://github.com/TabNahida/PACE/blob/v1.3.0/docs/migration/1.2-to-1.3.zh.md) 全量重编。保留已有代理和网关配置，CONNECT 的授权、路由和分帧头由 PACE 管理。
+**M13** 按 [1.3 迁移说明](https://github.com/TabNahida/PACE/blob/v1.3.1/docs/migration/1.2-to-1.3.zh.md) 全量重编。保留已有代理和网关配置，CONNECT 的授权、路由和分帧头由 PACE 管理。
 
 **M14** 在 `tau_transfer` 封装单对端数据报。由上层经认证信令交换每代独立凭据和经授权的候选，限制数量、地址范围和有效期。每个 UDP socket 只有一个读者，收集和建连沿用同一映射。区分直连、TURN 与业务中继，连接超时才按策略回退，取消、身份或策略失败立即终止。运行中失效需重新协商并淘汰旧代。ICE 不提供业务加密，调用方仅传输受保护的数据。
 
-[peer_path](../libs/tau_transfer/README.md#peer-paths) 在建连前检查信令中的候选，建连后再次核验实际对端。PACE 1.3.0 可能先回复通过认证的新映射，详见 [#71](https://github.com/TabNahida/PACE/issues/71)。要求所有检查包都受白名单约束时仍走受控中继。Linux CI [隔离测试](../scripts/e2e_peer_turn.sh) 阻断直连，要求 coturn 实际承载双向流量。
+[peer_path](../libs/tau_transfer/README.md#peer-paths) 在建连前检查信令中的候选，建连后再次核验实际对端。[PACE #71](https://github.com/TabNahida/PACE/issues/71) 已解决，每代 ICE 与 TURN 协商均在检查、回复和提名前过滤实际对端。Linux CI [隔离测试](../scripts/e2e_peer_turn.sh) 阻断直连，要求 coturn 实际承载双向流量。
 
-**M15** [Realms v1](REALMS.md) 已接入注册、心跳、事件流、候选过滤、打洞和同端口 QUIC。[回环互通](../scripts/e2e_realms.py) 用官方 2.14.0 客户端和服务端验证 TCP、UDP、错误令牌和重新注册。通过 STUN 保持已有映射，运行中重新发现变化的映射跟踪 [PACE #73](https://github.com/TabNahida/PACE/issues/73)。
+**M15** [Realms v1](REALMS.md) 已接入注册、心跳、事件流、候选过滤、打洞和同端口 QUIC。[回环互通](../scripts/e2e_realms.py) 用官方 2.14.0 客户端和服务端验证 TCP、UDP、错误令牌和重新注册。[PACE #73](https://github.com/TabNahida/PACE/issues/73) 已解决，复用同一 UDP 读取循环刷新 STUN 映射，验证 QUIC 会话存续期间的地址替换。
 
-**M16** [frp 私有访问](FRP.md#私有访问) 支持 STCP、Visitor、原生 NatHole 和 XTCP QUIC。官方 0.72.1 与 tauEDGE 轮换三个角色。新增 9 项覆盖正常访问、错误密钥和显式 STCP 超时回退，保留 45 项原有回归。仅尝试获准的具体候选。
+**M16** [frp 私有访问](FRP.md#私有访问) 支持 STCP、Visitor、原生 NatHole 和 XTCP QUIC。官方 0.72.1 与 tauEDGE 轮换三个角色。新增 9 项覆盖正常访问、错误密钥和显式 STCP 超时回退，保留 45 项原有回归。默认使用固定候选，可显式启用受限的随机打洞。三端回环验证映射变化、协商与 QUIC 转发，单测验证辅助端口胜出和取消回收。
 
 **M17** [VNet 设备直连](NETWORKS.md#设备直连) 使用独立设备令牌、固定租约、同账号候选授权和 WireGuard。支持撤销、动态回退、恢复、旧客户端与强制网关计费。网关实测与端侧报告分别记录。[验证脚本](../scripts/e2e_vnet.py) 在隔离 Linux 网络中加入两台原生 TUN 设备并中断、恢复直连。
 
@@ -643,5 +643,5 @@ tauEDGE/
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.3.0。Windows 的 MSVC 14.52 在 C++23 下编译反代协程再次报 C4737，见 [PACE #72](https://github.com/TabNahida/PACE/issues/72)。Windows CI 固定使用镜像自带的 `--vs_toolset=14.44`，保留 C++23、`/MD` 和 release 优化。上游修复后复测默认工具集。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.3.1。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。

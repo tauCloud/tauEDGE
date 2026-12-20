@@ -85,6 +85,7 @@ struct tunnel_config
     std::string secret_file, bind, fallback;
     std::vector<std::string> stun, allow;
     bool xtcp_native_tls = false;
+    bool xtcp_random_ports = false;
 
     friend bool operator==(const tunnel_config&, const tunnel_config&) = default;
 };

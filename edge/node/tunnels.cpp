@@ -62,6 +62,7 @@ tunnel::options options_of(const config::tunnel_config& config)
     options.bind = config.bind;
     options.allow = config.allow;
     options.xtcp_native_tls = config.xtcp_native_tls;
+    options.xtcp_random_ports = config.xtcp_random_ports;
     for (auto& value : config.stun)
     {
         options.stun.push_back(address(value));

@@ -597,6 +597,12 @@ class Stun(socketserver.BaseRequestHandler):
         if len(query) < 20 or query[4:8] != bytes.fromhex("2112a442"):
             return
         ip, port = self.client_address
+        if self.server.remap:
+            # The visitor gathers first. Only its second STUN observation changes.
+            if self.server.visitor is None:
+                self.server.visitor = port
+            if self.server.visitor == port:
+                port = self.server.remap
         if self.server.blackhole:
             port = self.server.blackhole
         address = struct.unpack("!I", socket.inet_aton(ip))[0]
@@ -620,7 +626,8 @@ def private_case(binary, frp, root, network, edge, tcp, stun, failure):
             sk = visitor_key if role == "visitor" else secret
             (root / role).write_text(sk)
             local = tcp if role == "client" else port
-            if role == edge:
+            use_edge = role == edge or edge == "all"
+            if use_edge:
                 text = f"""[node]
 id = "private"
 services = ["tunnel"]
@@ -636,13 +643,15 @@ token_file = "token"
 secret_file = "{role}"
 tcp_mux = true
 """
+                if edge == "all":
+                    text += 'xtcp_random_ports=true\n'
                 if role == "server" or (role == "client" and network == "xtcp"):
                     text += 'certificate_path="example.pem"\nkey_path="example.key"\n'
                 if role != "server":
                     text += f'local="{HOST}:{local}"\nca_file="example-ca.pem"\nserver_name="localhost"\n'
                     if network == "xtcp":
                         text += f'bind="{HOST}"\nallow=["{HOST}"]\nstun=["{HOST}:{stun[0]}","{HOST}:{stun[1]}"]\n'
-                        if role == "visitor":
+                        if role == "visitor" and edge != "all":
                             text += 'xtcp_native_tls=true\nfallback="backup"\n'
             else:
                 text = f"""auth.method = "token"
@@ -695,12 +704,12 @@ bindPort = {port}
                         if network == "xtcp":
                             text += 'protocol = "quic"\n'
             (root / f"{role}.toml").write_text(text)
-            executable = binary if role == edge else frp / ("frps" if role == "server" else "frpc")
-            peers.append(stack.enter_context(process(executable, root, role, role == edge)))
+            executable = binary if use_edge else frp / ("frps" if role == "server" else "frpc")
+            peers.append(stack.enter_context(process(executable, root, role, use_edge)))
             if role == "server":
-                wait_log(root, role, "started reverse tunnel" if edge == role else "frps started", *peers)
+                wait_log(root, role, "started reverse tunnel" if use_edge else "frps started", *peers)
             if role == "client":
-                wait_log(root, role, "service registered" if edge == role else "start proxy success", *peers)
+                wait_log(root, role, "service registered" if use_edge else "start proxy success", *peers)
         time.sleep(.45)
         assert all(p.poll() is None for p in peers)
         with socket.create_connection((HOST, port), timeout=18) as visitor:
@@ -712,6 +721,9 @@ bindPort = {port}
                     pass
             else:
                 exchange_tcp(visitor, secrets.token_bytes(32768))
+        if edge == "all":
+            assert "negotiated random ports as sender" in (root / "visitor.log").read_text()
+            assert "negotiated random ports as receiver" in (root / "client.log").read_text()
         if network == "xtcp" and edge == "visitor":
             log = (root / "visitor.log").read_text()
             assert ("punch timed out" in log) == (failure == "timeout")
@@ -733,12 +745,17 @@ def private_cases(binary, frp):
         for service in [echo, *servers]:
             threading.Thread(target=service.serve_forever, daemon=True).start()
         for network in ("stcp", "xtcp"):
-            for edge in ("server", "client", "visitor"):
+            roles = ["server", "client", "visitor"]
+            if network == "xtcp":
+                roles.append("all")
+            for edge in roles:
                 cases = [None, "secret"] if edge == "visitor" else [None]
                 if edge == "visitor" and network == "xtcp":
                     cases.append("timeout")
                 for failure in cases:
                     for server in servers:
+                        server.visitor = None
+                        server.remap = blackhole.getsockname()[1] if edge == "all" and server == servers[1] else None
                         server.blackhole = blackhole.getsockname()[1] if failure == "timeout" else None
                     with tempfile.TemporaryDirectory() as directory:
                         root = Path(directory)

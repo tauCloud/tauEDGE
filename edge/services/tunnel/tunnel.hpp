@@ -41,6 +41,7 @@ struct options
     std::vector<target> stun;
     std::vector<std::string> allow;
     bool xtcp_native_tls = false;
+    bool xtcp_random_ports = false;
 };
 
 /// Validate addresses, credentials and trust configuration without opening a socket.

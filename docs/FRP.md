@@ -135,7 +135,7 @@ local = "127.0.0.1:18080"
 - 发布端改用 `role = "client"`，`local` 指向实际回环服务，不配 `remote_port`。
 - 服务端改用 `role = "server"`，删除 `local` 和 `server_name`，配置 `certificate_path`、`key_path`。仅在签名和登录会话均有效时转发 STCP。
 
-使用 XTCP 时三端都改成 `network = "xtcp"`，发布端与访问端再添加以下字段。使用两个 STUN 地址观察同一 UDP 端口。只向明确允许的 IPv4 候选发送 frp NatHoleSid，打洞成功后在原端口使用 ALPN `frp` 建立 QUIC。当前仅尝试明确的映射和辅助地址，不进行随机端口探测。
+使用 XTCP 时三端都改成 `network = "xtcp"`，发布端与访问端再添加以下字段。使用两个 STUN 地址观察同一 UDP 端口。只向明确允许的 IPv4 候选发送 frp NatHoleSid，打洞成功后在原端口使用 ALPN `frp` 建立 QUIC。默认仅尝试明确的映射和辅助地址。
 
 ```toml
 bind = "192.0.2.10"
@@ -147,4 +147,17 @@ tauEDGE 发布端还需提供 QUIC 的 `certificate_path` 和 `key_path`，访�
 
 访问端可设置 `fallback = "desktop-backup"`。需要在同一 frps 上另行发布此 STCP 服务，使用相同的访问密钥。只有已获授权、候选符合策略且 UDP 打洞超时才重新发起 STCP 鉴权。控制失败、凭据错误和 QUIC 证书错误均不降级。tauEDGE 每个服务独占控制端口，多标签回退使用官方 frps。
 
-用 `scripts/e2e_frp.py <tauedge> <frp目录> --private` 验证与官方 0.72.1 的互通，包括三种角色、错误访问密钥和 UDP 黑洞回退。
+### XTCP 随机端口打洞
+
+需要应对 NAT 按目的地改变端口的情况时，给三端对应的 `[[tunnel]]` 添加 `xtcp_random_ports = true`。使用官方 frps 时，由它决定打洞方式。tauEDGE 发布端和访问端必须把 `allow` 收窄到逐个授权的对端 IPv4 地址或 `/32`。示例只允许一个对端，替换为对端实际的公网地址。
+
+```toml
+xtcp_random_ports = true
+allow = ["198.51.100.7"]
+```
+
+tauEDGE 控制端验证访问签名后，核对两端各自的两次 STUN 观测和 TLS 控制连接来源。如果只有一侧的映射端口变化，安排这一侧发送，映射稳定的一侧增加临时监听。其余情况仍使用固定候选。双方均不接受未配置的 IP，随机端口只用于已授权映射的 NatHoleSid 交换，辅助地址不参与扩展。
+
+每次最多向同一映射 IP 尝试 1000 个随机端口，间隔至少 15 毫秒。每个服务最多同时进行 4 次扩展协商，共用 256 个额外监听名额。只接受会话标识匹配的加密打洞消息，选定后关闭其他套接字，在胜出的原端口上启动 QUIC。地址限制、资源上限或错误凭据导致的失败不会触发 STCP 降级。两端均为严格 NAT 时仍可能超时。
+
+用 `scripts/e2e_frp.py <tauedge> <frp目录> --private` 验证与官方 0.72.1 的互通，包括三种角色、错误访问密钥和 UDP 黑洞回退。另有三端均为 tauEDGE 的模拟映射变化测试。
