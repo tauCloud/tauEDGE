@@ -92,7 +92,7 @@ routes = [{ host = "home.example", target = "127.0.0.1:18081" }]
 
 1. 每项服务使用独立的 TLS 端点、标签和随机令牌。服务端只允许一个活动注册。客户端的 `tag` 必须匹配完整代理名。令牌为单行 32 至 4096 字节。部署时换成私有证书和随机令牌，客户端校验证书链及名称。双方时钟偏差应在 30 秒以内。frp v1 兼容认证只在 TLS 内使用，心跳和工作连接也要启用令牌校验。
 2. 本机回环端口可由同机其他进程访问。请限制主机访问并在应用层校验访客身份。客户端不提供任意目标，服务端不根据申请动态开放公网端口。修改同路径的令牌或证书后在 POSIX 上发送 SIGHUP，成功轮换会撤销旧连接。更改监听地址或协议时如需复用同一端口，应先释放旧绑定。
-3. 当前使用 TLS 1.3 上的 frp v1，按需创建工作连接。不开启 `pool_size`、代理层额外加密或压缩。暂不支持 OIDC、分组、通配域名、frp HTTP 认证、头改写、服务端带宽限制、KCP、QUIC、WebSocket 或 v2。
+3. 当前使用 TLS 1.3 上的 frp v1，按需创建工作连接。不开启 `pool_size`、代理层额外加密或压缩。暂不支持 OIDC、分组、通配域名、frp HTTP 认证、头改写、服务端带宽限制、KCP、QUIC 控制连接、WebSocket 或 v2。
 4. [双向互通脚本](../scripts/e2e_frp.py)使用回环端口和临时令牌。准备官方 frpc 和 frps 后运行 `python3 -I scripts/e2e_frp.py /path/to/tauedge /path/to/frp-bin`。脚本覆盖复用和非复用模式，验证并发大流量传输、证书和令牌错误、拒绝越权端口与域名、Host 和 SNI 路由，以及不受支持的配置。追加 `--keepalive` 可单独验证空闲 95 秒后旧流仍能通信且能建立新流。`scripts/e2e_tunnel.py` 另验证两个 tauEDGE 进程的活动连接撤销和重新注册。
 
 ### 复用压力测试
@@ -112,3 +112,39 @@ python3 -I scripts/e2e_frp.py /path/to/tauedge /path/to/frp-bin --stress 30
 | 复用 | 三条并发 TCP 流各自回显超过 6 MiB，关闭一路后旧流和新流仍可通信。三路 UDP 保持来源和报文边界。HTTP、HTTPS 根据域名路由。TCP 登录令牌错误被拒绝 | 已包含在双向场景中 |
 | 复用背压与重连 | 暂停一条 TCP 流的源服务读取，直到访客发送阻塞。确认同一 TLS 连接上的另一条旧流和新建流仍可回显，再恢复读取并逐字节核对积压数据。随后切断底层 TCP 连接，验证两条旧流终止、原进程自动重新注册且新访客能收到回包 | 已包含在双向场景中 |
 | 非复用 | TCP、UDP、HTTP、HTTPS 正常收发。TCP 和 UDP 分别测试错误证书名、错误 CA、无效令牌和越权端口 | TCP 和 UDP 拒绝额外加密、压缩和服务端限速。HTTP 和 HTTPS 拒绝越权域名。HTTP 拒绝附加认证配置 |
+
+## 私有访问
+
+完整版支持 frp v1 的 `stcp` 与 `xtcp`。每个私有服务使用一个独立的 TLS 控制端口，三端的 `tag` 都是发布名。控制令牌与 `secret_file` 的内容必须不同，各为 32 至 4096 字节的单行文本。官方 frpc 使用相同的 `secretKey`，访问端用 `serverName` 指定发布名。仅支持默认用户，不启用额外压缩或流加密。
+
+```toml
+[[tunnel]]
+protocol = "frp"
+role = "visitor"
+network = "stcp"
+tag = "desktop"
+endpoint = "192.0.2.1:7000"
+server_name = "edge.example.org"
+token_file = "control.token"
+secret_file = "desktop.secret"
+tcp_mux = true
+local = "127.0.0.1:18080"
+```
+
+- 访问端在上述回环端口接受本机应用连接，校验控制端证书后提交 Visitor 签名。
+- 发布端改用 `role = "client"`，`local` 指向实际回环服务，不配 `remote_port`。
+- 服务端改用 `role = "server"`，删除 `local` 和 `server_name`，配置 `certificate_path`、`key_path`。仅在签名和登录会话均有效时转发 STCP。
+
+使用 XTCP 时三端都改成 `network = "xtcp"`，发布端与访问端再添加以下字段。使用两个 STUN 地址观察同一 UDP 端口。只向明确允许的 IPv4 候选发送 frp NatHoleSid，打洞成功后在原端口使用 ALPN `frp` 建立 QUIC。当前仅尝试明确的映射和辅助地址，不进行随机端口探测。
+
+```toml
+bind = "192.0.2.10"
+stun = ["192.0.2.20:3478", "192.0.2.21:3478"]
+allow = ["198.51.100.0/24"]
+```
+
+tauEDGE 发布端还需提供 QUIC 的 `certificate_path` 和 `key_path`，访问端默认用 `server_name` 和控制端相同的信任根验证证书。官方 frpc 发布端使用临时证书。仅在接受其信任模型时才给访问端设置 `xtcp_native_tls = true`，此选项跳过对端 QUIC 证书验证，保留 frps 的证书验证和 NatHole 凭据检查。
+
+访问端可设置 `fallback = "desktop-backup"`。需要在同一 frps 上另行发布此 STCP 服务，使用相同的访问密钥。只有已获授权、候选符合策略且 UDP 打洞超时才重新发起 STCP 鉴权。控制失败、凭据错误和 QUIC 证书错误均不降级。tauEDGE 每个服务独占控制端口，多标签回退使用官方 frps。
+
+用 `scripts/e2e_frp.py <tauedge> <frp目录> --private` 验证与官方 0.72.1 的互通，包括三种角色、错误访问密钥和 UDP 黑洞回退。

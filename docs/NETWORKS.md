@@ -62,3 +62,24 @@ tauedge enroll peers single.json access > access.peers
 ```
 
 TLS 1.3 协商 ALPN `tau-vnet/1`，客户端对包含协议、子网和随机挑战的消息做 HMAC-SHA256。认证后按账号分配 .11 至 .254，每账号最多 244 个名额，单进程合计最多 256。客户端每 10 秒发送心跳。单帧读取限时 45 秒，每条连接独占 64 帧发送队列，满时丢包。只允许源地址与分配结果一致的无分片 IP 包，MTU 1400。断线或超时会销毁原队列，归还名额。此协议运行在 TCP 上，丢包时后续数据需等待重传。
+
+## 设备直连
+
+在 `vnet serve` 的 `accounts` 中添加固定设备。以下账号为两台设备保留 .20 与 .21，同时允许 4 个旧客户端使用 .11 至 .14。只用固定设备时可省略账号级的 `capacity` 和 `token_file`。设备令牌与账号令牌都必须独立，地址和设备名在账号内唯一。
+
+```json
+{
+  "id": "alice", "direct": true, "gateway_metered": false,
+  "capacity": 4, "token_file": "alice.token",
+  "devices": [
+    {"id":"phone", "host":20, "token_file":"phone.token", "revoked_file":"phone.revoked"},
+    {"id":"pc", "host":21, "token_file":"pc.token", "revoked_file":"pc.revoked"}
+  ]
+}
+```
+
+客户端的 `vnet join` 配置改用自己的设备令牌文件，加入 `"direct": true`。服务端与客户端都默认关闭直连。旧客户端仍用 TLS 转发，使用设备令牌时也能取得原来的地址。设备令牌每次只允许一个在线会话。创建相应的 `revoked_file` 标记即可撤销，网关每秒检查并断开连接、通知对端删除旧公钥。移除标记可重新授权。轮换令牌需更新文件并重启服务端。
+
+直连模式协商 `tau-vnet/2`，网关在 TLS 监听端口的同号 UDP 端口接收一次性随机挑战的回包。只接受与 TLS 来源地址一致的映射，只在同账号且有固定授权的双方之间交换地址和每次接入新生成的 WireGuard 公钥。设备之间通过内置 WireGuard 收发 IP 包，不需要安装独立客户端。直连建立前或连续 3 秒没有收到认证包时经网关转发，探测成功后恢复直连。授权 7 秒未更新即失效。TLS 会话断开时销毁所有对等路径，重新运行 join 取得相同地址。
+
+连接结束时 `gateway_forwarded_bytes` 记录网关接收并送入目标队列的 IP 字节数。`peer_reported_bytes` 仅为端侧累计上报，不能用于强制扣费。需要强制计费时配置 `gateway_metered = true`，即使双方启用直连也不会下发候选或公钥。

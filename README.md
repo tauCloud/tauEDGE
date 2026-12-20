@@ -50,6 +50,8 @@ The full build supports [VLESS REALITY client connections](docs/REALITY.md), [pr
 [reverse TCP and UDP service publishing](docs/TUNNEL.md) and
 [frp v1 over TLS](docs/FRP.md) with official frpc and frps 0.71.0 and 0.72.1. Set `tcp_mux = true`
 to match the official default. Existing configurations use separate TLS connections.
+For peer connections see [Hysteria 2 Realms](docs/REALMS.md), [STCP and XTCP visitors](docs/FRP.md#私有访问)
+and [WireGuard paths between VNet devices](docs/NETWORKS.md#设备直连).
 
 Both CLI builds support optional [backend synchronization and durable accounting](docs/CONTROL.md)
 ([backend API](api/openapi.yaml)) and a separate [loopback management listener](docs/MANAGEMENT.md)

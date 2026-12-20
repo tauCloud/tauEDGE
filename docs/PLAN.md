@@ -589,9 +589,9 @@ tauEDGE/
 | M12 ✅ | 动态或持久的虚拟网络 | [动态 VNet](../scripts/e2e_vnet.py)和[持久设备](ENROLLMENT.md)覆盖双向互访、账号隔离、断线回收、重连与单入口多网段订阅 |
 | M13 ✅ | PACE 1.3.0 与代理清理 | 替换 §2.3 四处实现。验证两种构建、认证与错误映射、UDP 来源校验、半关闭和协议互通 |
 | M14 ✅ | tauTransfer 直连与中继路径 | PACE ICE/STUN、可选 TURN、可信候选、超时回退、取消与重启。回环验证双向传输和失败路径 |
-| M15 进行中 | Hysteria 2 Realms | 官方客户端和服务端分别与 tauEDGE 互通，覆盖 TCP、UDP、错误凭据和 NAT 映射保持 |
-| M16 | frp 私有访问 | STCP、XTCP、Visitor 与失败回退。两端分别与官方 frpc/frps 验证授权、直连及中继 |
-| M17 | VNet 设备直连 | 同账号发现、加密对等路径与动态切换。验证隔离、撤销、重连、地址稳定和计量边界 |
+| M15 ✅ | Hysteria 2 Realms | 官方客户端和服务端分别与 tauEDGE 互通，覆盖 TCP、UDP、错误凭据和 NAT 映射保持 |
+| M16 ✅ | frp 私有访问 | STCP、XTCP、Visitor 与失败回退。两端分别与官方 frpc/frps 验证授权、直连及中继 |
+| M17 ✅ | VNet 设备直连 | 同账号发现、加密对等路径与动态切换。验证隔离、撤销、重连、地址稳定和计量边界 |
 
 **并行支线。** v3 的 M4 归入 TUN 客户端与 SDK，保留 §6 的设备、协议栈、桌面实现和移动端编译成果，补足 Android 与 iOS 真机验证及内存预算。v3 的 M5 已交付 VLESS REALITY 客户端，其他 uTLS 指纹预设仍为可选扩展。FreeBSD 整机、导入导出、P2 和多节点互联单独评估。拆仓不作为发布条件。
 
@@ -628,11 +628,11 @@ tauEDGE/
 
 [peer_path](../libs/tau_transfer/README.md#peer-paths) 在建连前检查信令中的候选，建连后再次核验实际对端。PACE 1.3.0 可能先回复通过认证的新映射，详见 [#71](https://github.com/TabNahida/PACE/issues/71)。要求所有检查包都受白名单约束时仍走受控中继。Linux CI [隔离测试](../scripts/e2e_peer_turn.sh) 阻断直连，要求 coturn 实际承载双向流量。
 
-**M15** 在 `tau_proxy` 对接官方 Realms 会合与打洞流程。复用已建立的 UDP 路径承载 QUIC，保留证书校验、SNI 和 Hysteria 认证。会合凭据独立配置。[回环测试](../libs/tau_proxy/tests/hysteria2/loopback_tests.cpp) 已通过 PACE ICE 和 `server::listen_on` 在同一条路径传输认证后的 TCP、UDP。[Realms v1](../libs/tau_proxy/include/tau/proxy/hysteria2/realm.hpp) 已实现 Hello、ACK、指定候选打洞与原端口复用，覆盖官方 2.14.0 编码向量。仍需实现会合注册、事件流、多客户端分发和配置，再用自建会合服务及官方两端验证重连、失败和普通模式回归。
+**M15** [Realms v1](REALMS.md) 已接入注册、心跳、事件流、候选过滤、打洞和同端口 QUIC。[回环互通](../scripts/e2e_realms.py) 用官方 2.14.0 客户端和服务端验证 TCP、UDP、错误令牌和重新注册。通过 STUN 保持已有映射，运行中重新发现变化的映射跟踪 [PACE #73](https://github.com/TabNahida/PACE/issues/73)。
 
-**M16** 先实现 STCP 注册与 Visitor 鉴权，再对接 frp 原生 NatHole 协商、XTCP 打洞与 QUIC。官方线协议优先，不能把 ICE 当成 frp 或 Realms 握手。仅允许在显式配置且获授权时因直连超时回退到 STCP，禁止鉴权失败后降级。保留 tcp/udp/http/https 回归。
+**M16** [frp 私有访问](FRP.md#私有访问) 支持 STCP、Visitor、原生 NatHole 和 XTCP QUIC。官方 0.72.1 与 tauEDGE 轮换三个角色。新增 9 项覆盖正常访问、错误密钥和显式 STCP 超时回退，保留 45 项原有回归。仅尝试获准的具体候选。
 
-**M17** VNet 服务按账号和设备授权发现，只向双方发布允许的候选与公钥。客户端协商后用 WireGuard 保护直连流量。连接失效时恢复 Gateway 路径，重连沿用设备租约。撤销设备时使授权和旧路径失效。未协商能力的客户端继续走 Gateway。区分节点实测和端侧上报流量，强制网关计费的账号禁用直连。
+**M17** [VNet 设备直连](NETWORKS.md#设备直连) 使用独立设备令牌、固定租约、同账号候选授权和 WireGuard。支持撤销、动态回退、恢复、旧客户端与强制网关计费。网关实测与端侧报告分别记录。[验证脚本](../scripts/e2e_vnet.py) 在隔离 Linux 网络中加入两台原生 TUN 设备并中断、恢复直连。
 
 ---
 
