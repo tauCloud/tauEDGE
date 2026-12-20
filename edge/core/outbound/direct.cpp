@@ -223,6 +223,11 @@ public:
     {
     }
 
+    [[nodiscard]] const target* verified_peer() const noexcept override
+    {
+        return fixed_ ? &*fixed_ : nullptr;
+    }
+
     pace::task<received> receive(std::span<std::byte> buffer) override
     {
         while (true)

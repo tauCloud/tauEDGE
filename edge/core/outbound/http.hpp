@@ -22,7 +22,8 @@ struct http_options
     /// Basic authentication; an empty username sends none.
     std::string username;
     std::string password;
-    /// Extra header fields of every CONNECT request (sing-box `headers`). Names and values must not contain CR or LF.
+    /// Extra header fields of every CONNECT request (sing-box `headers`). PACE reserves authority, framing, connection
+    /// and proxy authentication fields.
     std::vector<std::pair<std::string, std::string>> headers;
     /// TLS to the proxy itself (an "HTTPS proxy").
     outbound_tls_options tls;
@@ -65,7 +66,6 @@ public:
 private:
     std::string tag_;
     http_options options_;
-    std::string authorization_;
     std::unique_ptr<outbound> own_detour_;
     outbound* detour_;
 };

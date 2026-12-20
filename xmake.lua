@@ -28,13 +28,13 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 -- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.2.3", {configs = {
+add_requires("pace 1.3.0", {configs = {
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
     tls = true, crypto = "openssl", certificate_compression = "brotli",
     quic = true,
     http2 = true, http3 = true, websocket = true,
-    dns = true, proxy = true,
+    dns = true, proxy = true, p2p = not has_config("gateway_only"),
 }})
 add_requires("glaze v9.1.0")
 if not has_config("gateway_only") then

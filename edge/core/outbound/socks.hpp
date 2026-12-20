@@ -34,7 +34,8 @@ struct socks_options
 /// TUN client's egress binding applies, or another proxy outbound for a chain (SOCKS over SOCKS). Without one the
 /// outbound connects through an internal direct outbound with default settings (no egress binding).
 ///
-/// PACE runs the SOCKS5 client handshake on the detour's established stream.
+/// PACE runs the handshake and association. Named relays require a detour that verifies the
+/// sender against its pinned destination. A detour without this guarantee requires a numeric relay.
 class socks_outbound final : public outbound
 {
 public:

@@ -1,17 +1,13 @@
 #include <pace/proxy/client.hpp>
 #include <pace/runtime/operation.hpp>
 
-#include <algorithm>
-#include <array>
 #include <format>
-#include <optional>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 #include <edge/core/detail/session_text.hpp>
-#include <edge/core/log.hpp>
+#include <edge/core/detail/socks_datagram.hpp>
 #include <edge/core/outbound/direct.hpp>
 #include <edge/core/outbound/proxy_io.hpp>
 #include <edge/core/outbound/socks.hpp>
@@ -22,16 +18,8 @@ namespace tau::edge
 {
 namespace
 {
-namespace wire = pace::proxy::socks5::wire;
+using pace::proxy::address;
 using pace::proxy::command;
-
-/// The largest SOCKS5 UDP packet: a 65,535-byte UDP payload.
-constexpr std::size_t max_packet = 65535;
-
-[[noreturn]] void throw_canceled()
-{
-    throw std::system_error(std::make_error_code(std::errc::operation_canceled));
-}
 
 /// Keep the routed transport and the outer deadline across every handshake phase.
 pace::task<pace::proxy::connection> establish(
@@ -65,160 +53,36 @@ pace::task<pace::proxy::connection> establish(
     co_return co_await pace::proxy::open(std::move(transport), cmd, std::move(destination), std::move(auth), limits);
 }
 
-/// What a UDP association's session and its control watcher share.
-struct association
+// Adapt the selected outbound without letting PACE open a second socket or resolve a name off-route.
+struct relay_path
 {
-    association(std::unique_ptr<stream> control_stream, std::unique_ptr<datagram_session> datagram_path, target relay)
-        : control(std::move(control_stream))
-        , path(std::move(datagram_path))
-        , relay_address(std::move(relay))
-        , relay_numeric(detail::is_numeric_host(relay_address.host))
+    std::unique_ptr<datagram_session> path;
+
+    pace::task<std::size_t> send_to(std::span<const std::byte> bytes, address peer)
     {
+        co_await path->send({std::move(peer.host), peer.port}, bytes);
+        co_return bytes.size();
+    }
+
+    pace::task<pace::received_datagram<address>> receive_from(std::span<std::byte> buffer)
+    {
+        auto packet = co_await path->receive(buffer);
+        if (const auto* verified = path->verified_peer())
+        {
+            packet.peer = *verified;
+        }
+        co_return pace::received_datagram<address>{packet.size, {std::move(packet.peer.host), packet.peer.port}};
     }
 
     void close() noexcept
     {
-        if (std::exchange(closed, true))
-        {
-            return;
-        }
-        control->close();
         path->close();
     }
 
-    /// Whether a datagram the path received came from the relay: anybody else could inject packets otherwise. A
-    /// relay given by name (the server's name) is checked by port only.
-    [[nodiscard]] bool from_relay(const target& peer) const
+    [[nodiscard]] pace::io_context& context() const noexcept
     {
-        return peer.port == relay_address.port && (!relay_numeric || detail::same_host(peer.host, relay_address.host));
+        return path->context();
     }
-
-    std::unique_ptr<stream> control;
-    std::unique_ptr<datagram_session> path;
-    target relay_address;
-    bool relay_numeric;
-    bool closed = false;
-    wire::reassembler fragments;
-    std::vector<std::byte> buffer = std::vector<std::byte>(max_packet);
-};
-
-/// The association lives as long as its TCP connection (RFC 1928 §7): the server closing it ends the session.
-pace::task<void> watch_control(std::shared_ptr<association> state)
-{
-    try
-    {
-        std::array<std::byte, 256> discard{};
-        while (co_await state->control->read_some(discard) != 0)
-        {
-        }
-    }
-    catch (...)
-    {
-        // A reset or our own close(): either way the association is over.
-    }
-    if (!state->closed)
-    {
-        log::debug("socks: the server closed a UDP association");
-    }
-    state->close();
-}
-
-class socks_datagram final : public datagram_session
-{
-public:
-    explicit socks_datagram(std::shared_ptr<association> state)
-        : state_(std::move(state))
-    {
-        state_->path->context().spawn(watch_control(state_));
-    }
-
-    ~socks_datagram() override
-    {
-        state_->close();
-    }
-
-    socks_datagram(const socks_datagram&) = delete;
-    socks_datagram& operator=(const socks_datagram&) = delete;
-
-    pace::task<received> receive(std::span<std::byte> buffer) override
-    {
-        const auto state = state_;
-        while (true)
-        {
-            if (state->closed)
-            {
-                throw_canceled();
-            }
-            auto packet = co_await state->path->receive(state->buffer);
-            if (state->closed)
-            {
-                throw_canceled();
-            }
-            if (!state->from_relay(packet.peer))
-            {
-                continue;
-            }
-            std::optional<pace::proxy::datagram> whole;
-            try
-            {
-                const auto fragment = wire::decode_udp(std::span<const std::byte>(state->buffer).first(packet.size));
-                whole = state->fragments.push(fragment);
-            }
-            catch (const std::exception& error)
-            {
-                log::debug("socks: malformed UDP packet from the relay dropped: {}", error.what());
-                continue;
-            }
-            if (!whole)
-            {
-                continue; // a fragment of a datagram still incomplete
-            }
-            const auto count = std::min(buffer.size(), whole->data.size());
-            std::copy_n(whole->data.begin(), count, buffer.begin());
-            co_return received{.size = count, .peer = {std::move(whole->target.host), whole->target.port}};
-        }
-    }
-
-    pace::task<void> send(const target& peer, std::span<const std::byte> payload) override
-    {
-        const auto state = state_;
-        if (state->closed)
-        {
-            throw_canceled();
-        }
-        std::vector<std::vector<std::byte>> packets;
-        try
-        {
-            packets = wire::encode_udp({peer.host, peer.port}, payload);
-        }
-        catch (const std::exception& error)
-        {
-            // Too large for one SOCKS5 packet, or a name longer than 255 bytes: dropped, as UDP would.
-            log::debug("socks: UDP datagram to {} dropped: {}", detail::format_target(peer), error.what());
-            co_return;
-        }
-        for (const auto& packet : packets)
-        {
-            co_await state->path->send(state->relay_address, packet);
-        }
-        if (state->closed)
-        {
-            throw_canceled();
-        }
-    }
-
-    void close() noexcept override
-    {
-        state_->close();
-    }
-
-    [[nodiscard]] pace::io_context& context() const noexcept override
-    {
-        return state_->path->context();
-    }
-
-private:
-    std::shared_ptr<association> state_;
 };
 
 pace::task<std::unique_ptr<datagram_session>> associate(
@@ -236,7 +100,7 @@ pace::task<std::unique_ptr<datagram_session>> associate(
         {"0.0.0.0", 0},
         options
     );
-    target relay{std::move(control.bound.host), control.bound.port};
+    auto& relay = control.bound;
     if (detail::is_unspecified_host(relay.host))
     {
         // A server bound to the wildcard address answers with it: its relay is on the address we reached it at.
@@ -249,10 +113,36 @@ pace::task<std::unique_ptr<datagram_session>> associate(
             "SOCKS5 server answered UDP ASSOCIATE with port 0"
         );
     }
-    auto path = co_await detour.open_datagram(detail::hop_session(session, relay, network::udp));
-    co_return std::make_unique<socks_datagram>(
-        std::make_shared<association>(make_stream(std::move(control.transport)), std::move(path), std::move(relay))
-    );
+    relay.host = detail::unmap_ipv4(std::move(relay.host));
+    auto hop = detail::hop_session(session, {relay.host, relay.port}, network::udp);
+    hop.fixed_destination = true;
+    auto path = co_await detour.open_datagram(hop);
+    using association = pace::proxy::udp_association;
+    using session_type = detail::socks_datagram<association>;
+    if (detail::is_numeric_host(relay.host))
+    {
+        co_return std::make_unique<session_type>(co_await association::attach(
+            std::move(control),
+            pace::any_datagram_transport<address>(relay_path{std::move(path)})
+        ));
+    }
+    // A detached resolver could select a different target. Only a path which pins and checks
+    // the actual remote endpoint may translate a reply back to the logical name.
+    if (!path->verified_peer() || *path->verified_peer() != hop.destination)
+    {
+        path->close();
+        control.transport.close();
+        throw std::system_error(
+            std::make_error_code(std::errc::operation_not_supported),
+            "SOCKS5 named UDP relay requires a sender-verifying detour"
+        );
+    }
+    pace::proxy::udp_relay_route route{.relay = relay, .path_verifies_name = true};
+    co_return std::make_unique<session_type>(co_await association::attach(
+        std::move(control),
+        pace::any_datagram_transport<address>(relay_path{std::move(path)}),
+        std::move(route)
+    ));
 }
 
 void check_network(const socks_options& options, network wanted, std::string_view tag)

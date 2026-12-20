@@ -173,6 +173,78 @@ TEST_CASE("socks outbound: UDP ASSOCIATE round trips, full-cone")
     );
 }
 
+TEST_CASE("socks outbound: a named relay stays on a verified path and pins its first address")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            struct names final : tau::edge::resolver
+            {
+                unsigned calls = 0;
+                pace::task<tau::edge::resolved_addresses> resolve(
+                    std::string name,
+                    std::optional<tau::edge::query_strategy>
+                ) override
+                {
+                    CHECK(name == "relay.test");
+                    ++calls;
+                    co_return tau::edge::resolved_addresses{{"127.0.0.1"}};
+                }
+            } dns;
+            auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
+            const auto port = listener.local_endpoint().port;
+            // Echo the entire encapsulated datagram. Only this detour knows relay.test.
+            io.spawn(
+                [](pace::tcp::listener server, std::uint16_t relay) -> pace::task<void>
+                {
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        auto control = co_await server.accept();
+                        (void)co_await pace::read_exact(control, 3);
+                        co_await control.write_all(std::array{std::byte{5}, std::byte{0}});
+                        (void)co_await pace::read_exact(control, 10);
+                        co_await control.write_all(
+                            pace::proxy::socks5::wire::encode_reply(pace::proxy::reply::success, {"relay.test", relay})
+                        );
+                        std::array<std::byte, 1> eof{};
+                        (void)co_await control.read_some(eof);
+                    }
+                }(std::move(listener), start_udp_echo(io))
+            );
+            direct_outbound direct("direct", {.name_resolver = &dns});
+            socks_outbound socks("proxy", server_at(port), &direct);
+            auto session = co_await socks.open_datagram(udp_session());
+            co_await udp_round_trip(*session, 10001, "first");
+            co_await udp_round_trip(*session, 10002, "second");
+            CHECK(dns.calls == 1);
+            session->close();
+
+            struct unverified final : tau::edge::outbound
+            {
+                direct_outbound tcp;
+                std::string_view tag() const noexcept override
+                {
+                    return "unverified";
+                }
+                pace::task<std::unique_ptr<tau::edge::stream>> connect(const tau::edge::session_meta& hop) override
+                {
+                    return tcp.connect(hop);
+                }
+                pace::task<std::unique_ptr<tau::edge::datagram_session>> open_datagram(
+                    const tau::edge::session_meta& hop
+                ) override
+                {
+                    CHECK(hop.fixed_destination);
+                    CHECK(hop.destination.host == "relay.test");
+                    co_return std::make_unique<fake_datagram_session>(pace::this_context());
+                }
+            } detour;
+            socks_outbound denied("denied", server_at(port), &detour);
+            CHECK(co_await failure_of(denied.open_datagram(udp_session())) == std::errc::operation_not_supported);
+        }
+    );
+}
+
 TEST_CASE("socks outbound: the association ends when the server closes its TCP connection")
 {
     pace::run(

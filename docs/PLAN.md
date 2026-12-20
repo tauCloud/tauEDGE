@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v5）
 
 > tauEDGE 是部署在边缘节点上的 Gateway。最小节点只需要监听端口、应用路由规则、把连接和数据报转给上游。
-> C++23 · xmake · PACE 1.2.3 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.3.0 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是可独立部署的转发节点。** 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)均有可运行的验收测试。各阶段状态见 [§14](#14-里程碑)。
 
@@ -16,7 +16,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 平台 | macOS / Windows / Linux / Android 同时支持客户端和服务端；iOS 只做客户端；FreeBSD 的 `tau_tun` 已进 CI，整机支持单独排期 |
 | 虚拟组网 | 同一账号的设备接入同一 EDGE 节点后组成该账号的虚拟网络；不兼容 Tailscale |
 | 标准 VPN | 按需在独立服务中实现 WireGuard（M8）和 IKEv2/IPsec（M9） |
-| frp | 兼容控制协议与传输层：服务端可接官方 frpc，客户端可连官方 frps；代理类型 tcp/udp/http/https；stcp/xtcp 和打洞暂不做 |
+| frp | 兼容控制协议与传输层：服务端可接官方 frpc，客户端可连官方 frps；代理类型 tcp/udp/http/https；STCP、XTCP 与 Visitor 见 M16 |
 | PACE 缺口 | 向上游提 issue（§2） |
 | TUN | 设备层 + 用户态协议栈自研，合在 `tau_tun` 一个库里 |
 | TUN MTU | 代理模式下 TUN 入口默认 MTU 9000；VPN 模式按外层路径计算（§6.1） |
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.2.3）
+## 2. PACE 能力核对（1.3.0）
 
 ### 2.1 已提 issue 的状态
 
@@ -88,11 +88,13 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 原生 DNS：DoT/DoH/DoQ、HTTPS/SVCB 记录 | 上游解析 |
 | `relay`、`channel`、`snapshot`、`on`、`shard_for`、`file_watch`、信号、`wait_handle`、TUN fd 就绪、socket 选项 | 转发热路径、热替换、TUN、防路由回环 |
 
-### 2.3 PACE 1.2.3 仍需节点适配的部分
+### 2.3 PACE 1.3.0 与节点的分工
 
-- HTTP CONNECT 出站允许自定义请求头，并区分 403/407 与其他非成功响应。PACE 的 `http_connect` 不支持附加请求头，拒绝统一返回 `reply::denied`。保留这段握手，Basic 认证和响应后的预读字节回放使用 PACE。
-- SOCKS5 入站只允许控制连接对端发送 UDP，首个有效数据报决定会话目标。出站 UDP 需通过指定出站传送并解析中继域名。PACE 的 `udp_association::attach` 在自定义数据报路径上要求数字地址，因此保留出站路径与控制连接管理。SOCKS4/4a 继续由节点处理。
-- 普通 TCP 转发使用 `pace::relay`。加密代理的下载方向保留按需增大缓冲区的逻辑，匹配 TLS 记录、AnyTLS 帧头和 QUIC 批量发送。PACE 1.2.3 的通用转发使用固定 16 KiB 缓冲区。
+- [#67](https://github.com/TabNahida/PACE/issues/67) 的 `http_connect` 处理附加请求头、Basic、最终状态与预读数据。节点选择出站、建立 TLS，并转换拒绝原因。
+- [#68](https://github.com/TabNahida/PACE/issues/68) 的 `udp_association` 管理控制连接、分片与中继。节点通过指定路径发送，域名中继由该路径验证完整来源，禁止仅凭端口接收。无法核验来源的链式出站需使用数字中继地址。入站保留控制对端限制。
+- [#69](https://github.com/TabNahida/PACE/issues/69) 的 `relay` 独立调节双向复制缓冲。节点指定协议对应的初始和最大容量。
+- [#70](https://github.com/TabNahida/PACE/issues/70) 的 `accept_socks4` 处理 SOCKS4/4a。启用账号认证时拒绝旧协议，USERID 不作为身份。
+- 完整版启用 PACE P2P。精简 Gateway 继续仅构建网关需要的能力。
 
 ---
 
@@ -382,7 +384,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 - **地址持久化**。维护账号网段和设备租约，让变更较大的设备清单也能保留原地址。
 - **交换**：节点按账号维护“虚拟 IP → 设备会话”的表并转发 IP 包。账号之间严格隔离，账号内可配 ACL。
 - **子网路由**。以已配置的私有前缀为授权上限，补充设备在线状态变化及路由收回机制。
-- **暂不做**：P2P 直连/打洞，多个 EDGE 节点之间的账号网互联。
+- 设备直连按 M14–M17 推进。多个 EDGE 节点之间的账号网互联另行评估。
 
 ### 7.2 边缘端口转发与服务发布（`edge/services/gateway`）
 
@@ -585,6 +587,11 @@ tauEDGE/
 | M10 ✅ | tauTransfer 与统一会话 | [传输契约和能力声明](../libs/tau_transfer/README.md)、连接与业务会话 ID、统一 IP 包回调。精简构建、分层和代理互通纳入回归 |
 | M11 ✅ | 服务端分级路由 | 账号命名表、跨 Gateway 的 AnyTLS 转发和 [Linux WireGuard、XFRM 出口](NETWORKS.md)。[隔离网络测试](../scripts/e2e_vpn_outbound.sh)验证 TCP、UDP、错误接口和断链 |
 | M12 ✅ | 动态或持久的虚拟网络 | [动态 VNet](../scripts/e2e_vnet.py)和[持久设备](ENROLLMENT.md)覆盖双向互访、账号隔离、断线回收、重连与单入口多网段订阅 |
+| M13 ✅ | PACE 1.3.0 与代理清理 | 替换 §2.3 四处实现。验证两种构建、认证与错误映射、UDP 来源校验、半关闭和协议互通 |
+| M14 | tauTransfer 直连与中继路径 | PACE ICE/STUN、可选 TURN、可信候选、超时回退、取消与重启。回环验证双向传输和失败路径 |
+| M15 | Hysteria 2 Realms | 官方客户端和服务端分别与 tauEDGE 互通，覆盖 TCP、UDP、错误凭据和 NAT 映射保持 |
+| M16 | frp 私有访问 | STCP、XTCP、Visitor 与失败回退。两端分别与官方 frpc/frps 验证授权、直连及中继 |
+| M17 | VNet 设备直连 | 同账号发现、加密对等路径与动态切换。验证隔离、撤销、重连、地址稳定和计量边界 |
 
 **并行支线。** v3 的 M4 归入 TUN 客户端与 SDK，保留 §6 的设备、协议栈、桌面实现和移动端编译成果，补足 Android 与 iOS 真机验证及内存预算。v3 的 M5 已交付 VLESS REALITY 客户端，其他 uTLS 指纹预设仍为可选扩展。FreeBSD 整机、导入导出、P2 和多节点互联单独评估。拆仓不作为发布条件。
 
@@ -613,6 +620,18 @@ tauEDGE/
 
 普通代理的响应沿原会话返回。设备主动互访需双向 IP 隧道或客户端支持反向开流。禁止通过公网 IP 推断设备，禁止将普通代理业务流直接当成设备注册。跨节点定位还需节点标识、在线状态和过期处理。
 
+### 14.3 P2P 分阶段交付
+
+**M13** 按 [1.3 迁移说明](https://github.com/TabNahida/PACE/blob/v1.3.0/docs/migration/1.2-to-1.3.zh.md) 全量重编。保留已有代理和网关配置，CONNECT 的授权、路由和分帧头由 PACE 管理。
+
+**M14** 在 `tau_transfer` 封装单对端数据报。由上层经认证信令交换每代独立凭据和经授权的候选，限制数量、地址范围和有效期。每个 UDP socket 只有一个读者，收集和建连沿用同一映射。区分直连、TURN 与业务中继，连接超时才按策略回退，取消、身份或策略失败立即终止。运行中失效需重新协商并淘汰旧代。ICE 不提供业务加密，调用方仅传输受保护的数据。
+
+**M15** 在 `tau_proxy` 对接官方 Realms 会合与打洞流程。复用已建立的 UDP 路径承载 QUIC，保留证书校验、SNI 和 Hysteria 认证。会合凭据独立配置。用自建会合服务及官方两端验证重连、失败和普通模式回归。
+
+**M16** 先实现 STCP 注册与 Visitor 鉴权，再对接 frp 原生 NatHole 协商、XTCP 打洞与 QUIC。官方线协议优先，不能把 ICE 当成 frp 或 Realms 握手。仅允许在显式配置且获授权时因直连超时回退到 STCP，禁止鉴权失败后降级。保留 tcp/udp/http/https 回归。
+
+**M17** VNet 服务按账号和设备授权发现，只向双方发布允许的候选与公钥。客户端协商后用 WireGuard 保护直连流量。连接失效时恢复 Gateway 路径，重连沿用设备租约。撤销设备时使授权和旧路径失效。未协商能力的客户端继续走 Gateway。区分节点实测和端侧上报流量，强制网关计费的账号禁用直连。
+
 ---
 
 ## 15. 主要风险
@@ -622,5 +641,5 @@ tauEDGE/
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.2.3，已包含 Windows 的 MSVC C4737 修复。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.3.0，已包含 Windows 的 MSVC C4737 修复。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。

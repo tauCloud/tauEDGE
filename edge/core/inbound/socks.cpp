@@ -4,14 +4,12 @@
 
 #include <array>
 #include <deque>
-#include <format>
 #include <memory>
 #include <system_error>
 #include <utility>
-#include <vector>
 
-#include <edge/core/datagram.hpp>
 #include <edge/core/detail/session_text.hpp>
+#include <edge/core/detail/socks_datagram.hpp>
 #include <edge/core/inbound/detail/protocols.hpp>
 #include <edge/core/inbound/socks.hpp>
 #include <edge/core/log.hpp>
@@ -56,50 +54,6 @@ pace::task<pace::proxy::server_request> accept_socks5(
     return pace::proxy::accept_request(std::move(client), replay, std::move(policy), limits);
 }
 
-class socks_datagram final : public datagram_session
-{
-public:
-    explicit socks_datagram(pace::proxy::server_udp_association relay)
-        : relay_(std::move(relay))
-    {
-    }
-
-    pace::task<received> receive(std::span<std::byte> buffer) override
-    {
-        auto packet = co_await relay_.receive_from(buffer);
-        co_return received{packet.size, {std::move(packet.sender.host), packet.sender.port}};
-    }
-
-    pace::task<void> send(const target& peer, std::span<const std::byte> payload) override
-    {
-        try
-        {
-            co_await relay_.send_to(payload, {peer.host, peer.port});
-        }
-        catch (const std::system_error& error)
-        {
-            if (detail::is_cancellation(error.code()))
-            {
-                throw;
-            }
-            log::debug("socks: UDP reply to the client dropped: {}", error.what());
-        }
-    }
-
-    void close() noexcept override
-    {
-        relay_.close();
-    }
-
-    [[nodiscard]] pace::io_context& context() const noexcept override
-    {
-        return relay_.context();
-    }
-
-private:
-    pace::proxy::server_udp_association relay_;
-};
-
 pace::task<void> serve_udp_associate(
     const detail::inbound_context& inbound,
     pace::proxy::server_request& request,
@@ -132,7 +86,7 @@ pace::task<void> serve_udp_associate(
     prefix.push_back({meta.destination, std::move(first.data)});
     auto session = std::make_unique<prefixed_datagram_session>(
         std::move(prefix),
-        std::make_unique<socks_datagram>(std::move(relay))
+        std::make_unique<detail::socks_datagram<pace::proxy::server_udp_association>>(std::move(relay))
     );
     co_await inbound.handler.handle_datagram(std::move(meta), std::move(session));
 }
@@ -177,84 +131,30 @@ pace::task<void> serve_socks5(
 
 // ---- SOCKS4/4a -----------------------------------------------------------------------------------------------
 
-constexpr std::byte socks4_granted{0x5a};
-constexpr std::byte socks4_rejected{0x5b};
-
-/// A NUL-terminated field of at most 255 bytes, read byte by byte so nothing after it is consumed.
-pace::task<std::string> read_socks4_string(pace::proxy::stream& control)
-{
-    std::string text;
-    std::array<std::byte, 1> byte{};
-    while (true)
-    {
-        co_await pace::read_exact(control, std::span<std::byte>(byte));
-        if (byte[0] == std::byte{0})
-        {
-            co_return text;
-        }
-        if (text.size() == 255)
-        {
-            throw std::system_error(std::make_error_code(std::errc::message_size), "SOCKS4 field too long");
-        }
-        text.push_back(static_cast<char>(byte[0]));
-    }
-}
-
-pace::task<void> socks4_reply(pace::proxy::stream& control, std::byte status)
-{
-    // VN 0, status, then DSTPORT and DSTIP, which clients ignore for CONNECT.
-    std::vector<std::byte> reply(8, std::byte{0});
-    reply[1] = status;
-    co_await pace::write(control, std::move(reply));
-}
-
 pace::task<void> serve_socks4(
     const detail::inbound_context& inbound,
-    pace::proxy::stream control,
+    pace::tcp::stream client,
+    std::span<const std::byte> replay,
     pace::deadline handshake
 )
 {
-    std::array<std::byte, 8> head{};
-    co_await pace::with_deadline(handshake, pace::read_exact(control, std::span<std::byte>(head)));
-    co_await pace::with_deadline(handshake, read_socks4_string(control)); // the user ID, not authentication
-    const auto port =
-        static_cast<std::uint16_t>((std::to_integer<unsigned>(head[2]) << 8) | std::to_integer<unsigned>(head[3]));
-    std::array<unsigned, 4> ip{};
-    for (std::size_t i = 0; i < 4; ++i)
-    {
-        ip[i] = std::to_integer<unsigned>(head[4 + i]);
-    }
-    std::string host;
-    if (ip[0] == 0 && ip[1] == 0 && ip[2] == 0 && ip[3] != 0)
-    {
-        host = co_await pace::with_deadline(handshake, read_socks4_string(control)); // SOCKS4a: a name follows
-    }
-    else
-    {
-        host = std::format("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
-    }
-    const bool connect = head[1] == std::byte{1};
-    if (!connect || !inbound.options.users.empty() || host.empty() || port == 0)
-    {
-        co_await pace::with_deadline(handshake, socks4_reply(control, socks4_rejected));
-        log::debug(
-            "{}: SOCKS4 request refused ({})",
-            inbound.options.tag,
-            !connect ? "not CONNECT" : (!inbound.options.users.empty() ? "users configured" : "bad destination")
-        );
-        co_return;
-    }
-    co_await pace::with_deadline(handshake, socks4_reply(control, socks4_granted));
+    auto source = to_target(client.remote_endpoint());
+    pace::proxy::socks4_options options;
+    options.timeout = inbound.options.handshake_timeout;
+    options.require_authentication = !inbound.options.users.empty();
+    auto request =
+        co_await pace::with_deadline(handshake, pace::proxy::accept_socks4(std::move(client), replay, options));
+    co_await pace::with_deadline(handshake, pace::proxy::send_socks4_reply(request.control, true));
     session_meta meta{
         .id = next_session_id(),
         .inbound_tag = inbound.options.tag,
         .inbound_type = std::string(inbound.type),
         .transport = network::tcp,
-        .source = to_target(control.remote_endpoint()),
-        .destination = {.host = std::move(host), .port = port},
+        .source = std::move(source),
+        .destination = {std::move(request.target.host), request.target.port},
+        .connection_id = transfer::next_connection_id(),
     };
-    meta.connection_id = transfer::next_connection_id();
-    co_await inbound.handler.handle_stream(std::move(meta), make_stream(std::move(control)));
+    co_await inbound.handler.handle_stream(std::move(meta), make_stream(std::move(request.control)));
 }
 } // namespace
 
@@ -274,7 +174,7 @@ pace::task<void> serve_socks(
     }
     else if (version == std::byte{4})
     {
-        co_await serve_socks4(inbound, pace::proxy::stream(std::move(client), replay), handshake);
+        co_await serve_socks4(inbound, std::move(client), replay, handshake);
     }
     else
     {
