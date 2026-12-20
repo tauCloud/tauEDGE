@@ -63,15 +63,23 @@ struct peer_grant
     pace::p2p::ice_role role = pace::p2p::ice_role::controlled;
     pace::p2p::ice_options options{};
 
+    [[nodiscard]] bool permits(const pace::udp::endpoint& peer) const
+    {
+        return !peer.scope_id && permits(peer.address, peer.port);
+    }
+
     [[nodiscard]] bool permits(const pace::p2p::candidate& candidate) const
+    {
+        return permits(candidate.address, candidate.port);
+    }
+
+private:
+    [[nodiscard]] bool permits(const std::string& address, std::uint16_t port) const
     {
         return std::ranges::any_of(
             allowed,
             [&](const auto& entry)
-            {
-                return !entry.scope_id && entry.port && entry.port == candidate.port
-                       && entry.address == candidate.address;
-            }
+            { return !entry.scope_id && entry.port && entry.port == port && entry.address == address; }
         );
     }
 };
@@ -266,20 +274,25 @@ private:
         std::optional<session> selected;
         try
         {
+            // This callback only runs during nomination. Keep the grant in this coroutine through the await.
+            pace::p2p::endpoint_policy allow = [&grant](const pace::udp::endpoint& endpoint)
+            { return grant.permits(endpoint); };
             auto attempt = offer.turn ? pace::p2p::open_ice(
                                             std::move(offer.socket),
                                             std::move(offer.local),
                                             std::move(*offer.turn),
                                             std::move(grant.remote),
                                             grant.role,
-                                            grant.options
+                                            grant.options,
+                                            allow
                                         )
                                       : pace::p2p::open_udp(
                                             std::move(offer.socket),
                                             std::move(offer.local),
                                             std::move(grant.remote),
                                             grant.role,
-                                            grant.options.timeout
+                                            grant.options.timeout,
+                                            allow
                                         );
             selected.emplace(co_await pace::with_deadline(grant.expires, std::move(attempt)));
         }
@@ -292,7 +305,7 @@ private:
             }
             co_return std::nullopt;
         }
-        // The nominated peer may be a newly learned reflexive address (PACE #71).
+        // Recheck the deadline and the final pair before exposing the path.
         if (grant.expires.expired() || !grant.permits(selected->pair().remote))
         {
             co_await selected->shutdown();

@@ -1,6 +1,6 @@
-#include <pace/crypto/primitives.hpp>
 #include <pace/http1/protocol.hpp>
 #include <pace/net/any_stream.hpp>
+#include <pace/net/buffer.hpp>
 #include <pace/p2p.hpp>
 #include <pace/runtime.hpp>
 #include <pace/tls.hpp>
@@ -218,7 +218,87 @@ struct agent
     realm_server& service;
     const realm_options& options = service.options;
     pace::udp::socket& socket = service.socket;
-    addresses local;
+
+    // One outstanding transaction per configured STUN server. Only receive() reads the port.
+    struct mapping
+    {
+        endpoint server;
+        std::optional<pace::p2p::binding_transaction> query;
+        std::optional<endpoint> observed;
+        clock::time_point valid_until{};
+    };
+
+    std::vector<mapping> mappings;
+
+    addresses local() const
+    {
+        addresses result;
+        auto add = [&](const endpoint& peer)
+        {
+            auto text = format_target({peer.address, peer.port});
+            if (std::ranges::find(result.addresses, text) == result.addresses.end())
+            {
+                result.addresses.push_back(std::move(text));
+            }
+        };
+        add(socket.local_endpoint());
+        for (auto& item : mappings)
+        {
+            if (item.observed && clock::now() < item.valid_until)
+            {
+                add(*item.observed);
+            }
+        }
+        return result;
+    }
+
+    task<void> discover()
+    {
+        for (auto& item : mappings)
+        {
+            item.query.emplace(item.server);
+        }
+        for (auto delay : {100ms, 200ms, 400ms, 800ms, 500ms})
+        {
+            bool waiting = false;
+            for (auto& item : mappings)
+            {
+                auto& query = *item.query;
+                if (!query.pending())
+                {
+                    continue;
+                }
+                waiting = true;
+                try
+                {
+                    (void)co_await socket.send_to(pace::as_bytes(query.request()), query.server());
+                }
+                catch (const std::system_error& error)
+                {
+                    if (error.code() == std::errc::operation_canceled)
+                    {
+                        throw;
+                    }
+                    query.cancel();
+                }
+            }
+            if (!waiting)
+            {
+                break;
+            }
+            co_await pace::sleep_for(delay);
+        }
+    }
+
+    task<void> refresh()
+    {
+        for (;;)
+        {
+            co_await pace::sleep_for(15s);
+            co_await discover();
+        }
+    }
+
     std::deque<pending> attempts;
 
     task<void> receive()
@@ -227,8 +307,24 @@ struct agent
         for (;;)
         {
             auto packet = co_await socket.receive_from(data);
-            if (packet.truncated
-                || std::ranges::any_of(options.stun, [&](const auto& ep) { return same(ep, packet.sender); }))
+            if (packet.truncated)
+            {
+                continue;
+            }
+            auto bytes = std::span(data).first(packet.size);
+            if (std::ranges::any_of(
+                    mappings,
+                    [&](auto& item)
+                    {
+                        if (!item.query || !item.query->consume(packet.sender, pace::as_string_view(bytes)))
+                        {
+                            return false;
+                        }
+                        item.observed = item.query->mapped();
+                        item.valid_until = clock::now() + 45s;
+                        return true;
+                    }
+                ))
             {
                 continue;
             }
@@ -237,7 +333,7 @@ struct agent
             {
                 continue;
             }
-            auto bytes = std::span(data).first(packet.size);
+
             bool handled = false;
             for (auto& attempt : attempts)
             {
@@ -269,7 +365,6 @@ struct agent
 
     task<void> tick()
     {
-        auto refresh = clock::now() + 15s;
         for (;;)
         {
             co_await pace::sleep_for(100ms);
@@ -291,26 +386,6 @@ struct agent
                     (void)co_await socket.send_to(hello, peer);
                 }
             }
-            // RFC 8489 Binding Indication keeps the mapping warm without a second reader (PACE #73).
-            if (clock::now() >= refresh)
-            {
-                refresh = clock::now() + 15s;
-                std::array<std::byte, 20> binding{
-                    std::byte{0},
-                    std::byte{0x11},
-                    std::byte{},
-                    std::byte{},
-                    std::byte{0x21},
-                    std::byte{0x12},
-                    std::byte{0xa4},
-                    std::byte{0x42}
-                };
-                pace::crypto::random_bytes(std::span(binding).subspan(8));
-                for (auto& peer : options.stun)
-                {
-                    (void)co_await socket.send_to(binding, peer);
-                }
-            }
         }
     }
 
@@ -320,7 +395,7 @@ struct agent
         {
             check(session.ttl > 0);
             co_await pace::sleep_for(std::min(60, session.ttl) * 500ms);
-            auto data = co_await request(options, "/heartbeat", session.session_id, glz::write_json(local).value());
+            auto data = co_await request(options, "/heartbeat", session.session_id, glz::write_json(local()).value());
             session.ttl = parse<registration>(data).ttl;
         }
     }
@@ -342,7 +417,7 @@ struct agent
         {
             co_return;
         }
-        (void)co_await request(options, "/connects/" + message.nonce, token, glz::write_json(local).value());
+        (void)co_await request(options, "/connects/" + message.nonce, token, glz::write_json(local()).value());
         attempts.push_back({std::move(peers), keys, clock::now() + 10s});
     }
 
@@ -407,7 +482,7 @@ struct agent
             try
             {
                 auto session =
-                    parse<registration>(co_await request(options, "", options.token, glz::write_json(local).value()));
+                    parse<registration>(co_await request(options, "", options.token, glz::write_json(local()).value()));
                 check(!session.session_id.empty());
                 token = session.session_id;
                 co_await pace::with_task_group(
@@ -476,14 +551,25 @@ void realm_server::close() noexcept
 
 task<void> realm_server::run()
 {
-    agent state{.service = *this, .local = {}, .attempts = {}};
-    state.local = co_await gather(socket, options);
+    agent state{.service = *this, .mappings = {}, .attempts = {}};
+    for (auto& peer : options.stun)
+    {
+        if (peer.address.contains(':') == socket.local_endpoint().address.contains(':'))
+        {
+            state.mappings.push_back({peer, {}, {}, {}});
+        }
+    }
     co_await pace::with_task_group(
-        [&](pace::task_group& group)
+        [&](pace::task_group& group) -> task<void>
         {
             (void)group.spawn(state.receive());
+            co_await state.discover();
+            if (!state.mappings.empty())
+            {
+                (void)group.spawn(state.refresh());
+            }
             (void)group.spawn(state.tick());
-            return state.signal();
+            co_await state.signal();
         }
     );
 }

@@ -147,6 +147,34 @@ TEST_CASE("peer path: only a connectivity timeout allows an explicit relay")
     );
 }
 
+TEST_CASE("peer path: an authenticated check from a different port cannot elicit a nomination")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto first = co_await loopback(io);
+            auto second = co_await loopback(io);
+            auto unused = co_await loopback(io);
+            auto remote = authorize(second, role::controlled);
+            remote.remote.candidates.front().port = unused.socket.local_endpoint().port;
+            remote.allowed.front() = unused.socket.local_endpoint();
+            remote.options.timeout = 600ms;
+            auto description = first.local;
+            const target dest{"peer", 1};
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto pending =
+                        group.spawn(failure_of(path::open(group, dest, std::move(first), std::move(remote))));
+                    auto other = pace::p2p::connect(second.socket, second.local, description, role::controlling, 400ms);
+                    CHECK(co_await failure_of(std::move(other)) == std::errc::timed_out);
+                    CHECK(co_await std::move(pending) == std::errc::timed_out);
+                }
+            );
+        }
+    );
+}
+
 #if defined(__linux__)
 TEST_CASE("peer path: coturn carries traffic when the direct pair is blocked")
 {

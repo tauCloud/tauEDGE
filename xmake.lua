@@ -11,8 +11,7 @@ set_warnings("allextra")
 set_encodings("utf-8")
 if is_plat("windows") then
     add_cxxflags("/Zc:preprocessor", "/permissive-", "/Zc:lambda", "/Zc:__cplusplus")
-    -- The release CRT in every mode. A debug build would otherwise build its packages with -MDd -O2, and MSVC 14.52
-    -- rejects PACE 1.0.0's gateway in that combination (C4737 "unable to perform required tail call").
+    -- Use the same CRT for the application and its static dependencies in every mode.
     set_runtimes("MD")
 end
 if is_plat("android") then
@@ -28,7 +27,7 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 -- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
 add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.3.0", {configs = {
+add_requires("pace 1.3.1", {configs = {
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
     tls = true, crypto = "openssl", certificate_compression = "brotli",

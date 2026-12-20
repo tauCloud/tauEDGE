@@ -54,6 +54,9 @@ class Rendezvous(http.server.BaseHTTPRequestHandler):
             self.reply(dict(session_id="session", ttl=3))
         elif op == "/heartbeat":
             self.server.heartbeat.set()
+            if self.server.remapped in data["addresses"]:
+                assert self.server.original not in data["addresses"]
+                self.server.refreshed.set()
             self.reply(dict(ttl=3))
         elif op == "/connect":
             response = queue.Queue()
@@ -72,6 +75,10 @@ class Echo(socketserver.BaseRequestHandler):
             data, sock = self.request
             if data[4:8] == bytes.fromhex("2112a442"):
                 ip, port = self.client_address
+                if self.server.peer is None:
+                    self.server.peer = self.client_address
+                if self.client_address == self.server.peer:
+                    port = self.server.mapping
                 mapped = struct.unpack("!I", socket.inet_aton(ip))[0]
                 data = (struct.pack("!HH", 257, 12) + data[4:20] +
                         struct.pack("!HHHHI", 32, 8, 1, port ^ 0x2112, mapped ^ 0x2112a442))
@@ -103,7 +110,13 @@ def probe(port, tcp, udp):
                     assert sock.recv(512)[10:] == b"realms"
 
 
-def run(root, server, tcp, udp, official_server):
+def run(root, server, tcp, stun, official_server):
+    udp = stun.server_address[1]
+    stun.peer = False if official_server else None
+    stun.mapping = server.old_port
+    server.refreshed = threading.Event()
+    server.original = f"{HOST}:{stun.mapping}"
+    server.remapped = f"{HOST}:{server.new_port}"
     server.events = queue.Queue()
     server.pending = {}
     server.ready = threading.Event()
@@ -164,6 +177,7 @@ type="direct"
             server.ready.clear()
             server.events.put(None)
             assert server.ready.wait(8), "re-registration"
+            stun.mapping = server.new_port
         for invalid in ([True, False] if official_server else [False, False]):
             (root / "token").write_text("bad" if invalid else "token")
             with socket.socket() as sock:
@@ -209,6 +223,10 @@ socks5:
                         raise AssertionError("bad token accepted")
                 else:
                     probe(port, tcp, udp)
+                    if not official_server and not server.refreshed.is_set():
+                        assert server.refreshed.wait(20), "no live STUN refresh on the registered port"
+                        probe(port, tcp, udp)
+                        print("PASS Realms mapping replaced during active QUIC session")
         server.events.put(None)
     print("PASS Realms TCP/UDP with official", "server" if official_server else "client")
 
@@ -226,6 +244,12 @@ if __name__ == "__main__":
             return service
         api = start(http.server.ThreadingHTTPServer, Rendezvous)
         tcp = start(socketserver.ThreadingTCPServer, Echo).server_address[1]
-        udp = start(socketserver.UDPServer, Echo).server_address[1]
+        udp = start(socketserver.UDPServer, Echo)
+        # Keep the two synthetic mappings local and silent. The real host candidate carries QUIC.
+        def unused_port():
+            sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM))
+            sock.bind((HOST, 0))
+            return sock.getsockname()[1]
+        api.old_port, api.new_port = unused_port(), unused_port()
         for official in (False, True):
             run(root, api, tcp, udp, official)
