@@ -1,6 +1,6 @@
 # tauEDGE
 
-**0.1.0-alpha.1** is a preview for testing. Start with the loopback [gateway example](examples/gateway.toml).
+**[0.1.0-alpha.2](RELEASE_NOTES.md)** is a preview for testing. Start with the loopback [gateway example](examples/gateway.toml).
 Configuration and APIs may change. The included sample credentials are public. Replace them before using
 any listener outside a private test environment. Native OS IKEv2 client compatibility is still under test.
 
@@ -15,7 +15,7 @@ supports [persistent address leases](docs/WIREGUARD.md#离线维护地址租约)
 [userspace TCP/UDP egress and proxy routing](docs/WIREGUARD.md#由节点出网或接入代理链).
 [Account routing](examples/account-routing.toml) selects upstreams by authenticated account and destination without requiring a device address.
 See [named routing tables](docs/CONTROL.md#账号与子路由表) for lookup and rejection behavior.
-The full CLI on this branch includes [device registration and sing-box subscriptions](docs/ENROLLMENT.md)
+The full CLI includes [device registration and sing-box subscriptions](docs/ENROLLMENT.md)
 for multiple account-isolated networks. Run `tauedge enroll` for the available actions.
 See [Linux VPN outbounds and dynamic VNet](docs/NETWORKS.md) for routing through system WireGuard or XFRM links,
 temporary account addresses and a single WireGuard access network. The [combined site example](examples/site-and-gateway.toml)

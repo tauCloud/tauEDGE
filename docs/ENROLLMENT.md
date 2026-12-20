@@ -1,6 +1,6 @@
 # 设备注册和专属订阅
 
-完整版 CLI 的 `tauedge enroll` 是独立的注册服务。它使用单独的 JSON 设置和状态文件，可以与 Gateway、代理或 VPN 分开部署。该命令在 Alpha 1 发布后加入，需要从包含它的提交构建。Gateway 精简版仍然可以给注册服务做 HTTPS 反代。
+完整版 CLI 的 `tauedge enroll` 是独立的注册服务。它使用单独的 JSON 设置和状态文件，可以与 Gateway、代理或 VPN 分开部署。从 Alpha 2 起，完整版发布包已包含该命令。Gateway 精简版仍然可以给注册服务做 HTTPS 反代。
 
 ## 用户怎么用
 
