@@ -312,6 +312,29 @@ struct server::impl : std::enable_shared_from_this<impl>
         state->transport().close(0x100);
     }
 
+    template <class Listener>
+    static pace::task<void> serve(std::shared_ptr<impl> self, Listener& listener)
+    {
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                for (;;)
+                {
+                    try
+                    {
+                        auto connection = co_await listener.accept();
+                        (void)group.spawn(guarded(self->serve_connection(std::move(connection))));
+                    }
+                    catch (const std::system_error&)
+                    {
+                        break;
+                    }
+                }
+                group.cancel();
+            }
+        );
+    }
+
     server_options options;
     server_handler& handler;
     pace::tls::config tls;
@@ -346,29 +369,25 @@ server::listener server::bind(pace::io_context& io, pace::udp::endpoint local) c
     return std::make_unique<plain_listener>(io, std::move(local), impl_->tls, impl_->options.transport);
 }
 
+std::unique_ptr<injected_listener> server::listen_on(pace::io_context& io, pace::quic::io::injected port) const
+{
+    return std::make_unique<injected_listener>(
+        io,
+        impl_->tls,
+        std::move(port),
+        impl_->transform,
+        impl_->options.transport
+    );
+}
+
 pace::task<void> server::serve(quic_listener& listener)
 {
-    auto self = impl_;
-    co_await pace::with_task_group(
-        [&](pace::task_group& group) -> pace::task<void>
-        {
-            for (;;)
-            {
-                std::optional<quic_connection> connection;
-                try
-                {
-                    auto accepted = co_await listener.accept();
-                    connection.emplace(std::move(accepted));
-                }
-                catch (const std::system_error&)
-                {
-                    break;
-                }
-                (void)group.spawn(guarded(self->serve_connection(std::move(*connection))));
-            }
-            group.cancel();
-        }
-    );
+    return impl::serve(impl_, listener);
+}
+
+pace::task<void> server::serve(injected_listener& listener)
+{
+    return impl::serve(impl_, listener);
 }
 
 pace::task<void> server::serve_connection(quic_connection connection)

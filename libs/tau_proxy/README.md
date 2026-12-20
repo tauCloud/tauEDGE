@@ -57,5 +57,7 @@ The Hysteria 2 server sets a fallback peer frame limit of 1200 bytes when the of
 with Chrome emulation disabled. Explicit limits take precedence. The client keeps standard negotiation
 ([PACE #59](https://github.com/TabNahida/PACE/issues/59)).
 
+For application-owned UDP ports, `server::listen_on` accepts a PACE injected port. Its owner feeds QUIC packets to the listener on the same event loop and handles discovery separately. The [loopback test](tests/hysteria2/loopback_tests.cpp) runs authenticated TCP and UDP over a nominated [ICE path](../tau_transfer/README.md#peer-paths). The [Realms v1 library](include/tau/proxy/hysteria2/realm.hpp) provides the Hello/ACK exchange for authorized numeric endpoints. Use `realm::open` in a client transport factory and keep the original server name for certificate verification. A single-peer server can call `realm::punch` before starting QUIC. Rendezvous signaling and concurrent attempt dispatch are still pending.
+
 Tests in `tests/frp/` cover frame bounds, authentication, flow control and stream cancellation over TLS.
 The libFuzzer targets in `fuzz/` cover AnyTLS, Hysteria 2 and VLESS (`xmake f --fuzz=y` with clang).

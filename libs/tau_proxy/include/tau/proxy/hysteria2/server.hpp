@@ -83,12 +83,19 @@ public:
 
     /// Binds a QUIC listener (ALPN h3, the server certificate, Salamander when configured) on `local`.
     [[nodiscard]] std::unique_ptr<quic_listener> listen(pace::io_context& io, pace::udp::endpoint local) const;
+    /// Keep the rendezvous port and its single reader alive through serve(). Feed QUIC packets
+    /// with listener.inject() on io after demultiplexing discovery and consent messages.
+    [[nodiscard]] std::unique_ptr<injected_listener> listen_on(
+        pace::io_context& io,
+        pace::quic::io::injected port
+    ) const;
     using listener = std::variant<std::unique_ptr<plain_listener>, std::unique_ptr<quic_listener>>;
     /// Select the native QUIC transport when no Salamander password is configured.
     [[nodiscard]] listener bind(pace::io_context& io, pace::udp::endpoint local) const;
     /// Accepts and serves connections until `listener` closes or the task is cancelled; returns after every
     /// connection it accepted has ended.
     pace::task<void> serve(quic_listener& listener);
+    pace::task<void> serve(injected_listener& listener);
     /// Serves one connection the caller accepted on a listener from listen(); returns when it ends.
     pace::task<void> serve_connection(quic_connection connection);
     pace::task<void> serve_connection(plain_connection connection);

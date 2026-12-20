@@ -22,6 +22,14 @@ struct quic_policies : plain_policies
     using packet_transform = obfuscator;
 };
 
+/// The rendezvous owner can keep its bound UDP socket and feed complete QUIC packets into the listener.
+struct injected_policies : quic_policies
+{
+    using packet_io = pace::quic::io::injected;
+};
+
+using injected_listener = pace::quic::basic_listener<injected_policies>;
+
 /// A QUIC connection with the Hysteria 2 policies.
 using quic_connection = pace::quic::basic_connection<quic_policies>;
 /// A QUIC listener with the Hysteria 2 policies, as server::listen() makes it.
@@ -33,3 +41,5 @@ extern template class pace::quic::basic_connection<tau::proxy::hysteria2::quic_p
 extern template class pace::quic::basic_listener<tau::proxy::hysteria2::quic_policies>;
 extern template class pace::quic::basic_connection<tau::proxy::hysteria2::plain_policies>;
 extern template class pace::quic::basic_listener<tau::proxy::hysteria2::plain_policies>;
+extern template class pace::quic::basic_connection<tau::proxy::hysteria2::injected_policies>;
+extern template class pace::quic::basic_listener<tau::proxy::hysteria2::injected_policies>;

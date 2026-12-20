@@ -14,7 +14,9 @@
 #include <doctest/doctest.h>
 #include <tau/proxy/hysteria2/client.hpp>
 #include <tau/proxy/hysteria2/protocol.hpp>
+#include <tau/proxy/hysteria2/realm.hpp>
 #include <tau/proxy/hysteria2/server.hpp>
+#include <tau/transfer/peer_path.hpp>
 
 namespace hy2 = tau::proxy::hysteria2;
 using namespace std::chrono_literals;
@@ -697,6 +699,182 @@ TEST_CASE("hysteria2 client over a caller's datagram transport (detour)")
     );
     CHECK(opened == 1);
     CHECK(udp_detour::sent > 0);
+}
+
+TEST_CASE("hysteria2 carries TCP and UDP over one ICE mapping with an injected listener")
+{
+    using path = tau::transfer::peer_path<destination>;
+    using tau::transfer::peer_grant;
+    using tau::transfer::peer_offer;
+    using role = pace::p2p::ice_role;
+    echo_handler handler;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            auto a = co_await peer_offer::gather(pace::udp::socket(io, loopback(0)));
+            auto b = co_await peer_offer::gather(pace::udp::socket(io, loopback(0)));
+            const auto client_endpoint = a.socket.local_endpoint();
+            const auto server_endpoint = b.socket.local_endpoint();
+            const destination from{tau::proxy::ipv4_address{{127, 0, 0, 1}}, client_endpoint.port};
+            const destination to{tau::proxy::ipv4_address{{127, 0, 0, 1}}, server_endpoint.port};
+            auto deadline = pace::deadline::after(10s);
+            peer_grant client_grant{b.local, {server_endpoint}, deadline, role::controlling};
+            peer_grant server_grant{a.local, {client_endpoint}, deadline, role::controlled};
+            co_await pace::with_task_group(
+                {.deadline = deadline},
+                [&](pace::task_group& readers) -> pace::task<void>
+                {
+                    auto opening = readers.spawn(path::open(readers, to, std::move(a), std::move(client_grant)));
+                    auto incoming = co_await path::open(readers, from, std::move(b), std::move(server_grant));
+                    auto outgoing = co_await std::move(opening);
+                    hy2::server server(server_settings(), handler);
+                    pace::quic::io::injected port{
+                        .local = server_endpoint,
+                        .send = [&](std::span<const std::byte> data,
+                                    pace::udp::endpoint peer,
+                                    pace::udp::packet_info) -> pace::task<std::size_t>
+                        {
+                            REQUIRE(peer.port == client_endpoint.port);
+                            co_await incoming->send(from, data);
+                            co_return data.size();
+                        }
+                    };
+                    auto listener = server.listen_on(io, std::move(port));
+                    hy2::datagram_transport transport;
+                    transport.server = to;
+                    transport.open = [&]() -> pace::task<std::unique_ptr<tau::proxy::datagram_session>>
+                    { co_return std::move(outgoing); };
+                    co_await pace::with_task_group(
+                        [&](pace::task_group& group) -> pace::task<void>
+                        {
+                            (void)group.spawn(server.serve(*listener));
+                            (void)group.spawn(
+                                [&]() -> pace::task<void>
+                                {
+                                    std::vector<std::byte> data(65536);
+                                    for (;;)
+                                    {
+                                        const auto packet = co_await incoming->receive(data);
+                                        REQUIRE(packet.peer == from);
+                                        listener->inject(std::span(data).first(packet.size), client_endpoint);
+                                    }
+                                }
+                            );
+                            hy2::client client(io, client_settings(0), transport);
+                            auto stream = co_await client.connect({std::string("example.com"), 80});
+                            const auto reply = co_await echo(*stream, "encrypted stream");
+                            CHECK(reply == "encrypted stream");
+                            auto udp = co_await client.open_datagram();
+                            co_await udp->send({std::string("example.net"), 53}, bytes("query"));
+                            std::array<std::byte, 64> response{};
+                            const auto packet = co_await udp->receive(response);
+                            CHECK(text(std::span(response).first(packet.size)) == "query");
+                            client.close();
+                            listener->close();
+                            group.cancel();
+                        }
+                    );
+                    co_await incoming->shutdown();
+                }
+            );
+        }
+    );
+    CHECK(handler.sessions == 1);
+    CHECK(handler.users == std::vector<std::string>{"alice", "alice"});
+}
+
+TEST_CASE("Realms v1 reuses the punched sockets for authenticated Hysteria 2")
+{
+    namespace realm = hy2::realm;
+    echo_handler handler;
+    pace::run(
+        [&](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket client_port(io, loopback(0)), server_port(io, loopback(0));
+            const auto local = client_port.local_endpoint();
+            const auto remote = server_port.local_endpoint();
+            const auto attempt = realm::generate();
+            std::vector<pace::udp::endpoint> to_server{remote}, to_client{local};
+            const destination logical{std::string("localhost"), remote.port};
+            std::unique_ptr<tau::proxy::datagram_session> mapped;
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto started = group.spawn(realm::open(std::move(client_port), to_server, attempt, logical, 2s));
+                    const auto sender = co_await realm::punch(server_port, to_client, attempt, 2s);
+                    mapped = co_await std::move(started);
+                    CHECK(sender.port == local.port);
+                }
+            );
+            pace::udp::socket unrelated(io, loopback(0));
+            (void)co_await unrelated.send_to(bytes("wrong peer"), local);
+            (void)co_await server_port.send_to(bytes("correct peer"), local);
+            std::array<std::byte, 2048> buffer{};
+            const auto verified = co_await pace::with_deadline(pace::deadline::after(2s), mapped->receive(buffer));
+            CHECK(verified.peer == logical);
+            CHECK(text(std::span(buffer).first(verified.size)) == "correct peer");
+            hy2::server server(server_settings(), handler);
+            auto listener = server.listen_on(io, pace::quic::io::injected::share(server_port));
+            hy2::datagram_transport transport;
+            transport.server = logical;
+            transport.open = [&]() -> pace::task<std::unique_ptr<tau::proxy::datagram_session>>
+            { co_return std::move(mapped); };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    (void)group.spawn(server.serve(*listener));
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            std::vector<std::byte> data(65536);
+                            for (;;)
+                            {
+                                auto packet = co_await server_port.receive_from(data);
+                                if (packet.sender.address != local.address || packet.sender.port != local.port
+                                    || packet.truncated)
+                                {
+                                    continue;
+                                }
+                                auto payload = std::span(data).first(packet.size);
+                                if (!realm::decode(payload, attempt))
+                                {
+                                    listener->inject(payload, packet.sender);
+                                }
+                            }
+                        }
+                    );
+                    hy2::client client(io, client_settings(0), transport);
+                    auto stream = co_await client.connect({std::string("example.com"), 80});
+                    const auto reply = co_await echo(*stream, "mapped UDP");
+                    CHECK(reply == "mapped UDP");
+                    auto udp = co_await client.open_datagram();
+                    co_await udp->send({std::string("example.net"), 53}, bytes("datagram"));
+                    const auto response = co_await udp->receive(buffer);
+                    CHECK(text(std::span(buffer).first(response.size)) == "datagram");
+                    client.close();
+                    listener->close();
+                    group.cancel();
+                }
+            );
+        }
+    );
+}
+
+TEST_CASE("Realms v1 ignores an unrelated attempt and respects the total deadline")
+{
+    namespace realm = hy2::realm;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket local(io, loopback(0)), remote(io, loopback(0));
+            const auto unrelated = realm::encode(realm::message::ack, realm::generate());
+            (void)co_await remote.send_to(unrelated, local.local_endpoint());
+            const std::vector<pace::udp::endpoint> candidates{remote.local_endpoint()};
+            const auto error = co_await failure_of(realm::punch(local, candidates, realm::generate(), 150ms));
+            CHECK(error == std::errc::timed_out);
+        }
+    );
 }
 
 TEST_CASE("hysteria2 port hopping")

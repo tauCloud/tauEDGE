@@ -9,6 +9,7 @@
 #include <doctest/doctest.h>
 #include <tau/proxy/hysteria2/brutal.hpp>
 #include <tau/proxy/hysteria2/protocol.hpp>
+#include <tau/proxy/hysteria2/realm.hpp>
 #include <tau/proxy/hysteria2/salamander.hpp>
 
 namespace hy2 = tau::proxy::hysteria2;
@@ -453,4 +454,25 @@ TEST_CASE("hysteria2 parsers survive random and truncated input")
         REQUIRE_FALSE(parsed);
         CHECK(parsed.error() == hy2::parse_error::need_more);
     }
+}
+
+TEST_CASE("Realms v1 punch packets match the official Hysteria 2.14.0 encoder")
+{
+    namespace realm = hy2::realm;
+    realm::metadata meta;
+    meta.nonce.fill(std::byte{0x12});
+    meta.obfs.fill(std::byte{0x34});
+    // extras/realm/punch.go EncodePunchPacket with a zero-filled test random source.
+    auto hello = hex("0000000000000000c520f902d88fa991fdc4af2b89e3f702470ab3481c8bde7815");
+    const auto ack = hex("0000000000000000c520f902d88fa991fec4af2b89e3f702470ab3481c8bde7815");
+    CHECK(realm::decode(hello, meta) == realm::message::hello);
+    CHECK(realm::decode(ack, meta) == realm::message::ack);
+    hello[16] ^= std::byte{1};
+    CHECK_FALSE(realm::decode(hello, meta));
+    CHECK_FALSE(realm::decode(std::span(ack).first(32), meta));
+    CHECK_FALSE(realm::decode(std::vector<std::byte>(1058), meta));
+    const auto packet = realm::encode(realm::message::ack, meta);
+    CHECK(realm::decode(packet, meta) == realm::message::ack);
+    meta.nonce.front() ^= std::byte{1};
+    CHECK_FALSE(realm::decode(packet, meta));
 }
