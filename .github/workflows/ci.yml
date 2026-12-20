@@ -507,6 +507,7 @@ jobs:
           test -n "$binary"
           # Xray sends UDP to port 53 with the udp command: let the echo there bind without root.
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
+          python3 -I scripts/e2e_realms.py "$binary" interop-bin/hysteria
           bash scripts/interop.sh "$binary" interop-bin
 
   # libFuzzer with ASan/UBSan over everything that reads packets from the device (libs/tau_tun/fuzz).

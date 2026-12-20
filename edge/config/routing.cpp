@@ -346,6 +346,7 @@ void check_outbound_fields(std::vector<problem>& out, const std::string& path, c
         {"min_idle_session", outbound.min_idle_session.has_value(), {"anytls"}},
         {"up_mbps", outbound.up_mbps.has_value(), {"hysteria2"}},
         {"down_mbps", outbound.down_mbps.has_value(), {"hysteria2"}},
+        {"realm", outbound.realm.has_value(), {"hysteria2"}},
         {"obfs", outbound.obfs.has_value(), {"hysteria2"}},
         {"server_ports", outbound.server_ports.has_value(), {"hysteria2"}},
         {"hop_interval", outbound.hop_interval.has_value(), {"hysteria2"}},
@@ -615,6 +616,10 @@ bool has_proxy_egress(const edge_config& config)
 
 void check_proxy_inbound(std::vector<problem>& out, const std::string& path, const inbound_config& inbound)
 {
+    if (inbound.realm && (inbound.type != "hysteria2" || inbound.files || inbound.routes || inbound.target))
+    {
+        out.push_back({path + ".realm", "requires a dedicated hysteria2 listener"});
+    }
     const bool proxy = contains(proxy_inbound_types, inbound.type);
     const bool server = contains(protocol_inbound_types, inbound.type);
     if (inbound.users && !proxy && !server)

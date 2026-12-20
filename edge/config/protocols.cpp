@@ -150,6 +150,37 @@ void check_reality(std::vector<problem>& out, const std::string& path, const rea
     }
 }
 
+void check_realm(std::vector<problem>& out, const std::string& path, const realm_config& realm, std::string_view bind)
+{
+    auto server = parse_listen(realm.endpoint);
+    auto local = parse_listen(bind);
+    if (!server || server->wildcard() || !server->port || server->transport
+        || (realm.server_name.empty() && server->host != "127.0.0.1" && server->host != "::1"))
+    {
+        out.push_back({path + ".realm.endpoint", "expected IP:port and server_name for TLS outside loopback"});
+    }
+    if (!local || local->wildcard())
+    {
+        out.push_back({path + ".realm", "a concrete local IP:port is required"});
+    }
+    if (realm.id.empty() || realm.id.size() > 128
+        || realm.id.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+               != std::string::npos
+        || realm.token_file.empty() || realm.allow.empty() || realm.stun.size() > 4
+        || (!realm.ca_file.empty() && realm.server_name.empty()))
+    {
+        out.push_back({path + ".realm", "invalid id, token_file, allow, stun or TLS settings"});
+    }
+    for (auto& value : realm.stun)
+    {
+        auto ep = parse_listen(value);
+        if (!ep || !ep->port || ep->wildcard() || ep->transport)
+        {
+            out.push_back({path + ".realm.stun", "expected IP:port"});
+        }
+    }
+}
+
 void check_obfs(std::vector<problem>& out, const std::string& path, const obfs_config& obfs)
 {
     if (obfs.type != "salamander")
@@ -322,6 +353,10 @@ void check_protocol_inbound(
     }
     if (inbound.type == "hysteria2")
     {
+        if (inbound.realm)
+        {
+            check_realm(out, path, *inbound.realm, inbound.listen);
+        }
         if (inbound.obfs)
         {
             check_obfs(out, path + ".obfs", *inbound.obfs);
@@ -389,6 +424,14 @@ void check_protocol_outbound(std::vector<problem>& out, const std::string& path,
     }
     if (outbound.type == "hysteria2")
     {
+        if (outbound.realm)
+        {
+            check_realm(out, path, *outbound.realm, outbound.realm->bind);
+            if (outbound.detour || outbound.server_ports || (outbound.tls && outbound.tls->insecure.value_or(false)))
+            {
+                out.push_back({path + ".realm", "requires verified TLS and a dedicated socket without hopping"});
+            }
+        }
         if (outbound.obfs)
         {
             check_obfs(out, path + ".obfs", *outbound.obfs);

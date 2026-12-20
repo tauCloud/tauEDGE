@@ -1,5 +1,4 @@
 #pragma once
-
 #include <pace/net/udp.hpp>
 #include <pace/runtime/cancellation.hpp>
 #include <pace/runtime/io_context.hpp>
@@ -12,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include <edge/core/detail/realm.hpp>
 #include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
 #include <tau/proxy/hysteria2/server.hpp>
@@ -35,6 +35,7 @@ struct hysteria2_inbound_options
     /// The Hysteria 2 server: certificate, users, Salamander, bandwidths, masquerade, QUIC settings.
     tau::proxy::hysteria2::server_options server;
     bool dual_stack = false;
+    std::optional<detail::realm_options> realm;
 };
 
 /// A Hysteria 2 server (tau_proxy) on a QUIC listener. Every proxied TCP stream becomes a TCP session and every UDP
@@ -67,6 +68,7 @@ private:
     pace::task<void> connection(Connection accepted);
     void close_listeners() noexcept;
 
+    std::unique_ptr<detail::realm_server> realm_;
     std::string tag_;
     std::size_t max_connections_;
     std::shared_ptr<detail::proxy_bridge> bridge_;

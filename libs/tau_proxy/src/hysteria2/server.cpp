@@ -401,4 +401,10 @@ pace::task<void> server::serve_connection(plain_connection connection)
     auto self = impl_;
     co_await self->serve_connection(std::move(connection));
 }
+
+pace::task<void> server::serve_connection(pace::quic::basic_connection<injected_policies> connection)
+{
+    auto self = impl_;
+    co_await self->serve_connection(std::move(connection));
+}
 } // namespace tau::proxy::hysteria2

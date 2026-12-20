@@ -32,6 +32,11 @@ hysteria2_inbound::hysteria2_inbound(pace::io_context& io, hysteria2_inbound_opt
     , bridge_(std::make_shared<detail::proxy_bridge>(tag_, "hysteria2", handler))
     , server_(std::make_unique<tau::proxy::hysteria2::server>(std::move(options.server), *bridge_))
 {
+    if (options.realm)
+    {
+        realm_ = std::make_unique<detail::realm_server>(io, *server_, options.listen, std::move(*options.realm));
+        return;
+    }
     listeners_.push_back(server_->bind(io, options.listen));
     if (options.dual_stack)
     {
@@ -46,6 +51,10 @@ hysteria2_inbound::~hysteria2_inbound()
 
 void hysteria2_inbound::close_listeners() noexcept
 {
+    if (realm_)
+    {
+        realm_->close();
+    }
     for (auto& listener : listeners_)
     {
         std::visit([](auto& socket) { socket->close(); }, listener);
@@ -73,6 +82,11 @@ pace::task<void> hysteria2_inbound::run()
                 return pace::with_task_group(
                     [this](pace::task_group& group)
                     {
+                        if (realm_)
+                        {
+                            (void)group.spawn(realm_->run());
+                            return accept_loop(group, *realm_->listener);
+                        }
                         const auto accept = [&](auto& socket) { return accept_loop(group, *socket); };
                         if (listeners_.size() == 2)
                         {
@@ -110,7 +124,8 @@ void hysteria2_inbound::stop() noexcept
 
 target hysteria2_inbound::bound_address() const
 {
-    auto endpoint = std::visit([](auto& socket) { return socket->local_endpoint(); }, listeners_.front());
+    auto endpoint = realm_ ? realm_->socket.local_endpoint()
+                           : std::visit([](auto& socket) { return socket->local_endpoint(); }, listeners_.front());
     return target{.host = detail::unmap_ipv4(std::move(endpoint.address)), .port = endpoint.port};
 }
 

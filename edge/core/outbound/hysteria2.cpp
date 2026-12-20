@@ -138,7 +138,15 @@ pace::task<tau::proxy::hysteria2::client*> hysteria2_outbound::client()
     settings.up = options_.up;
     settings.down = options_.down;
     std::unique_ptr<tau::proxy::hysteria2::client> made;
-    if (detour_)
+    if (options_.realm)
+    {
+        tau::proxy::hysteria2::datagram_transport transport;
+        transport.server = detail::to_destination(options_.server);
+        transport.open = [options = *options_.realm, server = transport.server]()
+        { return detail::open_realm(options, server); };
+        made = std::make_unique<tau::proxy::hysteria2::client>(io, std::move(settings), std::move(transport));
+    }
+    else if (detour_)
     {
         session_meta hop{
             .id = 0,

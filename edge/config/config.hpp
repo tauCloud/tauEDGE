@@ -219,6 +219,13 @@ struct reality_config
     friend bool operator==(const reality_config&, const reality_config&) = default;
 };
 
+struct realm_config
+{
+    std::string endpoint, id, token_file, server_name, ca_file, bind;
+    std::vector<std::string> allow, stun;
+    friend bool operator==(const realm_config&, const realm_config&) = default;
+};
+
 /// Hysteria 2 obfuscation (sing-box `obfs`).
 struct obfs_config
 {
@@ -400,6 +407,7 @@ struct inbound_config
     std::optional<std::uint32_t> down_mbps;
     /// hysteria2: Salamander obfuscation.
     std::optional<obfs_config> obfs;
+    std::optional<realm_config> realm;
     /// hysteria2: ignore the bandwidth clients announce and use BBR both ways.
     std::optional<bool> ignore_client_bandwidth;
     std::optional<std::string> congestion_control{};
@@ -560,6 +568,7 @@ struct outbound_config
     std::optional<std::uint32_t> down_mbps;
     /// Salamander obfuscation; the server's password.
     std::optional<obfs_config> obfs;
+    std::optional<realm_config> realm;
     /// Port hopping: ports or ranges ("20000:30000") the connection hops between; the server's port is then unused.
     std::optional<std::vector<std::string>> server_ports;
     /// Port hopping: time between hops. Default "30s".

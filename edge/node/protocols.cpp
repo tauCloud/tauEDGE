@@ -259,6 +259,44 @@ vless_inbound_options make_vless_inbound_options(const config::inbound_config& i
     return options;
 }
 
+static detail::realm_options make_realm(const config::realm_config& realm)
+{
+    detail::realm_options options;
+    auto ep = config::parse_listen(realm.endpoint).value();
+    options.endpoint = {ep.host, ep.port};
+    options.name = realm.server_name;
+    options.id = realm.id;
+    options.token = trimmed(read_file(realm.token_file, "realm token"));
+    if (options.token.empty())
+    {
+        throw std::invalid_argument("empty realm token");
+    }
+    if (!realm.ca_file.empty())
+    {
+        options.ca = read_file(realm.ca_file, "realm CA");
+    }
+    if (!realm.bind.empty())
+    {
+        auto local = config::parse_listen(realm.bind).value();
+        options.bind = {local.host, local.port};
+    }
+    for (auto& value : realm.stun)
+    {
+        auto addr = config::parse_listen(value).value();
+        options.stun.push_back({addr.host, addr.port});
+    }
+    for (auto& value : realm.allow)
+    {
+        auto prefix = tau::tun::ip_prefix::parse(value);
+        if (!prefix)
+        {
+            throw std::invalid_argument("invalid realm.allow prefix");
+        }
+        options.allow.push_back(*prefix);
+    }
+    return options;
+}
+
 hysteria2_inbound_options make_hysteria2_inbound_options(const config::inbound_config& inbound)
 {
     auto listen = config::parse_listen(inbound.listen);
@@ -279,6 +317,10 @@ hysteria2_inbound_options make_hysteria2_inbound_options(const config::inbound_c
     options.server.certificate_pem = std::move(certificate);
     options.server.private_key_pem = std::move(key);
     options.server.users = make_hysteria2_users(inbound);
+    if (inbound.realm)
+    {
+        options.realm = make_realm(*inbound.realm);
+    }
     if (inbound.obfs)
     {
         options.server.obfs_password = inbound.obfs->password;
@@ -363,6 +405,10 @@ hysteria2_options make_hysteria2_options(const config::outbound_config& outbound
     }
     options.hop_interval = duration_or(outbound.hop_interval, options.hop_interval);
     options.password = outbound.password.value_or("");
+    if (outbound.realm)
+    {
+        options.realm = make_realm(*outbound.realm);
+    }
     if (outbound.obfs)
     {
         options.obfs_password = outbound.obfs->password;

@@ -355,6 +355,11 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
     {
         for (auto& inbound : *part.inbound)
         {
+            if (inbound.realm)
+            {
+                relative_path(inbound.realm->token_file);
+                relative_path(inbound.realm->ca_file);
+            }
             resolve(inbound.upstream_ca_file, base);
             if (inbound.files)
             {
@@ -385,6 +390,11 @@ void resolve_paths(config_fragment& part, const std::filesystem::path& base)
     {
         for (auto& outbound : *part.outbound)
         {
+            if (outbound.realm)
+            {
+                relative_path(outbound.realm->token_file);
+                relative_path(outbound.realm->ca_file);
+            }
             if (outbound.tls)
             {
                 resolve(outbound.tls->certificate_path, base);

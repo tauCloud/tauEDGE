@@ -99,6 +99,7 @@ public:
     /// Serves one connection the caller accepted on a listener from listen(); returns when it ends.
     pace::task<void> serve_connection(quic_connection connection);
     pace::task<void> serve_connection(plain_connection connection);
+    pace::task<void> serve_connection(pace::quic::basic_connection<injected_policies> connection);
 
 private:
     struct impl;

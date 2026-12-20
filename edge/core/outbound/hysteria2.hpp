@@ -1,5 +1,4 @@
 #pragma once
-
 #include <pace/runtime/io_context.hpp>
 #include <pace/runtime/task.hpp>
 
@@ -12,6 +11,7 @@
 #include <vector>
 
 #include <edge/core/detail/context_pool.hpp>
+#include <edge/core/detail/realm.hpp>
 #include <edge/core/outbound.hpp>
 #include <edge/core/outbound/tls.hpp>
 #include <edge/core/resolver.hpp>
@@ -37,6 +37,7 @@ struct hysteria2_options
     std::string password;
     /// Salamander password; empty: no obfuscation.
     std::string obfs_password;
+    std::optional<detail::realm_options> realm;
     std::uint64_t up = 0;
     std::uint64_t down = 0;
     /// TLS: server_name (default: the server's host), insecure and the CA certificates; `enabled` and `alpn` are
