@@ -53,6 +53,7 @@ struct config
 // Only coordinate additional NAT mappings for an authenticated, matching control address.
 std::optional<bool> varies(const signal& offer, std::string_view control_ip);
 
+/// Throws timed_out when a STUN server never answers, which also covers networks that block UDP.
 pace::task<void> gather(pace::udp::socket&, const config&, signal&);
 /// On success the socket owns the winning port, with all punch readers joined.
 pace::task<pace::udp::endpoint> establish(pace::udp::socket&, config&, std::span<const std::byte>, const signal&);

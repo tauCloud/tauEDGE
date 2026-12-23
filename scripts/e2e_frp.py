@@ -726,7 +726,8 @@ bindPort = {port}
             assert "negotiated random ports as receiver" in (root / "client.log").read_text()
         if network == "xtcp" and edge == "visitor":
             log = (root / "visitor.log").read_text()
-            assert ("punch timed out" in log) == (failure == "timeout")
+            assert ("direct path timed out" in log) == (failure in ("timeout", "stun"))
+            assert ("no STUN response" in log) == (failure == "stun")
             if not failure:
                 assert "punched UDP path" in log
     print("PASS", network, edge, failure or "transfer", flush=True)
@@ -751,7 +752,7 @@ def private_cases(binary, frp):
             for edge in roles:
                 cases = [None, "secret"] if edge == "visitor" else [None]
                 if edge == "visitor" and network == "xtcp":
-                    cases.append("timeout")
+                    cases += ["timeout", "stun"]
                 for failure in cases:
                     for server in servers:
                         server.visitor = None
@@ -760,7 +761,8 @@ def private_cases(binary, frp):
                     with tempfile.TemporaryDirectory() as directory:
                         root = Path(directory)
                         try:
-                            private_case(binary, frp, root, network, edge, echo.server_address[1], stun, failure)
+                            observers = [blackhole.getsockname()[1]] * 2 if failure == "stun" else stun
+                            private_case(binary, frp, root, network, edge, echo.server_address[1], observers, failure)
                         except BaseException:
                             for file in root.glob("*.log"):
                                 print(file.name, file.read_text(errors="replace")[-1500:])

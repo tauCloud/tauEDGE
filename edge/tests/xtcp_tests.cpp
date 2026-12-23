@@ -116,3 +116,53 @@ TEST_CASE("xtcp: deny unauthorized or oversized plans and release listeners on c
         }
     );
 }
+
+TEST_CASE("xtcp: an unreachable candidate leaves the others usable and then counts as a timeout")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto settings = options();
+            settings.random_ports = false;
+            settings.allow.push_back("198.51.100.0/24");
+            const auto secret = pace::as_bytes("loopback-test-secret");
+            udp_socket rx(io, {"127.0.0.1", 0}), tx(io, {"127.0.0.1", 0});
+            auto to_rx = offer(rx, true), to_tx = offer(tx, false);
+            // A loopback-bound socket cannot send to the documentation network.
+            to_rx.candidate_addrs.insert(to_rx.candidate_addrs.begin(), "198.51.100.7:20000");
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto waiting = group.spawn(xtcp::establish(rx, settings, secret, to_tx));
+                    const auto peer = co_await xtcp::establish(tx, settings, secret, to_rx);
+                    CHECK(peer.port == rx.local_endpoint().port);
+                    CHECK((co_await std::move(waiting)).port == tx.local_endpoint().port);
+                }
+            );
+            to_rx.candidate_addrs.resize(1);
+            to_rx.detect_behavior.read_timeout = 200;
+            CHECK(co_await failure_of(xtcp::establish(tx, settings, secret, to_rx)) == std::errc::timed_out);
+        }
+    );
+}
+
+TEST_CASE("xtcp: missing STUN responses are a timeout, so a configured fallback applies")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            udp_socket silent(io, {"127.0.0.1", 0});
+            for (const auto& server :
+                 {tau::edge::target{"127.0.0.1", silent.local_endpoint().port},
+                  tau::edge::target{"198.51.100.7", 3478}})
+            {
+                auto settings = options();
+                settings.stun = {server};
+                udp_socket socket(io, {"127.0.0.1", 0});
+                xtcp::signal data;
+                CHECK(co_await failure_of(xtcp::gather(socket, settings, data)) == std::errc::timed_out);
+                CHECK(data.mapped_addrs.empty());
+            }
+        }
+    );
+}

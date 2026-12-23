@@ -505,7 +505,20 @@ struct frp_service::state
         request.sid = std::move(sid);
         request.transaction_id = new_id();
         request.protocol = "quic";
-        co_await xtcp::gather(socket, direct_options, request);
+        try
+        {
+            co_await xtcp::gather(socket, direct_options, request);
+        }
+        catch (const std::system_error& e)
+        {
+            if (e.code() != std::errc::timed_out)
+            {
+                throw;
+            }
+            // Nothing was offered or read yet. The STCP fallback authenticates on its own.
+            log::info("{}: no STUN response, UDP is unavailable", tag);
+            co_return false;
+        }
         if (stream)
         {
             request.timestamp = now();
@@ -533,7 +546,7 @@ struct frp_service::state
                 {
                     co_return;
                 }
-                log::info("{}: punch timed out, authenticating STCP fallback {}", tag, fallback);
+                log::info("{}: direct path timed out, authenticating STCP fallback {}", tag, fallback);
             }
             const auto& name = network == "xtcp" ? fallback : tag;
             const auto until = pace::deadline::after(timeout);

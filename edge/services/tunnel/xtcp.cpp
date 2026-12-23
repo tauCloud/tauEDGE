@@ -62,7 +62,7 @@ task<void> gather(pace::udp::socket& socket, const config& settings, signal& dat
         std::array<std::byte, 2048> buffer;
         while (query.pending())
         {
-            (void)co_await socket.send_to(pace::as_bytes(query.request()), query.server());
+            (void)co_await socket.send_to(pace::as_result, pace::as_bytes(query.request()), query.server());
             auto until = pace::deadline::after(300ms);
             try
             {
@@ -85,7 +85,10 @@ task<void> gather(pace::udp::socket& socket, const config& settings, signal& dat
             }
         }
         // An unanswered STUN request is not evidence of a stable public mapping.
-        check(query.mapped().has_value());
+        if (!query.mapped())
+        {
+            throw std::system_error(std::make_error_code(std::errc::timed_out), "frp: no STUN mapping");
+        }
         const auto& addr = *query.mapped();
         data.mapped_addrs.push_back(detail::format_target({addr.address, addr.port}));
     }
@@ -272,6 +275,7 @@ struct exchange
         }
     }
 
+    // A refused send is only a failed candidate. The punch deadline decides whether the path is unavailable.
     task<void> send(pace::udp::socket& port, std::vector<pace::udp::socket>& extra)
     {
         const auto& behavior = data.detect_behavior;
@@ -281,7 +285,7 @@ struct exchange
         auto hello = seal(key, query);
         for (auto& p : peers)
         {
-            (void)co_await port.send_to(hello, p);
+            (void)co_await port.send_to(pace::as_result, hello, p);
         }
 
         if (!mapped_ip.empty())
@@ -293,7 +297,7 @@ struct exchange
                 {
                     if (peer.address == mapped_ip)
                     {
-                        (void)co_await item.send_to(hello, peer);
+                        (void)co_await item.send_to(pace::as_result, hello, peer);
                         break;
                     }
                 }
@@ -313,7 +317,7 @@ struct exchange
                     endpoint dest{mapped_ip, static_cast<std::uint16_t>(n)};
                     if (used.insert(dest.port).second)
                     {
-                        (void)co_await port.send_to(hello, dest);
+                        (void)co_await port.send_to(pace::as_result, hello, dest);
                     }
                 }
             }
@@ -329,7 +333,7 @@ struct exchange
                         continue;
                     }
                     co_await pace::sleep_for(15ms);
-                    (void)co_await port.send_to(hello, dest);
+                    (void)co_await port.send_to(pace::as_result, hello, dest);
                 }
             }
         }
@@ -339,7 +343,7 @@ struct exchange
             co_await pace::sleep_for(150ms);
             for (auto& p : peers)
             {
-                (void)co_await port.send_to(hello, p);
+                (void)co_await port.send_to(pace::as_result, hello, p);
             }
         }
     }
