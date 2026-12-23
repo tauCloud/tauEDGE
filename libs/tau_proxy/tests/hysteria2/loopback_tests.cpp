@@ -861,6 +861,29 @@ TEST_CASE("Realms v1 reuses the punched sockets for authenticated Hysteria 2")
     );
 }
 
+TEST_CASE("Realms v1 reaches a later candidate when an earlier one is unreachable")
+{
+    namespace realm = hy2::realm;
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket local(io, loopback(0)), remote(io, loopback(0));
+            const auto attempt = realm::generate();
+            // A loopback-bound socket cannot send to the documentation network.
+            const std::vector<pace::udp::endpoint> candidates{{"198.51.100.7", 4433}, remote.local_endpoint()};
+            const std::vector<pace::udp::endpoint> back{local.local_endpoint()};
+            co_await pace::with_task_group(
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto started = group.spawn(realm::punch(local, candidates, attempt, 2s));
+                    (void)co_await realm::punch(remote, back, attempt, 2s);
+                    CHECK((co_await std::move(started)).port == remote.local_endpoint().port);
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("Realms v1 ignores an unrelated attempt and respects the total deadline")
 {
     namespace realm = hy2::realm;

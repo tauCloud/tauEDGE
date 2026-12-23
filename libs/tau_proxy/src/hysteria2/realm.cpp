@@ -119,7 +119,8 @@ pace::task<pace::udp::endpoint> exchange(
         for (const auto& candidate : candidates)
         {
             const auto hello = encode(message::hello, attempt);
-            (void)co_await socket.send_to(hello, candidate);
+            // One unreachable candidate must not prevent trying the others.
+            (void)co_await socket.send_to(pace::as_result, hello, candidate);
         }
         const auto retry = pace::deadline::after(100ms);
         while (!retry.expired())

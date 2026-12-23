@@ -352,7 +352,7 @@ struct agent
                 if (*msg == realm::message::hello)
                 {
                     auto ack = realm::encode(realm::message::ack, attempt.keys);
-                    (void)co_await socket.send_to(ack, packet.sender);
+                    (void)co_await socket.send_to(pace::as_result, ack, packet.sender);
                 }
                 break;
             }
@@ -383,7 +383,9 @@ struct agent
                 auto hello = realm::encode(realm::message::hello, attempt.keys);
                 for (auto& peer : attempt.peers)
                 {
-                    (void)co_await socket.send_to(hello, peer);
+                    // An offer can name an unreachable address, and the network can change under an attempt.
+                    // Neither may end the listener or skip the remaining candidates.
+                    (void)co_await socket.send_to(pace::as_result, hello, peer);
                 }
             }
         }
