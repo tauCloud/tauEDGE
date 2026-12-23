@@ -26,23 +26,6 @@ bool same(const endpoint& a, const endpoint& b)
 {
     return a.address == b.address && a.port == b.port;
 }
-
-pace::task<bool> transmit(pace::udp::socket& socket, packet bytes, endpoint dest)
-{
-    try
-    {
-        (void)co_await socket.send_to(bytes, dest);
-        co_return true;
-    }
-    catch (const std::system_error& e)
-    {
-        if (e.code() == std::errc::operation_canceled)
-        {
-            throw;
-        }
-        co_return false;
-    }
-}
 } // namespace
 
 packet grant(unsigned host, const endpoint& peer, const peer_key& key)
@@ -66,6 +49,24 @@ direct_paths::direct_paths(const ip_address& address, pace::udp::endpoint gatewa
 direct_paths::~direct_paths()
 {
     pace::crypto::erase(secret_);
+}
+
+pace::task<bool> direct_paths::transmit(packet bytes, pace::udp::endpoint dest)
+{
+    const auto guard = co_await writing_.scoped_lock();
+    try
+    {
+        (void)co_await socket_.send_to(bytes, dest);
+        co_return true;
+    }
+    catch (const std::system_error& e)
+    {
+        if (e.code() == std::errc::operation_canceled)
+        {
+            throw;
+        }
+        co_return false;
+    }
 }
 
 packet direct_paths::registration() const
@@ -92,7 +93,7 @@ pace::task<void> direct_paths::update(packet_view frame)
     if (frame[0] == std::byte(control::probe))
     {
         check(frame.size() == 33);
-        (void)co_await transmit(socket_, packet(frame.begin() + 1, frame.end()), gateway_);
+        (void)co_await transmit(packet(frame.begin() + 1, frame.end()), gateway_);
         co_return;
     }
     auto host = std::to_integer<unsigned>(frame[1]);
@@ -155,7 +156,7 @@ pace::task<bool> direct_paths::send(packet_view bytes)
     }
     if (auto data = route.session.encrypt(bytes, 1400))
     {
-        if (co_await transmit(socket_, std::move(*data), route.peer))
+        if (co_await transmit(std::move(*data), route.peer))
         {
             transmitted_ += bytes.size();
             co_return true;
@@ -192,16 +193,16 @@ pace::task<void> direct_paths::maintain()
             if (address_.bytes[3] < host && route.session.needs_rekey() && now >= route.retry)
             {
                 route.retry = now + 3s;
-                (void)co_await transmit(socket_, route.session.initiate(), route.peer);
+                (void)co_await transmit(route.session.initiate(), route.peer);
             }
             else if (auto ping = route.session.encrypt())
             {
-                (void)co_await transmit(socket_, std::move(*ping), route.peer);
+                (void)co_await transmit(std::move(*ping), route.peer);
             }
             else
             {
                 // Open the reverse NAT mapping without sending plaintext IP.
-                (void)co_await transmit(socket_, packet(1), route.peer);
+                (void)co_await transmit(packet(1), route.peer);
             }
         }
         co_await pace::sleep_for(1s);
@@ -235,7 +236,7 @@ pace::task<void> direct_paths::receive(std::function<void(packet_view)> deliver)
         {
             if (auto reply = route.session.respond(data))
             {
-                (void)co_await transmit(socket_, std::move(*reply), route.peer);
+                (void)co_await transmit(std::move(*reply), route.peer);
             }
             continue;
         }
@@ -243,7 +244,7 @@ pace::task<void> direct_paths::receive(std::function<void(packet_view)> deliver)
         {
             if (auto ping = route.session.encrypt())
             {
-                (void)co_await transmit(socket_, std::move(*ping), route.peer);
+                (void)co_await transmit(std::move(*ping), route.peer);
             }
             continue;
         }

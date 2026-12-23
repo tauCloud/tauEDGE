@@ -599,6 +599,21 @@ TEST_CASE("vnet: WireGuard direct paths require current grants and the authorize
                         co_await pace::sleep_for(10ms);
                     }
                     CHECK(returned == reply);
+                    // Several tasks share the UDP socket. Overlapping sends must queue instead of failing the link.
+                    unsigned delivered = 0;
+                    co_await pace::with_task_group(
+                        [&](pace::task_group& senders) -> pace::task<void>
+                        {
+                            for (unsigned i = 0; i < 32; ++i)
+                            {
+                                (void)senders.spawn(
+                                    [&]() -> pace::task<void> { delivered += co_await left.send(payload); }
+                                );
+                            }
+                            co_return;
+                        }
+                    );
+                    CHECK(delivered == 32);
                     auto forged = udp(phone4, b);
                     CHECK_FALSE(co_await left.send(forged));
                     packet revoke{std::byte(control::withdraw), std::byte{12}};

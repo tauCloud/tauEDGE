@@ -50,11 +50,15 @@ def udp(src, dst, payload, port=12345):
     return header[:10] + struct.pack('!H', checksum ^ 65535) + header[12:] + body
 
 
-def login(port, token, alpn=ALPN):
+def login(port, token, alpn=ALPN, window=None):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations(cafile=str(TLS / 'example-ca.pem'))
     ctx.set_alpn_protocols([alpn])
-    with socket.create_connection((HOST, port), timeout=3) as raw:
+    with socket.socket() as raw:
+        raw.settimeout(3)
+        if window:
+            raw.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, window)
+        raw.connect((HOST, port))
         s = ctx.wrap_socket(raw, server_hostname='localhost')
     try:
         assert s.selected_alpn_protocol() == alpn
@@ -139,6 +143,41 @@ def test_hub(port, alice, bob):
             except ConnectionResetError:
                 pass
     print('PASS TLS VNet concurrency, authentication, isolation, bidirectional IP and address reuse')
+
+
+def congested(directory, port):
+    """A full data queue may drop IP packets, but never control frames, the connection or other devices."""
+    slow, _ = login(port, (directory / 'slow').read_bytes(), 'tau-vnet/2', window=32768)
+    fast, _ = login(port, (directory / 'fast').read_bytes(), 'tau-vnet/2')
+    other, _ = login(port, (directory / 'other').read_bytes(), 'tau-vnet/2')
+    with slow, fast, other:
+        slow.settimeout(10)
+        frame(slow, b'\1' + secrets.token_bytes(32))
+        data = udp('10.77.0.31', '10.77.0.30', bytes(1300))
+        block = (struct.pack('!H', len(data)) + data) * 64
+        # Stay below the 15 second write deadline while several probes meet a full queue.
+        until = time.monotonic() + 5
+        while time.monotonic() < until:
+            fast.sendall(block)
+            time.sleep(.01)
+        frame(slow)
+        probes = 0
+        while probes < 3:
+            probes += packet(slow)[:1] == b'\2'
+
+        # Send as fast as possible. Another account must still be served.
+        done = time.monotonic() + 3
+        def flood():
+            while time.monotonic() < done:
+                fast.sendall(block)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            sending = pool.submit(flood)
+            time.sleep(.5)
+            other.settimeout(1.5)
+            frame(other)
+            assert packet(other) == b''
+            sending.result()
+    print('PASS full gateway queue keeps control frames, the slow device and other accounts alive')
 
 
 def expiry(port, token):
@@ -325,7 +364,8 @@ def main(directory):
         accounts.append(dict(id=name, token_file=name, capacity=2))
     accounts.extend([fixed(directory, ['phone','pc'], 'fixed'), fixed(directory, ['other'], 'foreign'),
                      fixed(directory, ['billed','legacy'], 'paid', metered=True),
-                     fixed(directory, ['left','right'], 'native-pair')])
+                     fixed(directory, ['left','right'], 'native-pair'),
+                     fixed(directory, ['slow','fast'], 'congested', base=30)])
     server = dict(**common, accounts=accounts, certificate_file=str(TLS / 'example.pem'),
                   key_file=str(TLS / 'example.key'))
     if '--tun' in sys.argv:
@@ -340,6 +380,7 @@ def main(directory):
                 time.sleep(.05)
         test_hub(port, tokens['alice'], tokens['bob'])
         discovery(directory, port)
+        congested(directory, port)
         if '--expiry' in sys.argv:
             expiry(port, tokens['idle'])
         if '--tun' in sys.argv:

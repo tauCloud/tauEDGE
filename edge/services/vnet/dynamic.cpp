@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <map>
 #include <optional>
 #include <set>
 #include <stdexcept>
@@ -26,7 +27,6 @@ using namespace std::chrono_literals;
 using tau::tun::ip_address;
 using transfer::packet;
 using transfer::packet_view;
-using queue = pace::channel<packet>;
 using wire = pace::tls::stream;
 using challenge = std::array<std::byte, 32>;
 constexpr std::size_t mtu = 1400;
@@ -86,24 +86,61 @@ pace::task<packet> receive(wire& stream)
     co_return data;
 }
 
-pace::task<void> write_loop(wire& stream, queue& outgoing, direct_paths* paths = nullptr)
+/// Frames for one TLS writer. IP packets are dropped when the queue is full, as on any congested link.
+/// Control frames bypass that queue: only the latest one per slot matters, so they are bounded and never dropped.
+class outbox
 {
-    std::array<std::byte, mtu + 2> frame{};
-    while (auto data = co_await outgoing.receive())
+public:
+    bool send(packet data)
     {
-        if (paths && !data->empty() && data->front() >= std::byte{0x40} && co_await paths->send(*data))
+        return frames_.try_send(std::move(data)) == pace::send_status::sent;
+    }
+
+    void control(unsigned slot, packet data)
+    {
+        const bool idle = urgent_.empty();
+        urgent_.insert_or_assign(slot, std::move(data));
+        if (idle)
         {
-            continue;
+            // Wake a waiting writer. If the queue is full it is already busy and checks before its next frame.
+            (void)frames_.try_send(std::nullopt);
         }
-        frame[0] = static_cast<std::byte>(data->size() >> 8);
-        frame[1] = static_cast<std::byte>(data->size() & 255);
-        std::copy(data->begin(), data->end(), frame.begin() + 2);
+    }
+
+    pace::task<void> run(wire& stream, direct_paths* paths = nullptr)
+    {
+        while (auto next = co_await frames_.receive())
+        {
+            while (!urgent_.empty())
+            {
+                const auto entry = urgent_.extract(urgent_.begin());
+                co_await write(stream, entry.mapped());
+            }
+            const auto& data = *next;
+            if (!data || (paths && !data->empty() && data->front() >= std::byte{0x40} && co_await paths->send(*data)))
+            {
+                continue;
+            }
+            co_await write(stream, *data);
+        }
+    }
+
+private:
+    pace::task<void> write(wire& stream, const packet& data)
+    {
+        frame_[0] = static_cast<std::byte>(data.size() >> 8);
+        frame_[1] = static_cast<std::byte>(data.size() & 255);
+        std::copy(data.begin(), data.end(), frame_.begin() + 2);
         co_await pace::with_deadline(
             pace::deadline::after(15s),
-            stream.write_all(std::span(frame).first(2 + data->size()))
+            stream.write_all(std::span(frame_).first(2 + data.size()))
         );
     }
-}
+
+    pace::channel<std::optional<packet>> frames_{pace::this_context(), 64};
+    std::map<unsigned, packet> urgent_;
+    std::array<std::byte, mtu + 2> frame_{};
+};
 
 struct slot
 {
@@ -177,7 +214,7 @@ std::vector<slot> slots(const std::vector<membership>& accounts, std::vector<dev
 
 struct session
 {
-    queue& outgoing;
+    outbox& outgoing;
     pace::cancellation_source stop;
     std::string remote;
     std::optional<peer_key> key;
@@ -186,12 +223,11 @@ struct session
     std::chrono::steady_clock::time_point observed{};
     std::uint64_t measured = 0, reported = 0;
 
+    // Slot 0 holds the current probe. A newer grant or withdrawal of one host replaces the older one.
     void control_frame(packet data)
     {
-        if (outgoing.try_send(std::move(data)) != pace::send_status::sent)
-        {
-            stop.request_cancellation();
-        }
+        const auto slot = data.front() == std::byte(control::probe) ? 0U : std::to_integer<unsigned>(data[1]);
+        outgoing.control(slot, std::move(data));
     }
 };
 
@@ -398,7 +434,7 @@ struct hub
         try
         {
             wire stream(std::move(accepted), tls, pace::tls::role::server);
-            queue outgoing(pace::this_context(), 64);
+            outbox outgoing;
             const auto account = co_await pace::with_deadline(pace::deadline::after(8s), authenticate(stream));
             session current{
                 .outgoing = outgoing,
@@ -435,13 +471,19 @@ struct hub
                 {.cancellation = current.stop.token()},
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    (void)group.spawn(write_loop(stream, outgoing));
-                    for (;;)
+                    (void)group.spawn(outgoing.run(stream));
+                    for (unsigned burst = 1;; ++burst)
                     {
+                        if (burst % 32 == 0)
+                        {
+                            // Buffered frames complete without suspending. Let the writers, timers and other
+                            // devices run before one fast sender fills every queue.
+                            co_await pace::yield();
+                        }
                         auto data = co_await pace::with_deadline(pace::deadline::after(45s), receive(stream));
                         if (data.empty())
                         {
-                            (void)outgoing.try_send(packet{});
+                            (void)outgoing.send(packet{});
                         }
                         else if (
                             stream.selected_protocol() == protocol2 && std::to_integer<unsigned>(data.front()) < 16
@@ -455,7 +497,7 @@ struct hub
                         )
                         {
                             auto size = data.size();
-                            if (active[*dst]->outgoing.try_send(std::move(data)) == pace::send_status::sent)
+                            if (active[*dst]->outgoing.send(std::move(data)))
                             {
                                 current.measured += size;
                             }
@@ -503,28 +545,28 @@ pace::task<ip_address> login(
     co_return address;
 }
 
-pace::task<void> keepalive(queue& outgoing, direct_paths* paths)
+pace::task<void> keepalive(outbox& outgoing, direct_paths* paths)
 {
     for (;;)
     {
         co_await pace::sleep_for(paths ? 2s : 10s);
         if (paths)
         {
-            (void)outgoing.try_send(paths->report());
+            outgoing.control(0, paths->report());
         }
-        (void)outgoing.try_send(packet{});
+        (void)outgoing.send(packet{});
     }
 }
 
 struct sender final : tun::packet_sink
 {
-    queue outgoing{pace::this_context(), 64};
+    outbox outgoing;
 
     void on_packet(packet_view bytes) override
     {
         if (!bytes.empty() && bytes.size() <= mtu)
         {
-            (void)outgoing.try_send(packet(bytes.begin(), bytes.end()));
+            (void)outgoing.send(packet(bytes.begin(), bytes.end()));
         }
     }
 
@@ -593,7 +635,7 @@ pace::task<void> join(const link_options& options, const std::string& server_nam
             pace::udp::endpoint{options.endpoint.address, options.endpoint.port},
             stream.local_endpoint().address
         );
-        (void)local.outgoing.try_send(paths->registration());
+        (void)local.outgoing.send(paths->registration());
     }
     auto deliver = [&](packet_view data)
     {
@@ -612,7 +654,7 @@ pace::task<void> join(const link_options& options, const std::string& server_nam
             }
             (void)group.spawn(keepalive(local.outgoing, paths.get()));
             (void)group.spawn(local.run(link));
-            (void)group.spawn(write_loop(stream, local.outgoing, paths.get()));
+            (void)group.spawn(local.outgoing.run(stream, paths.get()));
             for (;;)
             {
                 const auto data = co_await pace::with_deadline(pace::deadline::after(45s), receive(stream));

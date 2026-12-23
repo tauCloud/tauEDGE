@@ -1,5 +1,6 @@
 #pragma once
 #include <pace/net/udp.hpp>
+#include <pace/runtime/sync.hpp>
 #include <pace/runtime/task.hpp>
 
 #include <chrono>
@@ -44,6 +45,7 @@ public:
 
 private:
     using clock = std::chrono::steady_clock;
+    pace::task<bool> transmit(packet bytes, pace::udp::endpoint dest);
 
     struct path
     {
@@ -57,6 +59,8 @@ private:
     tau::tun::ip_address address_;
     pace::udp::endpoint gateway_;
     pace::udp::socket socket_;
+    // The TLS reader, TUN writer, receiver and timer all send. A UDP socket allows one send at a time.
+    pace::async_mutex writing_{socket_.context()};
     peer_key secret_{};
     std::map<unsigned, path> paths_;
     std::uint64_t transmitted_ = 0;
