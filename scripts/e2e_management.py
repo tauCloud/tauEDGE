@@ -169,6 +169,20 @@ def read_only(api, session, generation):
     require(api.status()["generation"] == generation, "denied reload changed the generation")
 
 
+def listeners(api, proxy):
+    reader = Management(api.port, READ_ONLY_TOKEN)
+    page = json.loads(reader.request("GET", "/api/v1/listeners"))
+    require(page == {"total": 1, "items": [{
+        "tag": "local", "type": "socks", "network": "tcp", "address": f"{HOST}:{proxy}",
+        "state": "serving", "failures": 0, "last_failure_at": 0}]}, "incorrect listener status")
+    beyond = json.loads(reader.request("GET", "/api/v1/listeners?offset=5"))
+    require(beyond == {"total": 1, "items": []}, "incorrect listener page")
+    api.request("GET", "/api/v1/listeners?period=0", 400)
+    metrics = reader.request("GET", "/api/v1/metrics")
+    for line in (b"tauedge_listeners 1", b"tauedge_listeners_down 0", b"tauedge_listener_failures_total 0"):
+        require(line in metrics.splitlines(), "missing listener metric")
+
+
 def audit(log):
     entries = []
     for line in log.splitlines():
@@ -347,6 +361,7 @@ ip_cidr = ["127.0.0.1/32"]
 outbound = "direct"
 """, encoding="utf-8")
     with running(binary, root, config) as (api, proxy, proc, log):
+        listeners(api, proxy)
         exercise(api, proxy, target, config)
         if hasattr(signal, "SIGHUP"):
             rotate_keys(root, proc, api, log)

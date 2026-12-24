@@ -43,6 +43,18 @@ const config::inbound_config* find_inbound(const config::edge_config& config, st
     return found == config.inbound.end() ? nullptr : &*found;
 }
 
+/// The same listener on the port it was actually bound to, when the configuration leaves the choice to the system.
+config::inbound_config pin_port(config::inbound_config settings, std::uint16_t port)
+{
+    if (const auto address = config::parse_listen(settings.listen); address && address->port == 0)
+    {
+        const auto slash = settings.listen.rfind('/');
+        const auto transport = slash == std::string::npos ? std::string() : settings.listen.substr(slash);
+        settings.listen = detail::format_target({address->host, port}) + transport;
+    }
+    return settings;
+}
+
 std::string join(const std::vector<std::string>& tags)
 {
     std::string text;
@@ -269,7 +281,13 @@ private:
 struct edge_node::listener
 {
     config::inbound_config config;
+    /// Closed once it failed, and empty after an attempt to bind it again failed too.
     std::unique_ptr<inbound> running;
+    target address; ///< The last bound address.
+    bool serving = false;
+    std::uint64_t failures = 0;
+    std::chrono::sys_seconds failed_at{};
+    pace::cancellation_source stopping; ///< Ends the wait to bind it again.
     std::optional<pace::join_handle<void>> done;
 };
 
@@ -400,13 +418,38 @@ std::optional<pace::tcp::endpoint> edge_node::listening(std::string_view tag) co
 {
     for (const auto& entry : listeners_)
     {
-        if (entry->config.tag == tag)
+        if (entry->config.tag == tag && entry->serving)
         {
-            const auto bound = entry->running->bound_address();
-            return pace::tcp::endpoint{bound.host, bound.port};
+            return pace::tcp::endpoint{entry->address.host, entry->address.port};
         }
     }
     return std::nullopt;
+}
+
+std::vector<listener_status> edge_node::listeners() const
+{
+    std::vector<listener_status> result;
+    result.reserve(listeners_.size());
+    for (const auto& entry : listeners_)
+    {
+        result.push_back(
+            {.tag = entry->config.tag,
+             .type = entry->config.type,
+             .address = entry->address,
+             .udp = config::is_udp_listener(entry->config),
+             .serving = entry->serving,
+             .failures = entry->failures,
+             .failed_at = entry->failed_at}
+        );
+    }
+    // Restarted listeners move to the end of the table. Keep pages stable.
+    std::ranges::sort(result, {}, &listener_status::tag);
+    return result;
+}
+
+std::uint64_t edge_node::listener_failures() const noexcept
+{
+    return listener_failures_;
 }
 
 std::optional<services::gateway::udp_status> edge_node::udp_status(std::string_view tag) const
@@ -503,7 +546,9 @@ std::shared_ptr<edge_node::listener> edge_node::bind_listener(
     entry->config = inbound;
     auto settings = inbound;
     settings.dual_stack = inbound.dual_stack.value_or(current()->configuration().node.dual_stack);
-    entry->running = make_listener(pace::this_context(), settings, *listener_handler_, upstreams);
+    entry->running = options_.make(pace::this_context(), settings, *listener_handler_, upstreams);
+    entry->address = entry->running->bound_address();
+    entry->serving = true;
 #if !defined(TAUEDGE_GATEWAY_ONLY) && !defined(_WIN32)
     if (runtime_ && parallel_proxy(settings))
     {
@@ -533,14 +578,16 @@ std::shared_ptr<edge_node::listener> edge_node::bind_listener(
 void edge_node::start_listener(std::shared_ptr<listener> entry)
 {
     const auto& inbound = entry->config;
-    const auto bound = entry->running->bound_address();
-    log::info(
-        "{}: {} inbound listening on {}{}",
-        inbound.tag,
-        inbound.type,
-        detail::format_target(bound),
-        config::is_udp_listener(inbound) ? "/udp" : ""
-    );
+    if (entry->serving)
+    {
+        log::info(
+            "{}: {} inbound listening on {}{}",
+            inbound.tag,
+            inbound.type,
+            detail::format_target(entry->address),
+            config::is_udp_listener(inbound) ? "/udp" : ""
+        );
+    }
     if (group_)
     {
         entry->done = group_->spawn(serve_listener(entry));
@@ -550,21 +597,88 @@ void edge_node::start_listener(std::shared_ptr<listener> entry)
 
 pace::task<void> edge_node::serve_listener(std::shared_ptr<listener> entry)
 {
-    try
+    constexpr auto healthy = std::chrono::minutes(1);
+    const auto first = options_.listener_retry;
+    const auto cancelled = co_await pace::this_task::cancellation();
+    const auto stopped = [&] { return cancelled.cancelled() || entry->stopping.token().cancelled(); };
+    auto delay = first;
+    for (;;)
     {
-        co_await entry->running->run();
-    }
-    catch (const std::system_error& error)
-    {
-        if (error.code() != std::errc::operation_canceled)
+        if (entry->serving)
         {
-            log::error("{}: listener failed: {}", entry->config.tag, error.what());
+            const auto started = std::chrono::steady_clock::now();
+            std::string reason = "it ended unexpectedly";
+            try
+            {
+                co_await entry->running->run();
+            }
+            catch (const std::exception& error)
+            {
+                reason = error.what();
+            }
+            if (stopped())
+            {
+                co_return;
+            }
+            record_failure(*entry);
+            if (std::chrono::steady_clock::now() - started >= healthy)
+            {
+                delay = first;
+            }
+            log::error("{}: listener failed, restarting it in {} ms: {}", entry->config.tag, delay.count(), reason);
+        }
+        const auto wait = delay;
+        delay = std::min(delay * 2, first * 32);
+        std::string reason;
+        try
+        {
+            co_await pace::with_cancellation(entry->stopping.token(), [&]() { return rebind_listener(*entry, wait); });
+        }
+        catch (const std::exception& error)
+        {
+            reason = error.what();
+        }
+        if (stopped())
+        {
+            co_return;
+        }
+        if (!entry->serving)
+        {
+            log::warn(
+                "{}: cannot restart the listener, retrying in {} ms: {}",
+                entry->config.tag,
+                delay.count(),
+                reason
+            );
         }
     }
-    catch (const std::exception& error)
-    {
-        log::error("{}: listener failed: {}", entry->config.tag, error.what());
-    }
+}
+
+pace::task<void> edge_node::rebind_listener(listener& entry, std::chrono::milliseconds delay)
+{
+    co_await pace::sleep_for(delay);
+    // From here on no reload is using the failed listener, and nothing below suspends.
+    const auto guard = co_await listener_updates_->scoped_lock();
+    entry.running.reset();
+    auto fresh = bind_listener(pin_port(entry.config, entry.address.port), upstreams_);
+    entry.running = std::move(fresh->running);
+    entry.address = std::move(fresh->address);
+    entry.serving = true;
+    log::info(
+        "{}: {} inbound listening on {}{} again",
+        entry.config.tag,
+        entry.config.type,
+        detail::format_target(entry.address),
+        config::is_udp_listener(entry.config) ? "/udp" : ""
+    );
+}
+
+void edge_node::record_failure(listener& entry)
+{
+    entry.serving = false;
+    ++entry.failures;
+    entry.failed_at = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
+    ++listener_failures_;
 }
 
 pace::task<void> edge_node::stop_listener(std::string_view tag)
@@ -576,7 +690,11 @@ pace::task<void> edge_node::stop_listener(std::string_view tag)
     }
     auto entry = *found;
     listeners_.erase(found);
-    entry->running->stop();
+    entry->stopping.request_cancellation();
+    if (entry->running)
+    {
+        entry->running->stop();
+    }
     if (entry->done)
     {
         auto done = std::move(*entry->done);
@@ -618,6 +736,7 @@ pace::task<void> edge_node::run(pace::runtime& workers, config::config_source* s
                             co_await bootstrap_control();
                         }
                         runtime_ = &workers;
+                        listener_updates_.emplace(pace::this_context());
                         group_ = &group;
                         auto generation = current();
                         auto prepared = prepare_upstreams(generation->configuration(), {});
@@ -813,6 +932,11 @@ pace::task<apply_result> edge_node::apply_configuration(
         log::error("configuration not applied: {}", result.error);
         co_return result;
     }
+    pace::async_mutex::guard listener_update;
+    if (group_)
+    {
+        listener_update = co_await listener_updates_->scoped_lock();
+    }
     auto before = current();
     const auto& old_config = before->configuration();
     if (next->node.proxy_workers != old_config.node.proxy_workers)
@@ -963,7 +1087,7 @@ pace::task<apply_result> edge_node::apply_configuration(
     struct departure
     {
         config::inbound_config original;
-        std::uint16_t port;
+        target address;
         bool reused = false;
         bool stopped = false;
     };
@@ -997,7 +1121,7 @@ pace::task<apply_result> edge_node::apply_configuration(
         }
         else if (active && action == listener_change::restart)
         {
-            to_stop.push_back({(*running)->config, (*running)->running->bound_address().port});
+            to_stop.push_back({(*running)->config, (*running)->address});
             (wanted ? result.restarted : result.stopped).push_back(tag);
             if (wanted)
             {
@@ -1026,7 +1150,10 @@ pace::task<apply_result> edge_node::apply_configuration(
             for (const auto& [entry, inbound] : to_update)
             {
                 binding = inbound->tag;
-                updates.push_back(prepare_listener_update(*entry->running, *inbound, next_upstreams));
+                // A listener that is waiting for its port takes the new settings when it is bound again.
+                updates.push_back(
+                    entry->running ? prepare_listener_update(*entry->running, *inbound, next_upstreams) : [] {}
+                );
             }
             for (const auto* inbound : to_start)
             {
@@ -1035,7 +1162,7 @@ pace::task<apply_result> edge_node::apply_configuration(
                 bool reused = false;
                 for (auto& old : to_stop)
                 {
-                    if (address && address->port == old.port
+                    if (address && address->port == old.address.port
                         && config::is_udp_listener(old.original) == config::is_udp_listener(*inbound))
                     {
                         old.reused = true;
@@ -1077,23 +1204,21 @@ pace::task<apply_result> edge_node::apply_configuration(
                 {
                     continue;
                 }
+                std::shared_ptr<listener> restored;
                 try
                 {
                     // Reclaim the actual port even when the old configuration asked for an ephemeral one.
-                    auto previous = old.original;
-                    const auto address = config::parse_listen(previous.listen);
-                    if (address && address->port == 0)
-                    {
-                        previous.listen = detail::format_target({address->host, old.port});
-                    }
-                    auto restored = bind_listener(previous, upstreams_);
-                    restored->config = old.original;
-                    start_listener(std::move(restored));
+                    restored = bind_listener(pin_port(old.original, old.address.port), upstreams_);
                 }
                 catch (const std::exception& failure)
                 {
-                    result.error += std::format("; cannot restore {}: {}", old.original.tag, failure.what());
+                    result.error += std::format("; cannot restore {} yet: {}", old.original.tag, failure.what());
+                    restored = std::make_shared<listener>();
+                    restored->address = old.address;
+                    record_failure(*restored);
                 }
+                restored->config = old.original;
+                start_listener(std::move(restored));
             }
             log::error("configuration not applied: {}", result.error);
             co_return result;

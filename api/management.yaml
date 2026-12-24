@@ -104,6 +104,9 @@ paths:
       description: |
         The active gauge counts sessions in the shared registry. Cumulative
         session and payload byte counters start from zero at process startup.
+        tauedge_listeners_down counts configured listeners that failed and are
+        waiting to be bound again. The failure counter keeps the failures of
+        listeners removed since.
         No user or device labels are exported.
       responses:
         '200':
@@ -117,6 +120,55 @@ paths:
                 tauedge_sessions_total 5
                 tauedge_uplink_bytes_total 4096
                 tauedge_downlink_bytes_total 2048
+                tauedge_listeners 2
+                tauedge_listeners_down 1
+                tauedge_listener_failures_total 3
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /listeners:
+    parameters:
+      - $ref: '#/components/parameters/Timestamp'
+      - $ref: '#/components/parameters/Nonce'
+      - $ref: '#/components/parameters/Offset'
+    get:
+      operationId: managementListeners
+      summary: List inbound listeners by tag and whether each one is serving
+      description: |
+        Covers the [[inbound]] entries that own a listening socket. A listener
+        that fails is bound again on the same port after 1 second, then after
+        delays doubling up to 32 seconds. The delay starts over once the
+        listener has served for a minute. The cause is only written to the
+        process log. TUN, WireGuard, IKEv2, reverse tunnels and this management
+        listener are not listed.
+      responses:
+        '200':
+          description: Up to 128 listeners and the total before pagination
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ListenerPage'
+              example:
+                total: 2
+                items:
+                  - tag: office
+                    type: hysteria2
+                    network: udp
+                    address: 192.0.2.10:443
+                    state: restarting
+                    failures: 3
+                    last_failure_at: 1766534400
+                  - tag: web
+                    type: reverse_proxy
+                    network: tcp
+                    address: '[::]:443'
+                    state: serving
+                    failures: 0
+                    last_failure_at: 0
+        '400':
+          $ref: '#/components/responses/InvalidInput'
         '401':
           $ref: '#/components/responses/Unauthorized'
         default:
@@ -510,6 +562,45 @@ components:
           description: No traffic reporting error recorded, also true before a first attempt.
         totals:
           $ref: '#/components/schemas/Totals'
+    ListenerPage:
+      type: object
+      additionalProperties: false
+      required: [total, items]
+      properties:
+        total:
+          $ref: '#/components/schemas/Unsigned'
+        items:
+          type: array
+          maxItems: 128
+          items:
+            $ref: '#/components/schemas/Listener'
+    Listener:
+      type: object
+      additionalProperties: false
+      required: [tag, type, network, address, state, failures, last_failure_at]
+      properties:
+        tag:
+          $ref: '#/components/schemas/Nonempty'
+        type:
+          type: string
+          description: Configured inbound type.
+        network:
+          type: string
+          enum: [tcp, udp]
+        address:
+          type: string
+          description: Last bound address and actual port. IPv6 addresses are bracketed.
+        state:
+          type: string
+          enum: [serving, restarting]
+          description: A restarting listener accepts no traffic until its port is bound again.
+        failures:
+          $ref: '#/components/schemas/Unsigned'
+          description: Times the listener stopped because of an error since a reload last started it. Failed attempts to bind it again are not counted.
+        last_failure_at:
+          type: integer
+          minimum: 0
+          description: Unix seconds of the latest counted failure, or zero if none.
     ConnectionPage:
       type: object
       additionalProperties: false

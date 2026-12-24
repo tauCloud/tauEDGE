@@ -9,11 +9,13 @@
 #include <expected>
 #include <fstream>
 #include <map>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 
 #include <edge/backend/json.hpp>
 #include <edge/backend/signature.hpp>
+#include <edge/core/detail/session_text.hpp>
 #include <edge/core/inbound/tcp_inbound.hpp>
 #include <edge/core/log.hpp>
 #include <edge/node/management.hpp>
@@ -47,6 +49,17 @@ struct connection
     std::uint64_t uplink_bytes;
     std::uint64_t downlink_bytes;
     bool cancel_requested;
+};
+
+struct listener
+{
+    std::string tag;
+    std::string type;
+    std::string network;
+    std::string address;
+    std::string state;
+    std::uint64_t failures;
+    std::int64_t last_failure_at;
 };
 
 } // namespace admin
@@ -419,14 +432,19 @@ private:
         if (target == "metrics")
         {
             const auto s = sessions.totals();
+            const auto listeners = node_.listeners();
             auto reply = http::text(
                 std::format(
                     "tauedge_active_sessions {}\ntauedge_sessions_total {}\ntauedge_uplink_bytes_total "
-                    "{}\ntauedge_downlink_bytes_total {}\n",
+                    "{}\ntauedge_downlink_bytes_total {}\ntauedge_listeners {}\ntauedge_listeners_down "
+                    "{}\ntauedge_listener_failures_total {}\n",
                     s.active,
                     s.sessions,
                     s.uplink_bytes,
-                    s.downlink_bytes
+                    s.downlink_bytes,
+                    listeners.size(),
+                    std::ranges::count(listeners, false, &listener_status::serving),
+                    node_.listener_failures()
                 )
             );
             reply.content_type = "text/plain; version=0.0.4; charset=utf-8";
@@ -488,6 +506,25 @@ private:
                      row.uplink_bytes,
                      row.downlink_bytes,
                      row.cancel_requested}
+                );
+            }
+            return json(page);
+        }
+        if (target == "listeners")
+        {
+            const auto rows = node_.listeners();
+            session_page<admin::listener> page{rows.size(), {}};
+            for (const auto& row :
+                 rows | std::views::drop(std::min(offset.value_or(0), rows.size())) | std::views::take(limit))
+            {
+                page.items.push_back(
+                    {row.tag,
+                     row.type,
+                     row.udp ? "udp" : "tcp",
+                     detail::format_target(row.address),
+                     row.serving ? "serving" : "restarting",
+                     row.failures,
+                     row.failed_at.time_since_epoch().count()}
                 );
             }
             return json(page);

@@ -24,13 +24,19 @@
 // effect); one whose generation fails to build (an interface named by bind_interface is missing) is logged and
 // changes nothing. Listeners are bound before publication. Reusing a port can require stopping the previous
 // listener first. If binding fails we try to restore it, but its established connections have already ended.
+//
+// A listener that fails while the node runs is bound again on the same port, after a delay that doubles from
+// node_options::listener_retry. Its connections end with it; the other listeners and the node keep running. A failing
+// listener during startup, or a failing TUN client, WireGuard, IKEv2 or management service, still ends run().
 
 #include <pace/net/tcp.hpp>
 #include <pace/runtime.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <expected>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -68,6 +74,11 @@ struct node_options
 {
     /// Create the device of a TUN inbound. Off: the TUN inbound is ignored (tests without privileges).
     bool tun = true;
+    /// Delay before a failed listener is bound again. It doubles up to 32 times this value while the listener keeps
+    /// failing, and starts over once it has served for a minute.
+    std::chrono::milliseconds listener_retry{1000};
+    /// Binds the configured listeners. Tests substitute it to make one fail.
+    std::function<decltype(make_listener)> make = make_listener;
 };
 
 /// What apply() did.
@@ -99,6 +110,22 @@ struct runtime_status
     std::size_t retired_generations = 0;
     std::string last_apply_error;
     std::vector<std::string> pending_restart;
+};
+
+/// One [[inbound]] with a listening socket, whether it is serving or waiting to be bound again.
+struct listener_status
+{
+    std::string tag;
+    std::string type;
+    /// The last bound address and port.
+    target address;
+    bool udp = false;
+    bool serving = false;
+    /// Times it stopped serving because of an error, since it was last configured. Failed attempts to bind it again
+    /// do not count.
+    std::uint64_t failures = 0;
+    /// When the last of them happened; the epoch if none did.
+    std::chrono::sys_seconds failed_at{};
 };
 
 class edge_node
@@ -142,9 +169,14 @@ public:
     [[nodiscard]] std::shared_ptr<pipeline> current() const;
     /// How many generations were built (1 after create()).
     [[nodiscard]] std::uint64_t generation() const noexcept;
-    /// The address an inbound's listener is bound to (from its start until it stops): TCP, or UDP for udp and
-    /// hysteria2. Context 0 only.
+    /// The address an inbound's listener is bound to (from its start until it stops or fails): TCP, or UDP for udp
+    /// and hysteria2. Context 0 only.
     [[nodiscard]] std::optional<pace::tcp::endpoint> listening(std::string_view tag) const;
+
+    /// Every listener by tag, including those waiting to be bound again. Context 0 only.
+    [[nodiscard]] std::vector<listener_status> listeners() const;
+    /// Listener failures since the node was created, including those of listeners removed since. Context 0 only.
+    [[nodiscard]] std::uint64_t listener_failures() const noexcept;
 
     /// Active mappings and drop counters for a running UDP forwarding listener. Context 0 only.
     [[nodiscard]] std::optional<services::gateway::udp_status> udp_status(std::string_view tag) const;
@@ -196,7 +228,11 @@ private:
     std::shared_ptr<listener> bind_listener(const config::inbound_config& inbound, const upstream_table& upstreams);
     void start_listener(std::shared_ptr<listener> entry);
     pace::task<void> stop_listener(std::string_view tag);
-    static pace::task<void> serve_listener(std::shared_ptr<listener> entry);
+    /// Runs a listener until it is stopped, binding it again whenever it fails.
+    pace::task<void> serve_listener(std::shared_ptr<listener> entry);
+    /// Waits `delay`, then tries once to bind a failed listener.
+    pace::task<void> rebind_listener(listener& entry, std::chrono::milliseconds delay);
+    void record_failure(listener& entry);
     void on_egress(std::optional<unsigned> index);
 
     node_options options_;
@@ -228,6 +264,10 @@ private:
     pace::runtime* runtime_ = nullptr;
     pace::task_group* group_ = nullptr; ///< run()'s group while it runs.
     std::vector<std::shared_ptr<listener>> listeners_;
+    std::uint64_t listener_failures_ = 0;
+    /// Held by a reload and while a failed listener is replaced: a reload keeps references to the running listeners
+    /// across suspensions. Created by run().
+    std::optional<pace::async_mutex> listener_updates_;
     upstream_table upstreams_;
     std::shared_ptr<management_keys> management_keys_;
 #ifndef TAUEDGE_GATEWAY_ONLY

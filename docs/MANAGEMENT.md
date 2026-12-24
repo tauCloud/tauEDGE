@@ -1,6 +1,6 @@
 # 本机管理接口
 
-管理接口默认关闭。启用后，本机运维工具可以查询节点状态和流量、断开指定会话或设备，并请求重新读取配置。接口使用独立的回环 TCP 监听，提供 HTTP/1.1。路径、请求体、响应及签名测试向量见 [OpenAPI 3.1 规范](../api/management.yaml)。
+管理接口默认关闭。启用后，本机运维工具可以查询节点、监听器状态和流量、断开指定会话或设备，并请求重新读取配置。接口使用独立的回环 TCP 监听，提供 HTTP/1.1。路径、请求体、响应及签名测试向量见 [OpenAPI 3.1 规范](../api/management.yaml)。
 
 ## 启用与权限
 
@@ -97,7 +97,8 @@ finally:
 | 方法和路径 | 成功响应及用途 |
 | --- | --- |
 | `GET status` | 200，查看配置代际、各版本号、后端状态和进程会话总计 |
-| `GET metrics` | 200，Prometheus 文本，含 `tauedge_active_sessions`、`tauedge_sessions_total`、`tauedge_uplink_bytes_total`、`tauedge_downlink_bytes_total` |
+| `GET metrics` | 200，Prometheus 文本，含 `tauedge_active_sessions`、`tauedge_sessions_total`、`tauedge_uplink_bytes_total`、`tauedge_downlink_bytes_total`、`tauedge_listeners`、`tauedge_listeners_down`、`tauedge_listener_failures_total` |
+| `GET listeners` | 200，按标签列出 `[[inbound]]` 监听器的类型、实际地址、状态和失败次数 |
 | `GET connections` | 200，查询当前活动的会话，含会话 `id`、底层连接 `connection_id`、入口、用户、账号、设备、上下行字节和 `cancel_requested` |
 | `GET stats/users` | 200，查询已映射账号的累计流量记录，含已结束会话 |
 | `DELETE connections/{id}` | 204，已请求取消指定会话。ID 须为非零十进制整数，找不到可取消会话时返回 404 |
@@ -106,11 +107,21 @@ finally:
 
 `connection_id` 用于关联同一条传输连接上的多条业务会话。当前 HTTP、SOCKS、AnyTLS、VLESS、Hysteria 2 入口提供此值，未提供的入口返回 0。它只在本进程有效，不能证明设备身份。取消会话使用原有的 `id`，不影响共用底层连接的其他会话。
 
-两个列表都返回 `{"total":N,"items":[...]}`。每次最多 128 行，首个偏移量为 0。下页使用 `?offset=已读行数`，直到读满 `total` 或返回空页。每页独立取快照，并发变化可能导致重复或漏行。处理 ID、版本和计数时请保留无符号 64 位整数精度。
+三个列表都返回 `{"total":N,"items":[...]}`。每次最多 128 行，首个偏移量为 0。下页使用 `?offset=已读行数`，直到读满 `total` 或返回空页。每页独立取快照，并发变化可能导致重复或漏行。处理 ID、版本和计数时请保留无符号 64 位整数精度。
 
 `status.totals` 和指标统计当前进程纳入会话表的流量，重启会重置。上行指从用户到服务的有效载荷，下行方向相反。`stats/users` 只包含已映射账号，按计费周期、账号、设备、入口和用户区分。未指定周期时省略 `period`。若启用了流量账本，结果还包括恢复的历史记录和之前的计费周期。它是累计快照，不能将多次查询的结果相加。账户统计与进程总计的范围不同。
 
 `status.billing_period` 给出当前账期，0 表示累计模式。`GET /api/v1/stats/users?period=202612&offset=0` 先筛选账期再分页，`total` 只统计匹配的记录。`period=0` 只选未指定账期的旧记录，省略参数读取所有账期。签名中保留参数的实际顺序，参数不可重复。
+
+### 监听器状态与自动重启
+
+运行中的 `[[inbound]]` 监听器意外退出时，节点保持运行，只重启这一个监听器。它的现有连接会断开，其他监听器不受影响。首次等待 1 秒，之后逐次翻倍，最长 32 秒，稳定运行一分钟后重新从 1 秒算起。重启沿用原来的实际端口，包括由系统分配的端口。端口被占用时持续重试，不会改用其他端口。
+
+`GET listeners` 中 `state` 为 `serving` 表示正在服务，`restarting` 表示端口暂时不可用。`failures` 是本次启用以来因错误停止服务的次数，不含重新绑定失败的次数，热重载重启该监听器后清零。`last_failure_at` 是最近一次失败的 Unix 秒，0 表示没有。失败原因只写入本机日志，可搜索 `listener failed` 和 `cannot restart the listener`。
+
+监控可对 `tauedge_listeners_down` 大于 0 告警，并用 `tauedge_listener_failures_total` 的增量发现反复重启。后者从进程启动累计，不随热重载清零。
+
+等待重启期间可以正常热重载。目标或用户表的改动在端口恢复后生效，改用新端口会立即绑定，移除该监听器则停止重试。热重载失败后旧监听器无法马上恢复时，也按同样方式继续重试。启动阶段任一监听器绑定失败仍会使节点退出。TUN、WireGuard、IKEv2 和管理监听不在此列，它们运行失败时整个节点退出，由服务管理器重启。
 
 ### 断开连接
 
