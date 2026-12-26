@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import secrets
+import signal
 import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -80,7 +82,7 @@ def connect(stack, root, node):
             stack.enter_context(stream)
             assert address == str(ipaddress.ip_network(node['subnet'])[device['host']])
             clients[device['id']] = stream, address
-    return clients
+    return proc, clients
 
 
 def send(src, dst, data, spoof=None):
@@ -115,6 +117,47 @@ def heartbeat(*clients):
         assert packet(stream) == b'', 'unexpected delivery outside a grant'
 
 
+def check_directory(root, stack, node, east_proc, west, east):
+    # Stall one authenticated process without closing TCP. A packet to an expired
+    # host must not be queued on the peer socket and delivered when it wakes.
+    east_proc.send_signal(signal.SIGSTOP)
+    try:
+        time.sleep(8)
+        send(west, east, b'expired route')
+        heartbeat(west)
+    finally:
+        east_proc.send_signal(signal.SIGCONT)
+    exchange(west, east)
+
+    # The operator revokes only this peer/account, keeping both local devices online.
+    marker = root / 'west' / 'east.revoked'
+    marker.touch()
+    time.sleep(1.5)
+    send(west, east, b'revoked link')
+    send(east, west, b'revoked link')
+    time.sleep(.15)
+    heartbeat(west, east)
+    marker.unlink()
+    exchange(west, east)
+
+    # Withdraw and re-announce the same fixed device on the live node link.
+    marker = root / 'east' / 'phone.revoked'
+    marker.touch()
+    try:
+        assert east[0].recv(1) == b''
+    except (ConnectionResetError, ssl.SSLEOFError):
+        pass
+    key = (root / 'east' / 'alice-21').read_bytes()
+    refused(node['port'], key)
+    marker.unlink()
+    stream, address = login(node['port'], key)
+    stack.enter_context(stream)
+    assert address == east[1]
+    exchange(west, (stream, address))
+    print('PASS VNet directory lease expiry on a silent link, peer and device withdrawal and recovery')
+    return stream, address
+
+
 def main(root):
     with contextlib.ExitStack() as stack:
         ports = []
@@ -127,21 +170,37 @@ def main(root):
     north = server(root, 'north', ports[2], {'alice': [22]})
     north['subnet'] = '10.77.1.0/24'
     alice_key = link(root, west, east, 'alice', 21)
+    west['links'][0].update(directory=True, revoked_file='east.revoked')
+    east['links'][0]['directory'] = True
+    east['accounts'][0]['devices'][0]['revoked_file'] = 'phone.revoked'
     bob_key = link(root, west, east, 'bob', 21)
     link(root, west, north, 'alice', 22)
+    west['links'][-1]['directory'] = True
+    north['links'][-1]['directory'] = True
     invalid(root, west, remote_hosts=[23])  # local address
     invalid(root, west, remote_subnet=north['subnet'], remote_hosts=[22])  # duplicate route
     invalid(root, west, remote_subnet='192.0.2.0/24')
     invalid(root, west, remote_subnet='10.77.1.0/16')
     invalid(root, west, token_file='alice-20')  # device credential
+    invalid(root, west, revoked_file='bad\0marker')
     (root / 'west' / bob_key).write_text(secrets.token_hex(32))
 
     with contextlib.ExitStack() as remotes:
         with contextlib.ExitStack() as hub:
-            w = connect(hub, root, west)
+            _, w = connect(hub, root, west)
             refused(west['port'], (root / 'west' / alice_key).read_bytes())
-            e = connect(remotes, root, east)
-            n = connect(remotes, root, north)['alice-22']
+            # Bob still accepts v1 on this listener. Even with the correct grant and token,
+            # North must not negotiate a v1 session for Alice's directory-only link.
+            legacy = dict(north, links=[dict(north['links'][0], directory=False)])
+            with contextlib.ExitStack() as mismatch:
+                _, old = connect(mismatch, root, legacy)
+                for _ in range(5):
+                    send(old['alice-22'], w['alice-20'], b'downgraded')
+                    time.sleep(.1)
+                heartbeat(w['alice-20'])
+            east_proc, e = connect(remotes, root, east)
+            _, northern = connect(remotes, root, north)
+            n = northern['alice-22']
             a, b = w['alice-20'], e['alice-21']
             exchange(a, b)
             exchange(a, n)
@@ -158,12 +217,13 @@ def main(root):
             exchange(a, n)
             heartbeat(w['bob-20'], e['bob-21'], w['alice-23'])
             print('PASS VNet federation across two subnets, invalid grants, account isolation, bad key and single-hop policy')
+            e['alice-21'] = check_directory(root, remotes, east, east_proc, a, b)
 
         # Restart just the passive node with Bob's correct key. The other servers
         # and their client sessions must recover without reauthentication by users.
         (root / 'west' / bob_key).write_bytes((root / 'east' / bob_key).read_bytes())
         with contextlib.ExitStack() as hub:
-            w = connect(hub, root, west)
+            _, w = connect(hub, root, west)
             exchange(w['alice-20'], e['alice-21'])
             exchange(w['alice-20'], n)
             exchange(w['bob-20'], e['bob-21'])
@@ -192,7 +252,8 @@ def native(root):
                 break
             except ConnectionRefusedError:
                 time.sleep(.05)
-        peer, address = connect(stack, root, east)['alice-21']
+        _, clients = connect(stack, root, east)
+        peer, address = clients['alice-21']
         assert address == remote
         with start(root / 'west', 'join', cfg) as proc, socket.socket(type=socket.SOCK_DGRAM) as sock:
             for _ in range(100):

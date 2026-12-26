@@ -52,6 +52,10 @@ struct federation_link
     std::optional<link_endpoint> dial{};
     /// Omitted when the two nodes partition a single address pool.
     std::optional<tau::tun::ip_prefix> remote_subnet{};
+    /// Require authenticated, leased snapshots of live fixed hosts on both sides.
+    bool directory = false;
+    /// A local deny marker overrides both live and future registrations.
+    std::function<bool()> revoked{};
 };
 
 struct link_options

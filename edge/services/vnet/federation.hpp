@@ -2,11 +2,13 @@
 
 #include <array>
 #include <bitset>
+#include <chrono>
 #include <optional>
 #include <span>
 #include <string>
 #include <vector>
 
+#include <edge/core/directory.hpp>
 #include <edge/services/vnet/dynamic.hpp>
 #include <edge/services/vnet/switch.hpp>
 
@@ -29,6 +31,13 @@ public:
     /// Scope a challenge to both nodes, their roles, the account and the complete bilateral grant.
     [[nodiscard]] const std::string& binding(std::size_t link) const;
 
+    /// Directory links require a fresh snapshot in addition to the permanent bilateral grant.
+    using hosts = directory_entry<unsigned>;
+    static constexpr auto lease = std::chrono::seconds(7);
+    [[nodiscard]] hosts& directory(std::size_t link);
+    /// True only for a local fixed device named in this link's export list.
+    [[nodiscard]] bool exports(std::size_t link, std::size_t local) const;
+
     /// Check source ownership and resolve the target for a locally authenticated device.
     [[nodiscard]] std::optional<target> from_device(std::size_t index, std::span<const std::byte> data) const;
 
@@ -41,6 +50,7 @@ private:
         std::bitset<256> local;
         std::array<std::optional<std::size_t>, 256> remote{};
         std::string binding;
+        std::optional<hosts> directory;
     };
 
     std::vector<device> extend(

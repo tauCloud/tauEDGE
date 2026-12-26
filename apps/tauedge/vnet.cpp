@@ -5,6 +5,7 @@
 #include <pace/runtime.hpp>
 
 #include <filesystem>
+#include <functional>
 #include <print>
 #include <stdexcept>
 
@@ -43,6 +44,8 @@ struct peer_link
     std::vector<unsigned> local_hosts, remote_hosts;
     std::string host, server_name, ca_file;
     std::optional<std::string> remote_subnet;
+    bool directory = false;
+    std::string revoked_file;
     std::uint16_t port = 0;
 };
 
@@ -94,6 +97,23 @@ crypto::secret_buffer token(const path& dir, const std::string& file)
         throw std::invalid_argument("expected a 32 to 256 byte vnet token");
     }
     return secret;
+}
+
+std::function<bool()> revocation(const path& dir, const std::string& file)
+{
+    if (file.empty())
+    {
+        return {};
+    }
+    if (file.contains('\0'))
+    {
+        throw std::invalid_argument("invalid revocation marker");
+    }
+    return [marker = dir / file]()
+    {
+        std::error_code ec;
+        return std::filesystem::exists(marker, ec) || bool(ec);
+    };
 }
 
 net::link_options parse(auto& config, const path& file)
@@ -164,18 +184,7 @@ int vnet(std::span<char*> args)
             for (auto& fixed : user.devices)
             {
                 net::credential identity{fixed.id, token(dir, fixed.token_file), fixed.host, {}};
-                if (!fixed.revoked_file.empty())
-                {
-                    if (fixed.revoked_file.contains('\0'))
-                    {
-                        throw std::invalid_argument("invalid revocation marker");
-                    }
-                    identity.revoked = [marker = dir / fixed.revoked_file]()
-                    {
-                        std::error_code ec;
-                        return std::filesystem::exists(marker, ec) || bool(ec);
-                    };
-                }
+                identity.revoked = revocation(dir, fixed.revoked_file);
                 entry.devices.push_back(std::move(identity));
             }
             accounts.push_back(std::move(entry));
@@ -189,6 +198,8 @@ int vnet(std::span<char*> args)
         {
             net::federation_link
                 grant{link.peer, link.account, token(dir, link.token_file), link.local_hosts, link.remote_hosts};
+            grant.directory = link.directory;
+            grant.revoked = revocation(dir, link.revoked_file);
             if (link.remote_subnet)
             {
                 grant.remote_subnet = tau::tun::ip_prefix::parse(*link.remote_subnet);

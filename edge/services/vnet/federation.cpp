@@ -39,7 +39,7 @@ std::string side(const std::string& node, const std::set<unsigned>& hosts)
     return value + "/";
 }
 
-std::set<unsigned> hosts(const std::vector<unsigned>& values)
+std::set<unsigned> validate_hosts(const std::vector<unsigned>& values)
 {
     require(!values.empty() && values.size() <= 244, "vnet link requires 1 to 244 fixed hosts on each side");
     std::set<unsigned> result;
@@ -95,9 +95,13 @@ std::vector<device> federation::extend(
             }
         }
 
-        const auto exported = hosts(link.local_hosts);
-        const auto imported = hosts(link.remote_hosts);
+        const auto exported = validate_hosts(link.local_hosts);
+        const auto imported = validate_hosts(link.remote_hosts);
         auto& map = mappings_.emplace_back();
+        if (link.directory)
+        {
+            map.directory.emplace(imported, lease);
+        }
         const auto remote = link.remote_subnet.value_or(options.pool);
         require(
             remote.length == 24 && remote.address.size() == 4 && detail::private_network(remote),
@@ -142,6 +146,16 @@ const std::string& federation::binding(std::size_t link) const
     return mappings_.at(link).binding;
 }
 
+federation::hosts& federation::directory(std::size_t link)
+{
+    return mappings_.at(link).directory.value();
+}
+
+bool federation::exports(std::size_t link, std::size_t local) const
+{
+    return mappings_.at(link).local.test(local);
+}
+
 std::optional<federation::target> federation::from_device(std::size_t index, std::span<const std::byte> data) const
 {
     if (index < local_count_)
@@ -153,7 +167,10 @@ std::optional<federation::target> federation::from_device(std::size_t index, std
                 return target{*dst, false};
             }
             const auto link = owners_[*dst - local_count_];
-            if (mappings_[link].local.test(index))
+            const auto& map = mappings_[link];
+            // The switch has already verified the full IPv4 header, source and destination.
+            if (map.local.test(index)
+                && (!map.directory || map.directory->contains(std::to_integer<unsigned>(data[19]))))
             {
                 return target{link, true};
             }
@@ -171,7 +188,12 @@ std::optional<std::size_t> federation::from_peer(std::size_t link, std::span<con
     const auto& map = mappings_[link];
     // Index only by the low byte of the IPv4 source. The switch validates the complete IP header,
     // full source address, account and destination against this authenticated virtual port.
-    if (auto sender = map.remote[std::to_integer<unsigned>(data[15])])
+    const auto host = std::to_integer<unsigned>(data[15]);
+    if (map.directory && !map.directory->contains(host))
+    {
+        return {};
+    }
+    if (auto sender = map.remote[host])
     {
         auto dst = routes_.forward(*sender, data);
         if (dst && *dst < local_count_ && map.local.test(*dst))

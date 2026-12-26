@@ -3,11 +3,13 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <edge/core/directory.hpp>
 #include <edge/services/vnet/addressing.hpp>
 #include <edge/services/vnet/direct.hpp>
 #include <edge/services/vnet/federation.hpp>
@@ -47,6 +49,37 @@ pace::crypto::secret_buffer key(unsigned value)
     return result;
 }
 } // namespace
+
+TEST_CASE("directory leases reject stale, conflicting and unauthorized snapshots")
+{
+    using namespace std::chrono_literals;
+    using directory = tau::edge::directory_entry<unsigned>;
+    const auto now = directory::time_point{} + 1h;
+    directory devices({20, 21}, 7s);
+    CHECK_FALSE(devices.announce(0, {20}, 7s, now));
+    CHECK_FALSE(devices.announce(1, {20}, 0s, now));
+    CHECK_FALSE(devices.announce(1, {20}, 8s, now));
+    CHECK_FALSE(devices.announce(1, {20}, 7s, directory::time_point::max() - 6s));
+    REQUIRE(devices.announce(1, {20}, 7s, now));
+    CHECK_FALSE(devices.announce(2, {20, 22}, 7s, now));
+    CHECK_FALSE(devices.announce(1, {21}, 7s, now));
+    CHECK(devices.revision() == 1);
+    CHECK(devices.contains(20, now + 6s));
+    CHECK_FALSE(devices.contains(20, now + 7s));
+    CHECK(devices.active(now + 8s).empty());
+    REQUIRE(devices.announce(2, {21}, 7s, now + 9s));
+    CHECK_FALSE(devices.contains(20, now + 9s));
+    REQUIRE(devices.announce(2, {21}, 7s, now + 10s));
+    CHECK(devices.contains(21, now + 16s));
+    devices.disconnect();
+    CHECK_FALSE(devices.contains(21, now + 16s));
+    CHECK_FALSE(devices.announce(1, {20}, 7s, now + 16s));
+    CHECK_FALSE(devices.announce(2, {20}, 7s, now + 16s));
+    REQUIRE(devices.announce(2, {21}, 7s, now + 16s));
+    REQUIRE(devices.announce(3, {}, 7s, now + 17s));
+    CHECK_FALSE(devices.announce(2, {21}, 7s, now + 18s));
+    CHECK(devices.active(now + 18s).empty());
+}
 
 TEST_CASE("vnet federation scopes identical hosts per account and never routes peer traffic onward")
 {
@@ -93,6 +126,27 @@ TEST_CASE("vnet federation scopes identical hosts per account and never routes p
     CHECK_FALSE(internal->link);
     CHECK(internal->index == 0);
     CHECK(routes.binding(0) != routes.binding(1));
+
+    auto leased = opts;
+    leased.links[0].directory = true;
+    federation live(leased, accounts, local);
+    auto& directory = live.directory(0);
+    CHECK_FALSE(live.from_device(0, udp(west, east)));
+    CHECK_FALSE(live.from_peer(0, udp(east, west)));
+    CHECK_FALSE(directory.announce(1, {20}, federation::lease));
+    REQUIRE(directory.announce(1, {21}, federation::lease));
+    CHECK(live.from_device(0, udp(west, east)));
+    CHECK(live.from_peer(0, udp(east, west)) == 0);
+    CHECK_FALSE(live.from_peer(0, udp(east, north)));
+    REQUIRE(directory.announce(2, {}, federation::lease));
+    CHECK_FALSE(directory.announce(1, {21}, federation::lease));
+    CHECK_FALSE(live.from_device(0, udp(west, east)));
+    CHECK_FALSE(live.from_peer(0, udp(east, west)));
+    CHECK(live.from_peer(1, udp(east, west)) == 1); // legacy account on the same endpoint
+    REQUIRE(directory.announce(3, {21}, federation::lease));
+    directory.disconnect();
+    CHECK_FALSE(live.from_device(0, udp(west, east)));
+    CHECK_FALSE(live.from_peer(0, udp(east, west)));
 
     auto peer = opts;
     peer.node_id = "east";
