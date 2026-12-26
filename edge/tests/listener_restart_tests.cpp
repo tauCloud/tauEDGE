@@ -157,6 +157,18 @@ std::shared_ptr<const config::edge_config> forwarding(const std::vector<forward>
     return std::make_shared<const config::edge_config>(std::move(*parsed));
 }
 
+// The tests build their configurations through these: GCC 14 fails with an internal error on a nested initializer list
+// inside a co_await expression.
+std::shared_ptr<const config::edge_config> only(std::string tag, std::uint16_t target)
+{
+    return forwarding({{std::move(tag), target}});
+}
+
+std::shared_ptr<const config::edge_config> both(std::uint16_t first, std::uint16_t second, std::uint16_t port = 0)
+{
+    return forwarding({{"a", first, port}, {"b", second}});
+}
+
 /// Answers every connection with one line, to tell the targets apart.
 std::uint16_t start_banner(pace::io_context& io, std::string text)
 {
@@ -204,7 +216,7 @@ using configuration = std::shared_ptr<const config::edge_config>;
 /// A TCP listener "a" next to one of each kind that binds a UDP port.
 configuration datagram_listeners(std::uint16_t first, std::uint16_t second)
 {
-    auto settings = std::make_shared<config::edge_config>(*forwarding({{"a", first}}));
+    auto settings = std::make_shared<config::edge_config>(*only("a", first));
     auto& udp = settings->inbound.emplace_back();
     udp.tag = "udp";
     udp.type = "udp";
@@ -255,7 +267,7 @@ void with_faults(
     Body body,
     std::chrono::milliseconds retry = 5ms,
     configuration (*settings)(std::uint16_t, std::uint16_t) = [](std::uint16_t first, std::uint16_t second)
-    { return forwarding({{"a", first}, {"b", second}}); }
+    { return both(first, second); }
 )
 {
     pace::run(
@@ -422,7 +434,7 @@ TEST_CASE("listener restart: reloads update, move and remove a listener that is 
             table.refuse.insert("a");
             table.live.at("a")->fail();
             co_await until([&] { return table.attempts["a"] >= 2; });
-            auto result = co_await running.apply(forwarding({{"a", second}, {"b", second}}));
+            auto result = co_await running.apply(both(second, second));
             REQUIRE_MESSAGE(result.applied, result.error);
             CHECK(result.updated == std::vector<std::string>{"a"});
             CHECK_FALSE(running.listening("a"));
@@ -440,7 +452,7 @@ TEST_CASE("listener restart: reloads update, move and remove a listener that is 
             pace::tcp::listener probe(pace::this_context(), {"127.0.0.1", 0});
             const auto moved = probe.local_endpoint().port;
             probe.close();
-            result = co_await running.apply(forwarding({{"a", first, moved}, {"b", second}}));
+            result = co_await running.apply(both(first, second, moved));
             REQUIRE_MESSAGE(result.applied, result.error);
             CHECK(result.restarted == std::vector<std::string>{"a"});
             REQUIRE(running.listening("a"));
@@ -451,7 +463,7 @@ TEST_CASE("listener restart: reloads update, move and remove a listener that is 
             table.refuse.insert("a");
             table.live.at("a")->fail();
             co_await until([&] { return !running.listening("a"); });
-            result = co_await running.apply(forwarding({{"b", second}}));
+            result = co_await running.apply(only("b", second));
             REQUIRE_MESSAGE(result.applied, result.error);
             CHECK(result.stopped == std::vector<std::string>{"a"});
             CHECK(running.listeners().size() == 1);
@@ -471,7 +483,7 @@ TEST_CASE("listener restart: a listener that a failed reload cannot restore keep
         {
             const auto port = running.listening("a")->port;
             // The replacement reuses the port, so the old listener stops first. Then neither can be bound.
-            auto next = std::make_shared<config::edge_config>(*forwarding({{"a", first, port}, {"b", second}}));
+            auto next = std::make_shared<config::edge_config>(*both(first, second, port));
             table.refuse.insert("a");
             const auto result = co_await running.apply(next);
             CHECK_FALSE(result.applied);
@@ -499,7 +511,7 @@ TEST_CASE("listener restart: a listener that fails during a reload is replaced o
             co_await pace::with_task_group(
                 [&](pace::task_group& group) -> pace::task<void>
                 {
-                    auto reload = group.spawn(running.apply(forwarding({{"a", second}})));
+                    auto reload = group.spawn(running.apply(only("a", second)));
                     co_await until([&] { return table.held == 1; });
                     table.live.at("a")->fail();
                     co_await pace::sleep_for(50ms); // ten times the first delay
