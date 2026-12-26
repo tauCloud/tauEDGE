@@ -561,7 +561,7 @@ tauEDGE/
 - **Fuzz**：所有面向公网的解析器，以及 IP/TCP 包解析。
 - **共享库独立性**：CI 允许 `tau_proxy` 和 `tau_vpn` 使用 `tau/transfer/` 基础接口，禁止其他跨库引用和依赖 `edge/`。
 - **平台 CI**：Linux、macOS、Windows 整体构建与单测，FreeBSD 单测和设备测试限 `tau_tun`。Android/iOS 已做交叉编译，内存预算测试待补。
-- **性能基线**。在同一台服务器上运行 `python3 -I scripts/bench_download.py /path/to/tauedge /path/to/sing-box --baseline /path/to/previous`。固定 sing-box 客户端、TLS 测试证书和回环数据源，分别测三个服务端。单流和 8 路并发都先预热，再统计 5 次总下载吞吐中位数（MiB/s）。VLESS 和 AnyTLS 每次 256 MiB，Hysteria 2 每次 64 MiB，不设置带宽和混淆。连接建立时间不计入。不同机器的绝对值不能直接对比。延迟、CPU 和内存另测。
+- **性能基线**。在同一台服务器上运行 `python3 -I scripts/bench_download.py /path/to/tauedge /path/to/sing-box --baseline /path/to/previous`。固定 sing-box 客户端、TLS 测试证书和回环数据源，分别测三个服务端。单流和 8 路并发都先预热，再统计 5 次总下载吞吐中位数（MiB/s）。VLESS 和 AnyTLS 每次 256 MiB，Hysteria 2 每次 64 MiB，不设置带宽和混淆。连接建立时间不计入。发布回归使用 `--rounds 4` 交替服务端顺序，每项合并 20 个样本计算中位数。不同机器的绝对值不能直接对比。延迟、CPU 和内存另测。
 
 ---
 
@@ -653,7 +653,7 @@ tauEDGE/
 
 ### 14.5 按复用边界拆分仓库
 
-各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-alpha.1.lock)。[构建和回退说明](COMPONENTS.md)列出四种组合与独立部署方式。
+各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-alpha.1.1.lock)。[构建和回退说明](COMPONENTS.md)列出四种组合与独立部署方式。
 
 | 阶段 | 已落地的功能 | 验收入口 |
 |---|---|---|

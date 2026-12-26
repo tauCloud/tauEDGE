@@ -53,17 +53,21 @@ TEST_CASE("relay handler: TCP session through the direct outbound, with half-clo
 }
 
 #ifndef TAUEDGE_GATEWAY_ONLY
-TEST_CASE("relay handler: AnyTLS drains a large reply after the request FIN")
+TEST_CASE("relay handler: protocol downloads drain a large reply after the request FIN")
 {
+    std::string protocol;
+    SUBCASE("AnyTLS") { protocol = "anytls"; }
+    SUBCASE("VLESS") { protocol = "vless"; }
+    SUBCASE("Hysteria 2") { protocol = "hysteria2"; }
     pace::run(
-        [](pace::io_context& io) -> pace::task<void>
+        [&protocol](pace::io_context& io) -> pace::task<void>
         {
             auto listener = pace::tcp::listen(io, {"127.0.0.1", 0});
             tau::edge::direct_outbound direct;
             tau::edge::relay_handler handler(direct);
             auto [app, inbound] = tau::edge::testing::make_stream_pair(io);
             const session_meta session{
-                .inbound_type = "anytls",
+                .inbound_type = protocol,
                 .destination = {"127.0.0.1", listener.local_endpoint().port},
             };
             co_await pace::with_task_group(
@@ -76,13 +80,14 @@ TEST_CASE("relay handler: AnyTLS drains a large reply after the request FIN")
                     CHECK(to_text(co_await pace::read_exact(origin, 3)) == "get");
                     std::array<std::byte, 1> end{};
                     CHECK(co_await origin.read_some(end) == 0);
-                    std::vector<std::byte> reply(512 * 1024 + 19);
+                    std::vector<std::byte> reply(1024 * 1024 + 19);
                     for (std::size_t i = 0; i < reply.size(); ++i)
                     {
                         reply[i] = static_cast<std::byte>(i % 251);
                     }
                     auto send = group.spawn(origin.write_all(reply));
-                    const auto received = co_await pace::read_exact(*app, reply.size());
+                    std::vector<std::byte> received(reply.size());
+                    co_await pace::read_exact(*app, received);
                     CHECK(received == reply);
                     co_await std::move(send);
                     co_await origin.shutdown_write();

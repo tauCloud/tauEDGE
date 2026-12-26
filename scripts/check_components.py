@@ -1,6 +1,8 @@
 """Verify the staged tauCloud source distributions, including their license files."""
+import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 
 DEPS = Path(__file__).resolve().parents[1] / "deps"
@@ -40,5 +42,30 @@ def verify(deps):
         print(entry["repo"], entry["revision"][:12], entry["license"])
 
 
+def release_version(project, directory):
+    build = (directory / "xmake.lua").read_text(encoding="utf-8")
+    pattern = r'^local edge_version = "([^"]+)"' if project == "tauEDGE" else r'^\s*set_version\("([^"]+)"\)'
+    version, = re.findall(pattern, build, re.MULTILINE)
+    title = (directory / "RELEASE_NOTES.md").read_text(encoding="utf-8").splitlines()[0]
+    if title != f"# {project} {version.replace('-alpha.', ' Alpha ')}":
+        raise ValueError(f"{project} release notes disagree with {version}")
+    return version
+
+
+def verify_release(deps, cli):
+    lock, = deps.glob("*.lock")
+    manifest = json.loads(lock.read_text(encoding="utf-8"))
+    for name, entry in manifest["components"].items():
+        release_version(entry["repo"], deps / "src" / name)
+    version = release_version("tauEDGE", deps.parent)
+    if cli != f"tauedge {version}":
+        raise ValueError(f"expected tauedge {version}, got {cli!r}")
+
+
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", metavar="CLI_VERSION", help="also verify release notes and the CLI version string")
+    arguments = parser.parse_args()
     verify(DEPS)
+    if arguments.release is not None:
+        verify_release(DEPS, arguments.release)

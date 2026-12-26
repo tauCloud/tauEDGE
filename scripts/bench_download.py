@@ -138,9 +138,11 @@ def main():
     parser.add_argument("sing_box", type=Path)
     parser.add_argument("--baseline", type=Path, help="previous release build for comparison")
     parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--rounds", type=int, default=1,
+                        help="alternate server order and pool the samples across this many rounds")
     args = parser.parse_args()
-    if args.runs < 1:
-        parser.error("--runs must be positive")
+    if args.runs < 1 or args.rounds < 1:
+        parser.error("--runs and --rounds must be positive")
     servers = [("sing-box", args.sing_box), ("tauedge", args.tauedge)]
     if args.baseline:
         servers.insert(1, ("baseline", args.baseline))
@@ -148,20 +150,25 @@ def main():
         threading.Thread(target=host.serve_forever, daemon=True).start()
         try:
             print("protocol server concurrency median_MiB/s samples", flush=True)
-            for proto in ("vless", "anytls", "hysteria2"):
-                for name, binary in servers:
-                    port = free_port(proto == "hysteria2")
-                    local = free_port()
-                    while local == port:
+            results = {}
+            for index in range(args.rounds):
+                order = servers if index % 2 == 0 else servers[::-1]
+                for proto in ("vless", "anytls", "hysteria2"):
+                    for name, binary in order:
+                        port = free_port(proto == "hysteria2")
                         local = free_port()
-                    server, client = configs(proto, port, local, name == "sing-box")
-                    with run(binary.resolve(), server), run(args.sing_box.resolve(), client):
-                        for n in (1, 8):
-                            trial(local, host.server_address[1], n, 8)
-                            mib = 64 if proto == "hysteria2" else 256
-                            samples = [round(trial(local, host.server_address[1], n, mib), 2)
-                                       for _ in range(args.runs)]
-                            print(proto, name, n, statistics.median(samples), samples, flush=True)
+                        while local == port:
+                            local = free_port()
+                        server, client = configs(proto, port, local, name == "sing-box")
+                        with run(binary.resolve(), server), run(args.sing_box.resolve(), client):
+                            for n in (1, 8):
+                                trial(local, host.server_address[1], n, 8)
+                                mib = 64 if proto == "hysteria2" else 256
+                                samples = [round(trial(local, host.server_address[1], n, mib), 2)
+                                           for _ in range(args.runs)]
+                                results.setdefault((proto, name, n), []).extend(samples)
+            for (proto, name, n), samples in results.items():
+                print(proto, name, n, statistics.median(samples), samples, flush=True)
         finally:
             host.shutdown()
 

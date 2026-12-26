@@ -34,6 +34,8 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
 add_repositories("tau-repo https://github.com/tauCloud/tauRepo.git")
 add_requires("pace 1.3.4", {configs = {
+    -- Optimize across QUIC transport and runtime boundaries on desktop macOS.
+    lto = is_plat("macosx") and is_mode("release") or nil,
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
     tls = true, crypto = "openssl", certificate_compression = "brotli",

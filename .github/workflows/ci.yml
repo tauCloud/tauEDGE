@@ -68,13 +68,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 4848e1742d81556bbe1d3149b88cedbbafb3c8b5
+          ref: ec65241807f12b652de1b6975aa3c47d268fc8c5
           path: registry
           persist-credentials: false
       - name: Install and link tauFIN
         run: |
           xmake f -P registry/tests/fin -m release -y ${{ matrix.toolchain }}
           xmake build -P registry/tests/fin -y
+          xmake run -P registry/tests/fin fin-consumer
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
@@ -309,6 +310,9 @@ jobs:
           test -n "$binary"
           version=$("$binary" --version | tr -d '\r')
           echo "$version"
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -I scripts/check_components.py --release "$version"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$version" = "tauedge ${GITHUB_REF_NAME#v}"
           fi
@@ -652,7 +656,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 4848e1742d81556bbe1d3149b88cedbbafb3c8b5
+          ref: ec65241807f12b652de1b6975aa3c47d268fc8c5
           path: registry
           persist-credentials: false
       - name: Build and test in a FreeBSD VM
@@ -720,7 +724,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 4848e1742d81556bbe1d3149b88cedbbafb3c8b5
+          ref: ec65241807f12b652de1b6975aa3c47d268fc8c5
           path: registry
           persist-credentials: false
       - name: Install and link tauFIN
