@@ -196,6 +196,29 @@ void check_answer(std::span<const std::byte> reply, std::uint16_t id)
 }
 } // namespace
 
+TEST_CASE("dns fixture: retry only binding conflicts and keep both transports on the same port")
+{
+    using namespace tau::edge::testing;
+    CHECK(dns_port_unavailable(std::make_error_code(std::errc::address_in_use)));
+    CHECK_FALSE(dns_port_unavailable(std::make_error_code(std::errc::invalid_argument)));
+#ifdef _WIN32
+    CHECK(dns_port_unavailable({WSAEACCES, std::system_category()}));
+    CHECK(dns_port_unavailable({WSAEADDRINUSE, std::system_category()}));
+    CHECK_FALSE(dns_port_unavailable({WSAENETDOWN, std::system_category()}));
+#endif
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            pace::udp::socket occupied(io, {"127.0.0.1", 0});
+            const auto port = occupied.local_endpoint().port;
+            auto [udp, tcp] = bind_dns_sockets(io, port);
+            CHECK(udp.local_endpoint().port != port);
+            CHECK(udp.local_endpoint().port == tcp.local_endpoint().port);
+            co_return;
+        }
+    );
+}
+
 TEST_CASE("dns hijack: UDP queries are answered through the upstream, as if from the server asked")
 {
     pace::run(
