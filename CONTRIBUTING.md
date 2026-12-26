@@ -31,9 +31,9 @@ xmake build -a
 xmake test
 ```
 
-Windows CI uses the runner's default MSVC toolset. PACE 1.3.1 includes the [optimized reverse proxy build fix](https://github.com/TabNahida/PACE/issues/72).
+Windows CI uses the runner's default MSVC toolset. PACE 1.3.3 includes the [optimized reverse proxy build fix](https://github.com/TabNahida/PACE/issues/72).
 
-If an existing package repository cannot find PACE 1.3.1, run `xmake repo -u tab-repo` and configure again.
+If an existing package repository cannot find PACE 1.3.3, run `xmake repo -u tab-repo` and configure again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
 Mobile builds (see `.github/workflows/ci.yml`; tests are desktop only):
