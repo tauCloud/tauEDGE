@@ -5,6 +5,11 @@
 target("libtauedge")
     set_kind("static")
     set_basename("tauedge")
+    if is_plat("windows") and is_mode("debug", "releasedbg") then
+        -- MSVC otherwise writes the same tauedge.pdb for tauedge.lib and tauedge.exe.
+        -- Keep the library's debug info in its objects and leave the PDB to the CLI.
+        set_symbols("debug", "embed")
+    end
     add_files("src/*.cpp")
     add_includedirs("include", {public = true})
     add_headerfiles("include/tauedge.h")
