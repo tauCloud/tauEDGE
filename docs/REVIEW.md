@@ -6,8 +6,8 @@
 
 | 模块 | 原有行为与影响 | 修复与验证 |
 |---|---|---|
-| [VLESS](../libs/tau_proxy/src/vless/server.cpp) | 校验比较整个 UUID，服务端查找时忽略路由字段，两个配置账号可能覆盖彼此 | 校验、建表和查找共用同一比较规则。重复键在配置层和库层都被拒绝，更新失败时原表仍可用 |
-| [XUDP](../libs/tau_proxy/src/vless/mux_server.cpp) | 重连表只按 GlobalID 索引，不同用户可能复用同一数据报会话 | 按配置账号、名称、GlobalID 和 I/O 上下文区分。回环测试覆盖同账号续接和同名不同账号隔离 |
+| [VLESS](https://github.com/tauCloud/tauTIDE/blob/main/tau_proxy/src/vless/server.cpp) | 校验比较整个 UUID，服务端查找时忽略路由字段，两个配置账号可能覆盖彼此 | 校验、建表和查找共用同一比较规则。重复键在配置层和库层都被拒绝，更新失败时原表仍可用 |
+| [XUDP](https://github.com/tauCloud/tauTIDE/blob/main/tau_proxy/src/vless/mux_server.cpp) | 重连表只按 GlobalID 索引，不同用户可能复用同一数据报会话 | 按配置账号、名称、GlobalID 和 I/O 上下文区分。回环测试覆盖同账号续接和同名不同账号隔离 |
 | [热重载](../edge/node/node.cpp) | 先切代际再监听，绑定失败仍报告应用成功。配置内容不变时节点收不到重试事件 | 先准备监听器，成功后再更新用户表、日志和代际。端口冲突测试覆盖保留旧监听与尝试恢复原端口。实际进程验证了文件变更后同配置 SIGHUP 重试 |
 | [配置来源](../edge/config/sources.cpp) | 目录枚举出错时可能只应用部分文件，重复扫描也可能让文件清单与快照不一致 | 一次扫描同时提供解析输入和文件清单。缺少 conf.d 仍可启动，读取错误拒绝该次加载。空片段改变清单时不增加配置版本 |
 | [配置校验](../edge/config/config.cpp) | 组合时长各段合法时总和仍可能溢出。部分规划中的入站能通过命令行检查，运行时却没有监听器 | 按剩余范围检查时长，节点检查拒绝尚未实现的入站，移动端创建时也检查运行管线 |
@@ -15,7 +15,7 @@
 | [UDP 多目标](../edge/route/router.cpp) | 同一关联后续发往其他目标时沿用首个目标的路由 | 有规则时重新匹配后续目标。测试覆盖拒绝、走其他出口、仍可使用原出口以及恢复首个目标 |
 | [启动与回收](../edge/config/reload.cpp) | 读取配置后到建立监听之间的文件变化可能漏掉。关闭 QUIC 时仍可能借用旧解析器 | 监听建立后复核主文件和 drop-in。拒绝退役后的查询和重新拨号，等待传输层释放引用后再回收 |
 | [UDP 解析](../edge/core/outbound/direct.cpp) | 会话长期保存成功解析结果，DNS 客户端清缓存后仍可能使用旧地址。失败记录无数量上限 | 成功结果交由解析器管理，每个会话最多保留 64 条短期失败记录。测试验证清缓存后的下一次发送重新查询 |
-| [IP 分片](../libs/tau_tun/src/reassembly.cpp) | 零容量时可能从空队列淘汰，内容冲突的等长分片被当作重复，IPv4 长度上限未计入头部 | 零限制禁用重组，只有数据和末片标志一致才忽略重复项。检查重建长度与剩余字节预算。覆盖 IPv4 和 IPv6 |
+| [IP 分片](https://github.com/tauCloud/tauFIN/blob/main/src/reassembly.cpp) | 零容量时可能从空队列淘汰，内容冲突的等长分片被当作重复，IPv4 长度上限未计入头部 | 零限制禁用重组，只有数据和末片标志一致才忽略重复项。检查重建长度与剩余字节预算。覆盖 IPv4 和 IPv6 |
 | [移动端](../apps/libtauedge/src/node.cpp) 与 [JNI](../platform/android/jni/tauedge_jni.c) | 跳端口的套接字无法使用保护回调。JNI 零句柄可被直接解引用，日志回调替换存在并发读写 | 设置保护回调与 Hysteria 2 跳端口互斥，C API 测试覆盖错误返回。JNI 零句柄交给 C API 报错，串行替换日志回调。JNI 仅做编译语法检查 |
 
 ## 账号、后端与服务复核
@@ -31,7 +31,7 @@
 | [frp v1](../edge/services/tunnel/frp.cpp) | 单独校验登录、心跳和工作连接。只允许配置内的端口或域名，拒绝不能执行的 HTTP 认证和服务端限速选项。新注册生效前清理旧 UDP 队列，避免将未注册时的报文交给新客户端 |
 | [WireGuard](../edge/services/vpn/wireguard.cpp) | 发起方公钥和接收索引只用于查找候选设备。收到认证通过的传输包或保活包后才更新回包端点。节点检查拒绝重复公钥、节点自身公钥和错误的密钥文件 |
 | [账号网络](../edge/services/vnet/switch.cpp) | 先核验发送设备对源地址的所有权，再在同一账号内查目的地址和单向授权。拒绝分片、隐藏尾部数据、IPv4 选项和已解析的 IPv6 扩展头 |
-| [IKEv2](../libs/tau_vpn/src/ikev2.cpp) 和 [ESP](../libs/tau_vpn/src/esp.cpp) | 限制报文长度和载荷数量，拒绝未知关键载荷。ESP 认证后才更新回放窗，出站序号耗尽时要求换钥 |
+| [IKEv2](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/src/ikev2.cpp) 和 [ESP](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/src/esp.cpp) | 限制报文长度和载荷数量，拒绝未知关键载荷。ESP 认证后才更新回放窗，出站序号耗尽时要求换钥 |
 | [路由](../edge/config/routing.cpp) | 单独设置 `ip_is_private = false` 不构成有效条件，防止空规则意外匹配所有目标 |
 
 ## 使用与发布边界
@@ -78,7 +78,7 @@
 | 本机管理 | [管理脚本](../scripts/e2e_management.py)覆盖签名、只读权限、非 GET 审计、同路径密钥轮换与失败回退、跨角色防重放、操作 ID 换签重投、并发删除、重启与撤权后的旧指令拒绝、连接与设备取消、账期筛选、分页、指标和重载。接口定义见[本机管理契约](../api/management.yaml)，与[后端同步契约](../api/openapi.yaml)分开维护 |
 | 隧道 | [多进程回环脚本](../scripts/e2e_tunnel.py)比对并发 TCP 字节流，验证半关闭、UDP 独立来源映射、数据报边界、共享端点注册和跨标签拒绝、frp 令牌轮换与重连。[官方 frp 互通](../scripts/e2e_frp.py)在 0.71.0 和 0.72.1 上各验证 45 项，包括四类代理、复用流取消与重用、慢读背压隔离、共享连接中断后重新注册及负例。两版本另用 Release 构建通过了 95 秒空闲保活 |
 | WireGuard 与 VNet | [wireguard-go 互通测试](../scripts/wireguard-interop/wireguard_test.go)在回环 UDP 和内存 TUN 上验证握手、自动分配、子网路由、IPv4/IPv6 双向转发、MTU 边界、校验和、伪造源与跨账号隔离。[轮换测试](../scripts/wireguard-interop/reload_test.go)验证无效密钥回退、同路径轮换和设备公钥变更。[租约测试](../scripts/wireguard-interop/leases_test.go)核对清单锁、损坏处理和旧备份冲突。[设备转发表测试](../edge/tests/vnet_tests.cpp)另覆盖 IPv6、地址重叠、单向授权和分片拒绝。[内核对端脚本](../scripts/e2e_wireguard_kernel.py)在 [Linux CI](https://github.com/tauCloud/tauEDGE/actions/runs/49009856991/job/150746206391) 通过两个内核对端的 IPv4、IPv6 和 1420 字节 MTU 测试。租约刷新独占同目录的 `.lock` 文件，发布前关闭旧清单的句柄，避免 Windows 拒绝替换 |
-| IKEv2 与 ESP | [IKEv2 用例](../libs/tau_vpn/tests/ikev2_tests.cpp)核对完整 IKE 报文和 NAT-T 分类。[密钥派生用例](../libs/tau_vpn/tests/ike_keys_tests.cpp)对照 NIST 向量。[ESP 用例](../libs/tau_vpn/tests/esp_tests.cpp)使用独立 AES-GCM 向量核对认证、填充、回放和计数器边界。[响应端测试](../libs/tau_vpn/tests/ike_responder_tests.cpp)覆盖双向 PSK AUTH、选择器校验和重传。[独立 Go 发起方](../scripts/ikev2-interop/main.go)连接真实节点，核对 多提案选择、对应 SPI、IPv4/IPv6 双向 ESP、加密删除、空闲和硬过期、PSK 轮换及未改设备会话保留 |
+| IKEv2 与 ESP | [IKEv2 用例](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/tests/ikev2_tests.cpp)核对完整 IKE 报文和 NAT-T 分类。[密钥派生用例](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/tests/ike_keys_tests.cpp)对照 NIST 向量。[ESP 用例](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/tests/esp_tests.cpp)使用独立 AES-GCM 向量核对认证、填充、回放和计数器边界。[响应端测试](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/tests/ike_responder_tests.cpp)覆盖双向 PSK AUTH、选择器校验和重传。[独立 Go 发起方](../scripts/ikev2-interop/main.go)连接真实节点，核对 多提案选择、对应 SPI、IPv4/IPv6 双向 ESP、加密删除、空闲和硬过期、PSK 轮换及未改设备会话保留 |
 
 ### 工具与平台限制
 

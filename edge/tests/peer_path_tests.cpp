@@ -9,17 +9,17 @@
 #include <string_view>
 
 #include <doctest/doctest.h>
-#include <tau/transfer/peer_path.hpp>
+#include <tau/wave/peer_path.hpp>
 
 namespace
 {
 using namespace std::chrono_literals;
 using namespace tau::edge::testing;
 using tau::edge::target;
-using tau::transfer::peer_grant;
-using tau::transfer::peer_offer;
-using tau::transfer::peer_route;
-using path = tau::transfer::peer_path<target>;
+using tau::wave::peer_grant;
+using tau::wave::peer_offer;
+using tau::wave::peer_route;
+using path = tau::wave::peer_path<target>;
 using role = pace::p2p::ice_role;
 
 peer_grant authorize(const peer_offer& peer, role side)

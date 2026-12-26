@@ -14,7 +14,7 @@
 #include <edge/config/config.hpp>
 #include <edge/config/detail/checks.hpp>
 #include <edge/core/detail/route_tables.hpp>
-#include <tau/transfer/capabilities.hpp>
+#include <edge/config/capabilities.hpp>
 #include <tau/tun/address.hpp>
 
 namespace tau::edge::config::detail
@@ -605,7 +605,7 @@ tag_set outbound_tag_set(const edge_config& config)
 
 bool is_proxy_protocol(std::string_view type) noexcept
 {
-    const auto caps = transfer::describe(type);
+    const auto caps = tau::edge::config::describe_service(type);
     return caps.dial && caps.accept && caps.stream && !caps.reverse_open;
 }
 

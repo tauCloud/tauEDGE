@@ -6,14 +6,15 @@ tauEDGE is dual-licensed: [AGPL-3.0](LICENSE) for everyone, and a separate comme
 copyright holder. To keep both possible, every external contribution must be covered by a signed
 Contributor License Agreement (see [CLA.md](CLA.md)) before it can be merged.
 
-Dependencies linked into tauEDGE must use a permissive license (MIT, BSD, Apache-2.0, ISC, zlib or the
-OpenSSL license). GPL/LGPL software may only be used as an external test peer, never linked or vendored.
+Keep third-party runtime dependencies permissively licensed. The first-party submodules have
+[their own terms](LICENSING.md). Submit changes to the owning project, then update the pinned
+commit here with integration tests. Verify the source commit is public before pushing the pointer.
 
 ## Layout
 
 | Path | What lives there | May depend on |
 |---|---|---|
-| `libs/tau_<name>/` | Independently built libraries kept in this repository | PACE and permissive third-party code. Proxy and VPN may use `tau/transfer/`. No other cross-library includes, `edge/` or glaze |
+| `libs/tau_<name>/` | Pinned tauCloud submodules | PACE and permissive third-party code. TIDE protocols use transfer contracts. WAVE may use FIN and transfer contracts. No `edge/` or glaze |
 | `edge/` | tauEDGE-only logic, built as `tauedge_core` | Shared libraries, PACE, glaze; `edge/core` must not include other `edge/` modules |
 | `edge/services/<name>/` | One service, composed by `edge/node` | Its own headers and `edge/core` within `edge/` |
 | `apps/` | Executables and SDKs | Node composition and shared libraries |
@@ -26,6 +27,7 @@ CI runs `python3 -I scripts/check_layering.py` on every change.
 Requires xmake 3.0+ and a C++23 compiler (GCC 14+, Clang 18+/Apple Clang 16+, MSVC 19.4x).
 
 ```sh
+git submodule update --init --recursive
 xmake f -m debug -y
 xmake build -a
 xmake test

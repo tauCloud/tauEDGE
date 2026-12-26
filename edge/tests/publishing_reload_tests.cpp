@@ -30,7 +30,7 @@ namespace fs = std::filesystem;
 using namespace tau::edge::testing;
 
 const fs::path identity = TAUEDGE_TEST_DATA "/tls";
-const fs::path replacement = TAUEDGE_TEST_DATA "/../../../libs/tau_proxy/tests/hysteria2/data";
+const fs::path replacement = TAUEDGE_TEST_DATA "/../../../libs/tau_tide/tau_proxy/tests/hysteria2/data";
 
 std::shared_ptr<config::edge_config> publisher(std::string type)
 {

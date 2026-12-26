@@ -56,7 +56,7 @@ namespace
 using namespace std::chrono_literals;
 using frp_datagrams::address;
 using frp_datagrams::packet;
-namespace frp = tau::proxy::frp;
+namespace frp = tau::port::frp;
 
 // Base64 and the JSON address must fit in the v1 10 KiB message body.
 constexpr std::size_t payload_limit = 7500;

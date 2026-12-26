@@ -33,6 +33,7 @@ certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address u
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
 
 ```sh
+git submodule update --init --recursive
 xmake f -m debug -y
 xmake build -a
 xmake test
@@ -74,12 +75,20 @@ its original ledger using the matching unused receipt.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Set `node.services`
 to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configurations keep working.
 
+Clone with `--recurse-submodules` and update submodules after switching revisions. Source archives
+from GitHub omit submodule contents. [tauFIN](https://github.com/tauCloud/tauFIN) and
+[tauTIDE](https://github.com/tauCloud/tauTIDE) supply the stack and protocol code. The
+[split plan](docs/PLAN.md#145-按复用边界拆分仓库) tracks service migration. The current full CLI still
+hosts tunnel and access services. A gateway can also forward to separate services while serving Web traffic.
+
 | Path | Contents |
 |---|---|
 | `libs/tau_tun` | TUN devices and a userspace IPv4/IPv6/ICMP/UDP/TCP stack with no dependencies |
-| [`libs/tau_transfer`](libs/tau_transfer/README.md) | Shared stream, datagram, IP packet and connection contracts |
-| `libs/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2, frp v1 framing and yamux |
-| `libs/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](libs/tau_vpn/README.md) |
+| [`libs/tau_tide/tau_transfer`](https://github.com/tauCloud/tauTIDE/blob/main/tau_transfer/README.md) | Shared stream, datagram, IP packet and connection contracts |
+| `libs/tau_tide/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2 |
+| [tauPORT](https://github.com/tauCloud/tauPORT) in `libs/tau_port` | frp v1 framing, authentication and Yamux |
+| [tauWAVE](https://github.com/tauCloud/tauWAVE) in `libs/tau_wave` | VNet addressing, account-scoped packet switching, egress checks and optional peer paths |
+| `libs/tau_tide/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/README.md) |
 | `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, static files, HTTP/1.1–3, WebSocket and gRPC reverse proxying and SNI passthrough |
 | `edge/services/tunnel` | Native multi-service TLS endpoints and dedicated frp services with fixed loopback targets |
 | `edge/services/vpn`, `edge/services/vnet` | WireGuard and IKEv2 responders, device forwarding, address leases and authorized subnet routes |
@@ -92,4 +101,4 @@ See [runtime limits and tests](edge/README.md), [implementation review](docs/REV
 and [the roadmap](docs/PLAN.md#14-里程碑).
 
 Licensed under the [GNU AGPL-3.0](LICENSE). A separate commercial license is available from the copyright
-holder. See [CONTRIBUTING.md](CONTRIBUTING.md).
+holder. See [component licenses](LICENSING.md) and [contribution policy](CONTRIBUTING.md).

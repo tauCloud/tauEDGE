@@ -40,7 +40,7 @@ TEST_CASE("xtcp: NatHole wire fields and control address constraints")
     msg.detect_behavior.send_random_ports = 1000;
     msg.detect_behavior.listen_random_ports = 256;
     msg.detect_behavior.candidate_ports.push_back({20000, 20020});
-    auto decoded = xtcp::parse(xtcp::encode(tau::proxy::frp::type::hole_response, msg));
+    auto decoded = xtcp::parse(xtcp::encode(tau::port::frp::type::hole_response, msg));
     CHECK(decoded.detect_behavior.send_random_ports == 1000);
     CHECK(decoded.detect_behavior.listen_random_ports == 256);
     REQUIRE(decoded.detect_behavior.candidate_ports.size() == 1);

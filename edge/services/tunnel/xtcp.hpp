@@ -6,7 +6,7 @@
 #include <optional>
 
 #include <edge/services/tunnel/tunnel.hpp>
-#include <tau/proxy/frp/wire.hpp>
+#include <tau/port/frp/wire.hpp>
 
 namespace tau::edge::services::tunnel::xtcp
 {
@@ -35,8 +35,8 @@ struct signal
     std::string error;
 };
 
-signal parse(const tau::proxy::frp::message& frame);
-tau::proxy::frp::message encode(tau::proxy::frp::type code, const signal& fields);
+signal parse(const tau::port::frp::message& frame);
+tau::port::frp::message encode(tau::port::frp::type code, const signal& fields);
 
 struct config
 {

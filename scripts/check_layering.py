@@ -2,8 +2,9 @@
 """Check include boundaries between shared libraries, tauEDGE-only code and apps.
 
 Rules:
-  libs/tau_<name>/  may include <tau/<name>/...>, <pace/...> and system/standard headers only:
-                    proxy and vpn may use tau/transfer contracts. No edge/ code, no glaze.
+  libs/.../tau_<name>/  may include <tau/<name>/...>, <pace/...> and system/standard headers only:
+                    proxy and vpn may use tau/transfer contracts. WAVE may use FIN and transfer.
+                    No edge/ code or glaze.
   edge/core/        may not include other edge modules (dependency direction is module -> core).
   edge/config/      may include edge/core only.
   edge/backend/     may include edge/config and edge/core. The node owns application and listeners.
@@ -38,6 +39,10 @@ def check_library(library: pathlib.Path, violations: list[str]) -> None:
             allowed = (f"tau/{name}/",)
             if name in ("proxy", "vpn"):
                 allowed += ("tau/transfer/",)
+            if name == "wave":
+                allowed += ("tau/tun/",)
+                if file.name == "peer_path.hpp":
+                    allowed += ("tau/transfer/",)
             if header.startswith("tau/") and not header.startswith(allowed):
                 violations.append(f"{relative}: shared library includes another library: <{header}>")
             elif header.startswith(("edge/", "apps/")):
@@ -85,9 +90,13 @@ def check_edge_modules(violations: list[str]) -> None:
 
 def main() -> int:
     violations: list[str] = []
-    for library in sorted((ROOT / "libs").glob("tau_*")):
-        if library.is_dir():
-            check_library(library, violations)
+    for name in ("tau_tun", "tau_port", "tau_wave", "tau_tide/tau_transfer",
+                 "tau_tide/tau_proxy", "tau_tide/tau_vpn"):
+        library = ROOT / "libs" / name
+        if not (library / "xmake.lua").is_file():
+            violations.append(f"Missing {name}. Run git submodule update --init --recursive")
+            continue
+        check_library(library, violations)
     check_edge_modules(violations)
     for violation in violations:
         print(violation)

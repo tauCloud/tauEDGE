@@ -1,5 +1,5 @@
 -- tauEDGE: edge networking core (proxy protocols, account virtual networks, egress gateway).
--- Layout: libs/ holds shared libraries that only depend on PACE and permissive third-party code;
+-- Layout: libs/ pins upstream tauCloud components with their own licenses;
 -- edge/ holds tauEDGE-only logic (tauedge_core); apps/ holds the executables.
 set_project("tauedge")
 set_version("0.1.0-alpha.2")
@@ -47,15 +47,25 @@ if has_config("tests") then
     add_requires("doctest")
 end
 
-includes("libs/tau_transfer")
+local components = {"tau_tun", "tau_tide"}
+if not has_config("gateway_only") then
+    table.insert(components, "tau_port")
+    table.insert(components, "tau_wave")
+end
+for _, name in ipairs(components) do
+    if not os.isfile(path.join(os.projectdir(), "libs", name, "xmake.lua")) then
+        raise("Missing " .. name .. ". Run git submodule update --init --recursive")
+    end
+end
+includes("libs/tau_tide/tau_transfer")
 if has_config("gateway_only") then
     add_defines("TAUEDGE_GATEWAY_ONLY")
     -- The config parser needs the endpoint codec. Direct egress uses IP addresses and OS interface binding.
     -- Compile only those files, without the protocol clients, TUN device or TCP/IP stack.
     target("tauedge_addresses")
         set_kind("static")
-        add_includedirs("libs/tau_tun/include", "libs/tau_proxy/include", {public = true})
-        add_files("libs/tau_proxy/src/address.cpp", "libs/tau_tun/src/address.cpp",
+        add_includedirs("libs/tau_tun/include", "libs/tau_tide/tau_proxy/include", {public = true})
+        add_files("libs/tau_tide/tau_proxy/src/address.cpp", "libs/tau_tun/src/address.cpp",
                   "libs/tau_tun/src/prefix.cpp", "libs/tau_tun/src/route*.cpp")
         if is_plat("windows", "mingw") then
             add_syslinks("iphlpapi", "advapi32", "ws2_32", {public = true})
@@ -64,5 +74,6 @@ if has_config("gateway_only") then
     target_end()
     includes("edge", "apps/tauedge")
 else
-    includes("libs/tau_tun", "libs/tau_proxy", "libs/tau_vpn", "edge", "apps/tauedge", "apps/libtauedge")
+    includes("libs/tau_tun", "libs/tau_tide/tau_proxy", "libs/tau_tide/tau_vpn",
+             "libs/tau_port", "libs/tau_wave", "edge", "apps/tauedge", "apps/libtauedge")
 end

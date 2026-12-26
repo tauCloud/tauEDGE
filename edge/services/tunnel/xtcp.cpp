@@ -17,7 +17,7 @@
 namespace tau::edge::services::tunnel::xtcp
 {
 using namespace std::chrono_literals;
-namespace frp = tau::proxy::frp;
+namespace frp = tau::port::frp;
 namespace crypto = pace::crypto;
 namespace quic = pace::quic;
 using pace::task;

@@ -8,14 +8,18 @@
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
 #include <edge/node/build.hpp>
-#include <tau/transfer/capabilities.hpp>
+#include <edge/config/capabilities.hpp>
 
-static_assert(tau::transfer::describe("tunnel").reverse_open);
-static_assert(!tau::transfer::describe("anytls").reverse_open);
-static_assert(tau::transfer::describe("wireguard").ip_packet);
-static_assert(tau::transfer::describe("ipsec").dial);
-static_assert(!tau::transfer::describe("mixed").dial);
-static_assert(!tau::transfer::describe("unknown").accept);
+static_assert(tau::edge::config::describe_service("tunnel").reverse_open);
+static_assert(tau::edge::config::describe_service("frp").reverse_open);
+static_assert(tau::edge::config::describe_service("vnet").ip_packet);
+static_assert(!tau::transfer::describe("frp").accept);
+static_assert(!tau::transfer::describe("vnet").ip_packet);
+static_assert(!tau::edge::config::describe_service("anytls").reverse_open);
+static_assert(tau::edge::config::describe_service("wireguard").ip_packet);
+static_assert(tau::edge::config::describe_service("ipsec").dial);
+static_assert(!tau::edge::config::describe_service("mixed").dial);
+static_assert(!tau::edge::config::describe_service("unknown").accept);
 
 using namespace tau::edge::config;
 

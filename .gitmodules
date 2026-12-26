@@ -1,0 +1,12 @@
+[submodule "libs/tau_tun"]
+	path = libs/tau_tun
+	url = https://github.com/tauCloud/tauFIN.git
+[submodule "libs/tau_tide"]
+	path = libs/tau_tide
+	url = https://github.com/tauCloud/tauTIDE.git
+[submodule "libs/tau_port"]
+	path = libs/tau_port
+	url = https://github.com/tauCloud/tauPORT.git
+[submodule "libs/tau_wave"]
+	path = libs/tau_wave
+	url = https://github.com/tauCloud/tauWAVE.git

@@ -23,8 +23,8 @@
 #include <edge/services/tunnel/frp_udp.hpp>
 #include <edge/services/tunnel/xtcp.hpp>
 #include <glaze/json.hpp>
-#include <tau/proxy/frp/wire.hpp>
-#include <tau/proxy/frp/yamux.hpp>
+#include <tau/port/frp/wire.hpp>
+#include <tau/port/frp/yamux.hpp>
 
 namespace tau::edge::services::tunnel
 {
@@ -119,7 +119,7 @@ struct start
 namespace
 {
 using namespace std::chrono_literals;
-namespace frp = tau::proxy::frp;
+namespace frp = tau::port::frp;
 namespace crypto = pace::crypto;
 using frp::type;
 using wire = pace::any_stream;

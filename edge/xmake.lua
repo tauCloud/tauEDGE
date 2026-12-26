@@ -14,7 +14,7 @@ target("tauedge_core")
     else
         add_files("core/outbound/*.cpp", "core/inbound/*.cpp", "core/tun/*.cpp", "node/*.cpp",
                   "services/tunnel/*.cpp", "services/vpn/*.cpp", "services/vnet/*.cpp")
-        add_deps("tau_transfer", "tau_tun", {public = true})
+        add_deps("tau_transfer", "tau_tun", "tau_port_frp", "tau_wave_vnet", "tau_wave_peer", {public = true})
     end
     add_files("route/*.cpp") -- routing rules, the router (session_handler), sniffing and the DNS client
     add_files("services/gateway/*.cpp")
@@ -34,6 +34,7 @@ if has_config("tests") then
                       "tests/reverse_proxy_tests.cpp", "tests/tls_passthrough_tests.cpp", "tests/publishing_reload_tests.cpp")
         else
             add_files("tests/*.cpp")
+            add_includedirs("../libs/tau_tide/tau_proxy/tests")
         end
         add_deps("tauedge_core")
         add_packages("doctest")

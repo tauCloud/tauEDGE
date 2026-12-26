@@ -17,7 +17,7 @@ namespace
 {
 using namespace std::chrono_literals;
 namespace udp = pace::udp;
-namespace frp = tau::proxy::frp;
+namespace frp = tau::port::frp;
 namespace tunnel = tau::edge::services::tunnel;
 
 template <class Test>
