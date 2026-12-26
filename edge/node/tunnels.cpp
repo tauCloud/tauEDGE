@@ -23,7 +23,7 @@ endpoint_key endpoint_of(const target& endpoint)
     return {endpoint.host, endpoint.port};
 }
 
-tunnel::options options_of(const config::tunnel_config& config)
+tunnel::options options_of(const config::tunnel_config& config, const std::string& node_id)
 {
     const auto address = [](std::string_view text) -> target
     {
@@ -57,6 +57,8 @@ tunnel::options options_of(const config::tunnel_config& config)
         .domain = config.domain,
         .tcp_mux = config.tcp_mux.value_or(false),
     };
+    options.node_id = node_id;
+    options.directory = config.directory;
     options.visitor = config.role == "visitor";
     options.fallback = config.fallback;
     options.bind = config.bind;
@@ -128,7 +130,7 @@ void check_tunnels(const config::edge_config& config, std::vector<config::proble
         const auto path = std::format("tunnel[{}]", i);
         try
         {
-            auto options = options_of((*config.tunnel)[i]);
+            auto options = options_of((*config.tunnel)[i], config.node.id);
             if (options.server && !options.frp)
             {
                 auto& server = groups[endpoint_of(options.endpoint)];
@@ -188,7 +190,7 @@ tunnel_update prepare_tunnels(
         {
             try
             {
-                auto settings = options_of(entry);
+                auto settings = options_of(entry, next.node.id);
                 settings.dual_stack = settings.server && next.node.dual_stack
                                       && (settings.endpoint.host == "0.0.0.0" || settings.endpoint.host == "::");
                 const auto previous = active.find(entry.tag);
@@ -264,7 +266,8 @@ tunnel_update prepare_tunnels(
                     )
                 );
                 std::vector<std::byte> fingerprint(mac.begin(), mac.end());
-                if (old && *old == entry && previous->second.client_fingerprint == fingerprint)
+                if (old && *old == entry && (!entry.directory || next.node.id == before->node.id)
+                    && previous->second.client_fingerprint == fingerprint)
                 {
                     ready.next.emplace(entry.tag, previous->second);
                     continue;

@@ -9,9 +9,11 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <edge/core/session.hpp>
+#include <edge/core/site.hpp>
 
 namespace tau::edge::services::tunnel
 {
@@ -42,12 +44,23 @@ struct options
     std::vector<std::string> allow;
     bool xtcp_native_tls = false;
     bool xtcp_random_ports = false;
+    std::string node_id{};
+    std::optional<site_grant> directory{};
 };
 
 /// Validate addresses, credentials and trust configuration without opening a socket.
 void validate(const options& settings);
 /// Validate a group of server labels, including the certificate chain and independent HMAC keys.
 void validate_group(std::vector<options> entries);
+
+struct origin_status
+{
+    std::string peer, account, site, region;
+    bool live = false;
+    std::uint64_t revision = 0, site_version = 0, latency_us = 0;
+    unsigned priority = 0, bandwidth_mbps = 0, load_percent = 0;
+    unsigned pending = 0, max_inflight = 0, failures = 0;
+};
 
 class service;
 class frp_service;
@@ -97,6 +110,13 @@ public:
 
     /// Local handoff of an authenticated and idle native TCP server, on its owning context.
     [[nodiscard]] std::optional<target> http_origin() const;
+
+    /// Inspect a leased origin. A plain, unversioned registration has no directory status.
+    [[nodiscard]] std::optional<origin_status> origin() const;
+    [[nodiscard]] std::uint64_t object_version(std::string_view path) const;
+    [[nodiscard]] std::shared_ptr<const void> registration() const noexcept;
+    bool started() noexcept;
+    void finished(std::uint64_t elapsed_us, bool success) noexcept;
 
     /// Server only, on the owning context. Prepare new credentials without changing the live service.
     /// The returned commit revokes every old connection without rebinding. Empty when credentials match.

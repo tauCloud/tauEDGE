@@ -530,6 +530,11 @@ std::vector<problem> validate(const edge_config& config)
         out.push_back({"node.proxy_workers", "multiple TCP workers require POSIX"});
     }
 #endif
+    if (config.node.region.size() > 128
+        || std::ranges::any_of(config.node.region, [](unsigned char c) { return c < 32 || c == 127; }))
+    {
+        out.push_back({"node.region", "expected a region name of at most 128 bytes without control characters"});
+    }
     if (config.node.id.empty())
     {
         out.push_back({"node.id", "required"});

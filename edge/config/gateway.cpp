@@ -225,19 +225,29 @@ void check_publishing(
                 out.push_back({field + ".tunnels", "expected 1 to 16 HTTP origins without target or files"});
             }
             std::set<std::string_view> tags;
+            const tunnel_config* first = nullptr;
             for (const auto& tag : *route.tunnels)
             {
-                if (!tags.insert(tag).second || !tunnels
-                    || !std::ranges::any_of(
-                        *tunnels,
-                        [&](const auto& item)
-                        {
-                            return item.tag == tag && item.protocol == "tauedge" && item.network == "tcp"
-                                   && item.role == "server";
-                        }
-                    ))
+                if (!tags.insert(tag).second || !tunnels)
                 {
                     out.push_back({field + ".tunnels", "expected distinct native TCP tunnel server tags"});
+                    break;
+                }
+                const auto it = std::ranges::find(*tunnels, tag, &tunnel_config::tag);
+                if (it == tunnels->end() || it->protocol != "tauedge" || it->network != "tcp" || it->role != "server")
+                {
+                    out.push_back({field + ".tunnels", "expected distinct native TCP tunnel server tags"});
+                    break;
+                }
+                if (!first)
+                {
+                    first = &*it;
+                }
+                const auto& scope = first->directory;
+                if (scope.has_value() != it->directory.has_value()
+                    || (scope && (scope->account != it->directory->account || scope->site != it->directory->site)))
+                {
+                    out.push_back({field + ".tunnels", "cannot mix directory modes, accounts or sites on one route"});
                     break;
                 }
             }

@@ -11,6 +11,7 @@
 #include <string_view>
 #include <vector>
 
+#include <edge/core/site.hpp>
 #include <glaze/core/common.hpp>
 
 namespace tau::edge::config
@@ -33,6 +34,7 @@ struct node_config
 
     bool dual_stack = true;
     std::optional<std::uint32_t> proxy_workers;
+    std::string region{};
 
     friend bool operator==(const node_config&, const node_config&) = default;
 };
@@ -86,6 +88,8 @@ struct tunnel_config
     std::vector<std::string> stun, allow;
     bool xtcp_native_tls = false;
     bool xtcp_random_ports = false;
+
+    std::optional<site_grant> directory{};
 
     friend bool operator==(const tunnel_config&, const tunnel_config&) = default;
 };

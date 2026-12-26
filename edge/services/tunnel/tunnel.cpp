@@ -20,6 +20,7 @@
 #include <edge/core/detail/address.hpp>
 #include <edge/core/detail/publishing.hpp>
 #include <edge/services/tunnel/frp.hpp>
+#include <edge/services/tunnel/site_directory.hpp>
 #include <edge/services/tunnel/tunnel.hpp>
 #include <edge/services/tunnel/udp.hpp>
 #include <tau/tun/device.hpp>
@@ -37,6 +38,7 @@ constexpr auto handshake_timeout = 8s;
 constexpr auto dial_timeout = 5s;
 constexpr std::size_t max_connections = 256;
 constexpr std::size_t max_services = 32;
+constexpr char site_protocol[] = "tauedge-site/1";
 constexpr char tcp_protocol[] = "tauedge-tunnel/1";
 constexpr char udp_protocol[] = "tauedge-tunnel-udp/1";
 constexpr std::size_t max_relays = 128;
@@ -54,16 +56,30 @@ const char* protocol(const options& settings)
     {
         throw std::invalid_argument("tunnel: expected network tcp or udp");
     }
+    if (settings.directory)
+    {
+        return site_protocol;
+    }
     return settings.network == "udp" ? udp_protocol : tcp_protocol;
 }
 
 std::string proof_prefix(const options& settings)
 {
-    return std::string(protocol(settings)) + "\n" + settings.tag;
+    // Directory grants can change on a credentials-only reload. Bind the grant from
+    // the selected credentials when generating the proof, independently of the listener.
+    return std::string(settings.network == "udp" ? udp_protocol : tcp_protocol) + "\n" + settings.tag;
 }
 
 pace::tls::config configure(const options& settings)
 {
+    if (settings.directory)
+    {
+        if (settings.frp || settings.network != "tcp" || settings.tag.find_first_of("\r\n") != std::string::npos)
+        {
+            throw std::invalid_argument("directory requires a native TCP registration");
+        }
+        (void)site_directory(*settings.directory, settings.node_id, settings.server);
+    }
     if (settings.tag.empty() || settings.tag.size() > 255 || !settings.pool_size || settings.pool_size > 64)
     {
         throw std::invalid_argument("tunnel: require a tag of 1 to 255 bytes and pool_size in 1..64");
@@ -166,6 +182,10 @@ struct credentials
     explicit credentials(options& settings)
         : tls(configure(settings))
     {
+        if (settings.directory)
+        {
+            directory = std::make_shared<site_directory>(*settings.directory, settings.node_id, settings.server);
+        }
         token.assign(pace::as_bytes(settings.token));
         crypto::erase(std::as_writable_bytes(std::span(settings.token)));
         crypto::erase(std::as_writable_bytes(std::span(settings.key_pem)));
@@ -174,6 +194,7 @@ struct credentials
     pace::tls::config tls;
     crypto::secret_buffer token;
     pace::cancellation_source revoked;
+    std::shared_ptr<site_directory> directory;
 };
 
 void require(bool valid)
@@ -283,6 +304,10 @@ struct service::state
     crypto::secret_buffer proof(const challenge& nonce, const credentials& access) const
     {
         auto message = prefix;
+        if (access.directory)
+        {
+            message = std::string(site_protocol) + "\n" + access.directory->binding() + "\n" + prefix;
+        }
         message.append(reinterpret_cast<const char*>(nonce.data()), nonce.size());
         return crypto::hmac(crypto::hash::sha256, access.token, pace::as_bytes(message));
     }
@@ -297,6 +322,10 @@ struct service::state
         {
             udp->revoke();
         }
+        if (identity->directory)
+        {
+            identity->directory->revoke();
+        }
         identity->revoked.request_cancellation();
     }
 
@@ -309,9 +338,17 @@ struct service::state
         }
         auto replacement = std::make_shared<credentials>(next);
         if (identity->tls.identity->chain() == replacement->tls.identity->chain()
-            && crypto::constant_time_equal(identity->token, replacement->token))
+            && crypto::constant_time_equal(identity->token, replacement->token)
+            && ((!identity->directory && !replacement->directory)
+                || (identity->directory && replacement->directory
+                    && identity->directory->grant == replacement->directory->grant
+                    && identity->directory->node == replacement->directory->node)))
         {
             return identity;
+        }
+        if (identity->directory && replacement->directory)
+        {
+            replacement->directory->inherit_versions(*identity->directory);
         }
         return replacement;
     }
@@ -382,7 +419,7 @@ struct service::state
         for (;;)
         {
             auto incoming = co_await local_listener->accept();
-            if (idle.empty())
+            if (idle.empty() || (identity->directory && !identity->directory->live()))
             {
                 incoming.close();
                 continue;
@@ -393,7 +430,30 @@ struct service::state
         }
     }
 
-    pace::task<void> connect_work(wire& stream)
+    // A distinct authenticated control connection renews the lease. Work channels carry
+    // its revision so a retired origin pool cannot be used with a new snapshot.
+    pace::task<void> serve_site(wire& stream, const credentials& access, std::chrono::seconds lifetime)
+    {
+        auto& directory = *access.directory;
+        std::array<std::byte, 9> header{};
+        co_await pace::with_deadline(pace::deadline::after(handshake_timeout), pace::read_exact(stream, header));
+        std::uint64_t revision = 0;
+        for (auto byte : std::span(header).subspan(1))
+        {
+            revision = (revision << 8) | std::to_integer<unsigned>(byte);
+        }
+        if (header.front() == std::byte{1})
+        {
+            require(revision == 0);
+            co_await directory.receive(stream);
+            co_return;
+        }
+        auto active = directory.attach(revision);
+        require(header.front() == std::byte{2} && active);
+        co_await pace::with_cancellation(active->token(), serve_work(stream, access, lifetime));
+    }
+
+    pace::task<void> connect_work(wire& stream, bool control = false)
     {
         co_await stream.connect(endpoint, peer);
         require(stream.selected_protocol() == identity->tls.alpn.front());
@@ -402,6 +462,21 @@ struct service::state
         const auto response = proof(nonce, *identity);
         co_await stream.write_all(response);
         co_await expect(stream, ready);
+        if (identity->directory)
+        {
+            std::array<std::byte, 9> header{};
+            header.front() = control ? std::byte{1} : std::byte{2};
+            if (!control)
+            {
+                auto revision = identity->directory->grant.revision;
+                for (auto i = header.size() - 1; i; --i)
+                {
+                    header[i] = std::byte(revision & 255);
+                    revision >>= 8;
+                }
+            }
+            co_await stream.write_all(header);
+        }
     }
 
     pace::task<void> forward(wire stream)
@@ -427,6 +502,28 @@ struct service::state
         }
     }
 
+    pace::task<void> announce_site()
+    {
+        const auto cancelled = co_await pace::this_task::cancellation();
+        auto retry = 250ms;
+        for (;;)
+        {
+            cancelled.throw_if_cancelled();
+            try
+            {
+                wire stream(io, identity->tls);
+                co_await pace::with_deadline(pace::deadline::after(handshake_timeout), connect_work(stream, true));
+                co_await identity->directory->publish(stream);
+            }
+            catch (const std::system_error&)
+            {
+                cancelled.throw_if_cancelled();
+            }
+            co_await pace::sleep_for(retry);
+            retry = std::min(5000ms, retry * 2);
+        }
+    }
+
     pace::task<void> client_worker(pace::task_group& group)
     {
         const auto cancelled = co_await pace::this_task::cancellation();
@@ -434,7 +531,7 @@ struct service::state
         for (;;)
         {
             cancelled.throw_if_cancelled();
-            if (connections >= max_relays)
+            if (connections >= max_relays || (identity->directory && !identity->directory->advertising()))
             {
                 co_await pace::sleep_for(100ms);
                 continue;
@@ -471,6 +568,15 @@ struct service::state
         {
             co_await accept_local();
             co_return;
+        }
+        if (identity->directory)
+        {
+            if (identity->directory->grant.withdrawn)
+            {
+                co_await announce_site();
+                co_return;
+            }
+            (void)group.spawn(announce_site());
         }
         for (std::size_t i = 1; i < pool_size; ++i)
         {
@@ -596,11 +702,44 @@ void service::stop() noexcept
 
 std::optional<target> service::http_origin() const
 {
-    if (state_ && state_->local_listener && available())
+    if (state_ && state_->local_listener && available()
+        && (!state_->identity->directory || state_->identity->directory->live()))
     {
         return target{state_->local.address, state_->local.port};
     }
     return {};
+}
+
+std::optional<origin_status> service::origin() const
+{
+    if (state_ && state_->local_listener && state_->identity->directory)
+    {
+        return state_->identity->directory->status();
+    }
+    return {};
+}
+
+std::uint64_t service::object_version(std::string_view path) const
+{
+    return state_ && state_->identity->directory ? state_->identity->directory->version(path) : 0;
+}
+
+std::shared_ptr<const void> service::registration() const noexcept
+{
+    return state_ ? state_->identity->directory : nullptr;
+}
+
+bool service::started() noexcept
+{
+    return !state_ || !state_->identity->directory || state_->identity->directory->start_request();
+}
+
+void service::finished(std::uint64_t us, bool success) noexcept
+{
+    if (state_ && state_->identity->directory)
+    {
+        state_->identity->directory->finish_request(us, success);
+    }
 }
 
 bool service::available() const noexcept
@@ -693,7 +832,7 @@ struct registration_server::state
     {
         co_await stream.handshake();
         const auto network = stream.selected_protocol();
-        require(network == tcp_protocol || network == udp_protocol);
+        require(network == tcp_protocol || network == udp_protocol || network == site_protocol);
         crypto::random_bytes(nonce);
         co_await stream.write_all(nonce);
         std::array<std::byte, 32> response{};
@@ -735,7 +874,8 @@ struct registration_server::state
             const auto lifetime = 40s + std::chrono::seconds(std::to_integer<unsigned>(nonce.front()) % 20);
             co_await pace::with_cancellation(
                 service.access->revoked.token(),
-                service.local->serve_work(stream, *service.access, lifetime)
+                service.access->directory ? service.local->serve_site(stream, *service.access, lifetime)
+                                          : service.local->serve_work(stream, *service.access, lifetime)
             );
         }
         catch (const std::system_error&)
