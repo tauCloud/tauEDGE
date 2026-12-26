@@ -10,6 +10,7 @@
 #include <doctest/doctest.h>
 #include <edge/services/vnet/addressing.hpp>
 #include <edge/services/vnet/direct.hpp>
+#include <edge/services/vnet/federation.hpp>
 #include <edge/services/vnet/leases.hpp>
 #include <edge/services/vnet/switch.hpp>
 #include <tau/tun/packet.hpp>
@@ -38,7 +39,95 @@ std::vector<std::byte> udp(ip_address source, ip_address destination, std::uint8
 
 const device phone{"red", "phone", {phone4, phone6}, std::nullopt};
 const device laptop{"red", "laptop", {laptop4, laptop6}, std::nullopt};
+
+pace::crypto::secret_buffer key(unsigned value)
+{
+    pace::crypto::secret_buffer result(32);
+    std::fill(result.begin(), result.end(), std::byte(value));
+    return result;
+}
 } // namespace
+
+TEST_CASE("vnet federation scopes identical hosts per account and never routes peer traffic onward")
+{
+    using namespace tau::edge::services::vnet;
+    constexpr auto west = ip_address::v4(10, 20, 0, 20);
+    constexpr auto east = ip_address::v4(10, 20, 0, 21);
+    constexpr auto north = ip_address::v4(10, 20, 0, 22);
+    constexpr auto private_host = ip_address::v4(10, 20, 0, 23);
+    const std::vector<membership> accounts{
+        {"red", {}, 0, {{"pc", key(1), 20, {}}, {"desk", key(2), 23, {}}}},
+        {"blue", {}, 0, {{"pc", key(3), 20, {}}}}
+    };
+    const std::vector<device> local{
+        {"red", "pc", {west}, {}},
+        {"blue", "pc", {west}, {}},
+        {"red", "desk", {private_host}, {}}
+    };
+    link_options opts{{}, {}, ip_prefix::parse("10.20.0.0/24").value()};
+    opts.node_id = "west";
+    opts.links = {
+        {"east", "red", key(4), {20}, {21}},
+        {"east", "blue", key(5), {20}, {21}},
+        {"north", "red", key(6), {20}, {22}}
+    };
+    const federation routes(opts, accounts, local);
+    CHECK(routes.from_peer(0, udp(east, west)) == 0);
+    CHECK(routes.from_peer(1, udp(east, west)) == 1);
+    CHECK(routes.from_peer(2, udp(north, west)) == 0);
+    CHECK_FALSE(routes.from_peer(0, udp(east, north)));
+    CHECK_FALSE(routes.from_peer(0, udp(north, west)));
+    CHECK_FALSE(routes.from_peer(0, udp(east, private_host)));
+    CHECK_FALSE(routes.from_peer(0, udp(ip_address::v4(10, 20, 1, 21), west)));
+    CHECK_FALSE(routes.from_peer(0, udp(east, west, 0)));
+    CHECK_FALSE(routes.from_peer(0, {}));
+    CHECK_FALSE(routes.from_device(0, udp(private_host, east)));
+    CHECK_FALSE(routes.from_device(2, udp(private_host, east)));
+    CHECK_FALSE(routes.from_device(1, udp(west, north)));
+    const auto exported = routes.from_device(1, udp(west, east));
+    REQUIRE(exported);
+    CHECK(exported->link);
+    CHECK(exported->index == 1);
+    const auto internal = routes.from_device(2, udp(private_host, west));
+    REQUIRE(internal);
+    CHECK_FALSE(internal->link);
+    CHECK(internal->index == 0);
+    CHECK(routes.binding(0) != routes.binding(1));
+
+    auto peer = opts;
+    peer.node_id = "east";
+    peer.links = {{"west", "red", key(4), {21}, {20}, link_endpoint{}}};
+    const std::vector<membership> users{{"red", {}, 0, {{"phone", key(7), 21, {}}}}};
+    const std::vector<device> remotes{{"red", "phone", {east}, {}}};
+    CHECK(routes.binding(0) == federation(peer, users, remotes).binding(0));
+    peer.links[0].remote_hosts.push_back(23);
+    CHECK(routes.binding(0) != federation(peer, users, remotes).binding(0));
+    const federation expanded(peer, users, remotes);
+    std::reverse(peer.links[0].remote_hosts.begin(), peer.links[0].remote_hosts.end());
+    CHECK(expanded.binding(0) == federation(peer, users, remotes).binding(0));
+
+    auto invalid = [&](const link_options& config)
+    { CHECK_THROWS_AS((void)federation(config, accounts, local), std::invalid_argument); };
+    auto dynamic = accounts;
+    dynamic[0].devices.clear();
+    CHECK_THROWS_AS((void)federation(opts, dynamic, local), std::invalid_argument);
+    auto duplicate = opts;
+    duplicate.links[2].peer = "east";
+    invalid(duplicate);
+    auto missing = opts;
+    missing.node_id.clear();
+    invalid(missing);
+    for (auto bad : std::vector<std::vector<unsigned>>{{}, {10}, {255}, {20}, {21, 21}, {22}})
+    {
+        auto cfg = opts;
+        cfg.links[0].remote_hosts = bad;
+        invalid(cfg);
+    }
+    opts.links[0].token = key(5);
+    invalid(opts);
+    opts.links[0].token = key(1);
+    invalid(opts);
+}
 
 TEST_CASE("vnet lease editors exclude readers and writers even after replacing the snapshot")
 {

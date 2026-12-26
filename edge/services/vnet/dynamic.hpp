@@ -5,6 +5,9 @@
 #include <pace/tls.hpp>
 
 #include <functional>
+#include <memory>
+#include <optional>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -30,12 +33,37 @@ struct membership
     bool gateway_metered = false;
 };
 
+/// Active side of a node link. The other side accepts it on the VNet listener.
+struct link_endpoint
+{
+    pace::tcp::endpoint endpoint;
+    std::string server_name;
+    std::shared_ptr<const pace::crypto::trust_store> trust;
+};
+
+/// One bilateral grant. Both sides must agree on the account and the exact sets of fixed IPv4 hosts.
+struct federation_link
+{
+    std::string peer;
+    std::string account;
+    pace::crypto::secret_buffer token;
+    std::vector<unsigned> local_hosts;
+    std::vector<unsigned> remote_hosts;
+    std::optional<link_endpoint> dial{};
+    /// Omitted when the two nodes partition a single address pool.
+    std::optional<tau::tun::ip_prefix> remote_subnet{};
+};
+
 struct link_options
 {
     pace::tcp::endpoint endpoint;
     pace::tls::config tls;
     tau::tun::ip_prefix pool;
     bool direct = false;
+    std::string node_id{};
+    std::vector<federation_link> links{};
+    /// Explicit client-side host routes for authorized devices outside the local pool.
+    std::set<tau::tun::ip_address> peer_routes{};
 };
 
 /// One owner event loop per account switch. Each connection owns its own queue.

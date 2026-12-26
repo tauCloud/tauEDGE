@@ -79,6 +79,7 @@ jobs:
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_vnet.py "$binary" --tun --expiry
+          sudo /usr/bin/python3 -I -B scripts/e2e_vnet_mesh.py "$binary" --tun
       - name: Test
         run: xmake test -v
       - name: Backend, local management and reverse tunnels (POSIX loopback)
@@ -94,6 +95,7 @@ jobs:
           python3 -I scripts/e2e_archive.py "$binary" --history
           python3 -I scripts/e2e_management.py "$binary"
           python3 -I scripts/e2e_tunnel.py "$binary" --registrations 10
+          python3 -I scripts/e2e_distribution.py "$binary"
       - name: Ledger ENOSPC recovery on an isolated 1 MiB tmpfs
         if: runner.os == 'Linux'
         timeout-minutes: 2

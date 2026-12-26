@@ -83,3 +83,63 @@ TLS 1.3 协商 ALPN `tau-vnet/1`，客户端对包含协议、子网和随机挑
 直连模式协商 `tau-vnet/2`，网关在 TLS 监听端口的同号 UDP 端口接收一次性随机挑战的回包。只接受与 TLS 来源地址一致的映射，只在同账号且有固定授权的双方之间交换地址和每次接入新生成的 WireGuard 公钥。设备之间通过内置 WireGuard 收发 IP 包，不需要安装独立客户端。直连建立前或连续 3 秒没有收到认证包时经网关转发，探测成功后恢复直连。授权 7 秒未更新即失效。探测、授权和撤销等控制帧不占用数据队列，经网关转发拥塞时只丢弃 IP 包，不会断开设备。TLS 会话断开时销毁所有对等路径，重新运行 join 取得相同地址。
 
 连接结束时 `gateway_forwarded_bytes` 记录网关接收并送入目标队列的 IP 字节数。`peer_reported_bytes` 仅为端侧累计上报，不能用于强制扣费。需要强制计费时配置 `gateway_metered = true`，即使双方启用直连也不会下发候选或公钥。
+
+## 跨节点互联
+
+两个 `tauedge vnet serve` 可以把同一账号的部分固定设备连起来。下面先演示两端共用一个私有 IPv4 /24。每个节点仍独立认证自己的设备。举例来说，`alice` 的电脑接入 west，手机接入 east。两边允许互访后，电脑访问 `10.77.0.21` 即可到达手机，手机访问 `10.77.0.20` 即可到达电脑。两台设备继续用原来的 `vnet join` 配置，跨节点数据经两个服务端转发。无需在服务端创建 TUN。
+
+在两台服务器上分别准备 TLS 证书和私钥。生成一份专用于这一对节点和这个账号的随机令牌，例如 `(umask 077 && openssl rand -hex 32 > west-east.token)`，通过受信渠道复制给另一台。设备各自使用独立的令牌。下列配置中的证书、地址和域名需要替换成实际值。路径相对于各自的 JSON 文件。
+
+在 west 运行 `tauedge vnet serve west.json`。此端在已有的 TCP 监听端口接受 east 的连接。
+
+```json
+{
+  "node_id": "west", "host": "0.0.0.0", "port": 9443, "subnet": "10.77.0.0/24",
+  "certificate_file": "west.pem", "key_file": "west.key",
+  "accounts": [{"id": "alice", "devices": [
+    {"id": "pc", "host": 20, "token_file": "pc.token"}
+  ]}],
+  "links": [{
+    "peer": "east", "account": "alice", "token_file": "west-east.token",
+    "local_hosts": [20], "remote_hosts": [21]
+  }]
+}
+```
+
+在 east 运行 `tauedge vnet serve east.json`。此端主动连接 west，同时为本地设备提供接入。只要一端填写连接目标即可。主动端的 `host` 必须为子网外的数字 IP，`server_name` 必须匹配对端证书。省略 `ca_file` 时使用系统信任根。
+
+```json
+{
+  "node_id": "east", "host": "0.0.0.0", "port": 9443, "subnet": "10.77.0.0/24",
+  "certificate_file": "east.pem", "key_file": "east.key",
+  "accounts": [{"id": "alice", "devices": [
+    {"id": "phone", "host": 21, "token_file": "phone.token"}
+  ]}],
+  "links": [{
+    "peer": "west", "account": "alice", "token_file": "west-east.token",
+    "local_hosts": [21], "remote_hosts": [20],
+    "host": "192.0.2.10", "port": 9443, "server_name": "west.example.org", "ca_file": "ca.pem"
+  }]
+}
+```
+
+- 未配置 `links` 时关闭互联。每进程最多 32 条，每个对端和账号组合最多一条。两端的节点标识必须不同。参与互联的节点和账号标识限 1 至 128 字节，禁止 ASCII 控制字符。
+- 两端通过 TLS 1.3 的 `tau-vnet-link/1` 互联。主动端先验证服务端证书，双方再使用独立随机挑战和链接令牌做 HMAC-SHA256 认证。认证包含双方角色、节点标识、账号、子网和两侧主机列表。两端的列表必须互为镜像，顺序不限。设备、账号及其他链接的令牌不得复用。
+- `local_hosts` 和 `remote_hosts` 分别填写固定设备地址的末段，取值 11 至 254。授权覆盖两个集合之间的全部组合，每包都核对源和目标。临时分配的设备不能加入互联。同账号的远端地址不能与本地设备、临时地址池或其他对端重叠。不同账号可以复用相同地址。
+- 对端节点对其获授权的远端地址负责，能代表这些设备发送数据。节点可读取所转发的 IP 包。不要把不受信任的节点加入链接。只允许单跳，west 同时连接 east 和 north 时，east 无法经 west 到达 north。若需互访，在 east 和 north 单独授权。不会共享控制权限、设备密钥、默认出口或直连候选。
+- 握手限时 8 秒。每端每 10 秒发送心跳，读取超时 45 秒。每条链接的发送队列上限 64 帧，拥塞或离线时丢包。主动端断线后按 1、2、4、8 秒重试，之后每 8 秒一次。旧队列不会复用。变更授权或轮换链接令牌需重启相应的 `vnet serve`。如需立即撤销某一端，停止本端服务、移除对应的 `links` 项再启动。
+
+### 两端已经有不同子网
+
+例如 west 使用 `10.77.0.0/24`，east 使用 `10.77.1.0/24`。保留各自设备的地址，按下表调整两端。每个客户端的 `subnet` 仍与接入节点一致。
+
+| 配置 | west | east |
+| --- | --- | --- |
+| 服务端 `subnet` | `10.77.0.0/24` | `10.77.1.0/24` |
+| 服务端对应 `links[]` 中的 `remote_subnet` | `10.77.1.0/24` | `10.77.0.0/24` |
+| 本地设备地址 | `10.77.0.20` | `10.77.1.21` |
+| 客户端 JSON 顶层 `peer_routes` | `["10.77.1.21"]` | `["10.77.0.20"]` |
+
+省略 `remote_subnet` 时按本地子网解释对端主机号。只允许私有 IPv4 /24。客户端最多配置 256 个不重复的远端设备地址，逐个安装 /32，排除本地 VNet 和接入服务器。避免与本机已有路由冲突。对端无法主动下发默认路由。服务端仍会校验每包的双边授权。异网段互访需要使用支持 `peer_routes` 的客户端。
+
+运行 `python3 -I -B scripts/e2e_vnet_mesh.py /path/to/tauedge` 可以用三个本机进程验证账号隔离、互访和重连，无需管理员权限。

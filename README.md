@@ -4,10 +4,15 @@
 Configuration and APIs may change. The included sample credentials are public. Replace them before using
 any listener outside a private test environment. Native OS IKEv2 client compatibility is still under test.
 
-tauEDGE forwards TCP connections and UDP datagrams to configured upstreams, publishes HTTP services and
-routes TLS by server name. The full build also includes proxy protocols, reverse tunnels, opt-in VPN
-services and a TUN client SDK.
-Built with C++23, xmake and [PACE 1.3.1](https://github.com/TabNahida/PACE/releases/tag/v1.3.1).
+tauEDGE is a distributed edge gateway and content server. A node can serve its own site, forward TCP and
+UDP traffic and publish selected services from authenticated peers. The full build also includes proxy
+protocols, reverse tunnels, opt-in VPN services and a TUN client SDK.
+Built with C++23, xmake and [PACE 1.3.3](https://github.com/TabNahida/PACE/releases/tag/v1.3.3).
+
+**New since Alpha 2.** The [three-node example](docs/DISTRIBUTION.md) distributes public files from one origin
+to two independent edge sites. A route can also select a live origin from an ordered set of authenticated
+registrations. [VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
+the same account across nodes, including sites with different IPv4 subnets. Web and VNet grants are separate.
 
 To forward encrypted datagrams to an existing VPN server, use the UDP gateway. The upstream server keeps
 its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the full CLI. [WireGuard](docs/WIREGUARD.md)

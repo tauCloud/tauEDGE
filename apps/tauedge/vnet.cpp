@@ -11,6 +11,7 @@
 #include <edge/backend/json.hpp>
 #include <edge/core/detail/publishing.hpp>
 #include <edge/node/credentials.hpp>
+#include <edge/services/vnet/addressing.hpp>
 #include <edge/services/vnet/dynamic.hpp>
 
 namespace tau::edge::cli
@@ -36,6 +37,15 @@ struct account
     bool direct = false, gateway_metered = false;
 };
 
+struct peer_link
+{
+    std::string peer, account, token_file;
+    std::vector<unsigned> local_hosts, remote_hosts;
+    std::string host, server_name, ca_file;
+    std::optional<std::string> remote_subnet;
+    std::uint16_t port = 0;
+};
+
 struct server
 {
     std::string host;
@@ -44,6 +54,8 @@ struct server
     std::string certificate_file;
     std::string key_file;
     std::vector<account> accounts;
+    std::string node_id;
+    std::vector<peer_link> links;
 };
 
 struct client
@@ -55,6 +67,7 @@ struct client
     std::string ca_file;
     std::string token_file;
     bool direct = false;
+    std::vector<std::string> peer_routes;
 };
 
 std::string read(const path& dir, const std::string& file)
@@ -78,7 +91,7 @@ crypto::secret_buffer token(const path& dir, const std::string& file)
     crypto::erase(std::as_writable_bytes(std::span(value)));
     if (secret.size() < 32 || secret.size() > 256)
     {
-        throw std::invalid_argument("expected a 32 to 256 byte account token");
+        throw std::invalid_argument("expected a 32 to 256 byte vnet token");
     }
     return secret;
 }
@@ -167,6 +180,40 @@ int vnet(std::span<char*> args)
             }
             accounts.push_back(std::move(entry));
         }
+        opts.node_id = cfg.node_id;
+        if (cfg.links.size() > 32)
+        {
+            throw std::invalid_argument("expected at most 32 vnet links");
+        }
+        for (const auto& link : cfg.links)
+        {
+            net::federation_link
+                grant{link.peer, link.account, token(dir, link.token_file), link.local_hosts, link.remote_hosts};
+            if (link.remote_subnet)
+            {
+                grant.remote_subnet = tau::tun::ip_prefix::parse(*link.remote_subnet);
+                if (!grant.remote_subnet)
+                {
+                    throw std::invalid_argument("invalid vnet remote_subnet");
+                }
+            }
+            if (link.port || !link.host.empty() || !link.server_name.empty() || !link.ca_file.empty())
+            {
+                const auto host = tau::tun::ip_address::parse(link.host);
+                const auto name = detail::canonical_route_host(link.server_name);
+                if (!host || opts.pool.contains(*host) || !link.port || !name)
+                {
+                    throw std::invalid_argument("expected vnet peer host outside subnet, port and TLS server_name");
+                }
+                pace::tls::config tls;
+                if (!link.ca_file.empty())
+                {
+                    pace::tls::load_verify_pem(tls, read(dir, link.ca_file));
+                }
+                grant.dial = net::link_endpoint{{host->to_string(), link.port}, *name, tls.trust};
+            }
+            opts.links.push_back(std::move(grant));
+        }
         run(net::serve(opts, accounts));
     }
     else
@@ -180,6 +227,22 @@ int vnet(std::span<char*> args)
         if (!cfg.ca_file.empty())
         {
             pace::tls::load_verify_pem(opts.tls, read(dir, cfg.ca_file));
+        }
+        if (cfg.peer_routes.size() > 256)
+        {
+            throw std::invalid_argument("expected at most 256 vnet peer routes");
+        }
+        for (const auto& text : cfg.peer_routes)
+        {
+            const auto ip = tau::tun::ip_address::parse(text);
+            if (!ip || ip->size() != 4 || ip->bytes[3] < 11 || ip->bytes[3] == 255
+                || !net::detail::private_network(tau::tun::ip_prefix{*ip, 24}.network()) || opts.pool.contains(*ip)
+                || ip->to_string() == opts.endpoint.address || !opts.peer_routes.insert(*ip).second)
+            {
+                throw std::invalid_argument(
+                    "expected distinct private IPv4 peer addresses outside the local VNet and gateway"
+                );
+            }
         }
         opts.direct = cfg.direct;
         const auto secret = token(dir, cfg.token_file);

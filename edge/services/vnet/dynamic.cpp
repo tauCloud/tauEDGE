@@ -15,6 +15,7 @@
 #include <edge/services/vnet/addressing.hpp>
 #include <edge/services/vnet/direct.hpp>
 #include <edge/services/vnet/dynamic.hpp>
+#include <edge/services/vnet/federation.hpp>
 #include <tau/transfer/packet.hpp>
 #include <tau/tun/packet.hpp>
 
@@ -33,6 +34,7 @@ constexpr std::size_t mtu = 1400;
 constexpr unsigned first_host = 11;
 constexpr auto protocol2 = "tau-vnet/2";
 constexpr auto protocol = "tau-vnet/1";
+constexpr auto link_protocol = "tau-vnet-link/1";
 
 void check(bool valid)
 {
@@ -54,18 +56,16 @@ pace::tls::config settings(const link_options& options, bool server = false)
     if (server)
     {
         tls.alpn.push_back(protocol2);
+        if (std::ranges::any_of(options.links, [](const auto& link) { return !link.dial; }))
+        {
+            tls.alpn.push_back(link_protocol);
+        }
     }
     return tls;
 }
 
-crypto::secret_buffer proof(
-    const crypto::secret_buffer& token,
-    const challenge& nonce,
-    const link_options& options,
-    std::string_view selected
-)
+crypto::secret_buffer proof(const crypto::secret_buffer& token, const challenge& nonce, std::string_view label)
 {
-    const auto label = std::string(selected) + "/" + options.pool.to_string() + "/";
     auto bytes = pace::as_bytes(label);
     packet data(bytes.begin(), bytes.end());
     data.insert(data.end(), nonce.begin(), nonce.end());
@@ -231,6 +231,8 @@ struct session
     }
 };
 
+pace::task<void> keepalive(outbox& outgoing, direct_paths* paths);
+
 struct hub
 {
     const link_options& options;
@@ -238,8 +240,9 @@ struct hub
     pace::tls::config tls = settings(options, true);
     std::vector<device> devices{};
     std::vector<slot> entries = slots(accounts, devices, options.pool.address);
-    switch_table routes{devices};
+    federation routes{options, accounts, devices};
     std::vector<session*> active = std::vector<session*>(devices.size());
+    std::vector<outbox*> links = std::vector<outbox*>(options.links.size());
     std::optional<pace::udp::socket> socket{};
     std::size_t connections = 0;
 
@@ -351,15 +354,39 @@ struct hub
         }
     }
 
+    crypto::secret_buffer link_proof(std::size_t i, const challenge& nonce, bool server) const
+    {
+        const auto label = std::string(link_protocol) + (server ? "/server/" : "/client/") + routes.binding(i);
+        return proof(options.links[i].token, nonce, label);
+    }
+
     pace::task<std::size_t> authenticate(wire& stream)
     {
         co_await stream.handshake();
         auto selected = stream.selected_protocol();
-        check(selected == protocol || selected == protocol2);
+        check(selected == protocol || selected == protocol2 || selected == link_protocol);
         challenge nonce{}, answer{};
         crypto::random_bytes(nonce);
         co_await stream.write_all(nonce);
         co_await pace::read_exact(stream, answer);
+        if (selected == link_protocol)
+        {
+            challenge client_nonce{};
+            co_await pace::read_exact(stream, client_nonce);
+            std::size_t index = links.size();
+            for (std::size_t i = 0; i < links.size(); ++i)
+            {
+                if (!options.links[i].dial && crypto::constant_time_equal(answer, link_proof(i, nonce, false)))
+                {
+                    index = i;
+                }
+            }
+            check(index < links.size() && !links[index]);
+            const auto response = link_proof(index, client_nonce, true);
+            co_await stream.write_all(response);
+            co_return index;
+        }
+        const auto label = std::string(selected) + "/" + options.pool.to_string() + "/";
         std::size_t index = entries.size();
         for (std::size_t i = 0; i < entries.size(); ++i)
         {
@@ -368,13 +395,109 @@ struct hub
             {
                 continue;
             }
-            if (crypto::constant_time_equal(answer, proof(entry.token(), nonce, options, selected)))
+            if (crypto::constant_time_equal(answer, proof(entry.token(), nonce, label)))
             {
                 index = i;
             }
         }
         check(index < entries.size() && !entries[index].revoked());
         co_return index;
+    }
+
+    pace::task<void> connect_link(wire& stream, std::size_t index)
+    {
+        const auto& dial = *options.links[index].dial;
+        co_await stream.connect(dial.endpoint, dial.server_name);
+        check(stream.selected_protocol() == link_protocol);
+        challenge nonce{}, client_nonce{}, answer{};
+        co_await pace::read_exact(stream, nonce);
+        const auto response = link_proof(index, nonce, false);
+        crypto::random_bytes(client_nonce);
+        co_await stream.write_all(response);
+        co_await stream.write_all(client_nonce);
+        co_await pace::read_exact(stream, answer);
+        check(crypto::constant_time_equal(answer, link_proof(index, client_nonce, true)));
+    }
+
+    outbox* local_queue(std::size_t index)
+    {
+        auto* destination = active[index];
+        return destination && !destination->stop.token().cancelled() ? &destination->outgoing : nullptr;
+    }
+
+    pace::task<void> bridge(wire& stream, std::size_t index)
+    {
+        // A new connection owns a fresh queue. No queued frames survive loss or re-authentication.
+        check(!links[index]);
+        outbox outgoing;
+        links[index] = &outgoing;
+
+        struct detach
+        {
+            outbox*& queue;
+
+            ~detach()
+            {
+                queue = nullptr;
+            }
+        } cleanup{links[index]};
+
+        log::info("vnet: link {} connected", index);
+        co_await pace::with_task_group(
+            [&](pace::task_group& group) -> pace::task<void>
+            {
+                (void)group.spawn(outgoing.run(stream));
+                (void)group.spawn(keepalive(outgoing, nullptr));
+                for (unsigned burst = 1;; ++burst)
+                {
+                    if (burst % 32 == 0)
+                    {
+                        co_await pace::yield();
+                    }
+                    auto data = co_await pace::with_deadline(pace::deadline::after(45s), receive(stream));
+                    if (auto dst = routes.from_peer(index, data))
+                    {
+                        if (auto* queue = local_queue(*dst))
+                        {
+                            (void)queue->send(std::move(data));
+                        }
+                    }
+                }
+            }
+        );
+    }
+
+    pace::task<void> maintain_link(std::size_t index)
+    {
+        const auto cancelled = co_await pace::this_task::cancellation();
+        pace::tls::config client;
+        client.alpn = {link_protocol};
+        client.version = pace::tls::protocol_version::tls13;
+        client.trust = options.links[index].dial->trust;
+        auto retry = 1s;
+        for (;;)
+        {
+            cancelled.throw_if_cancelled();
+            try
+            {
+                wire stream(pace::this_context(), client);
+                co_await pace::with_deadline(pace::deadline::after(8s), connect_link(stream, index));
+                retry = 1s;
+                co_await bridge(stream, index);
+            }
+            catch (const std::system_error& error)
+            {
+                cancelled.throw_if_cancelled();
+                log::warn(
+                    "vnet: link {} unavailable ({}), retrying in {}s",
+                    index,
+                    error.code().message(),
+                    retry.count()
+                );
+            }
+            co_await pace::sleep_for(retry);
+            retry = std::min(8s, retry * 2);
+        }
     }
 
     std::size_t allocate(std::size_t index, session& peer)
@@ -434,8 +557,13 @@ struct hub
         try
         {
             wire stream(std::move(accepted), tls, pace::tls::role::server);
-            outbox outgoing;
             const auto account = co_await pace::with_deadline(pace::deadline::after(8s), authenticate(stream));
+            if (stream.selected_protocol() == link_protocol)
+            {
+                co_await bridge(stream, account);
+                co_return;
+            }
+            outbox outgoing;
             session current{
                 .outgoing = outgoing,
                 .stop = {},
@@ -491,13 +619,11 @@ struct hub
                         {
                             command(index, current, data);
                         }
-                        else if (
-                            auto dst = routes.forward(index, data);
-                            dst && active[*dst] && !active[*dst]->stop.token().cancelled()
-                        )
+                        else if (auto dst = routes.from_device(index, data))
                         {
+                            auto* queue = dst->link ? links[dst->index] : local_queue(dst->index);
                             auto size = data.size();
-                            if (active[*dst]->outgoing.send(std::move(data)))
+                            if (queue && queue->send(std::move(data)))
                             {
                                 current.measured += size;
                             }
@@ -517,7 +643,7 @@ struct hub
         for (;;)
         {
             auto socket = co_await listener.accept();
-            if (connections < devices.size() + 64)
+            if (connections < devices.size() + links.size() + 64)
             {
                 ++connections;
                 (void)group.spawn(peer(std::move(socket)));
@@ -537,7 +663,7 @@ pace::task<ip_address> login(
     check(stream.selected_protocol() == (options.direct ? protocol2 : protocol));
     challenge nonce{};
     co_await pace::read_exact(stream, nonce);
-    auto answer = proof(token, nonce, options, stream.selected_protocol());
+    auto answer = proof(token, nonce, std::string(stream.selected_protocol()) + "/" + options.pool.to_string() + "/");
     co_await stream.write_all(answer);
     ip_address address;
     co_await pace::read_exact(stream, std::as_writable_bytes(std::span(address.bytes).first(4)));
@@ -603,6 +729,13 @@ pace::task<void> serve(const link_options& options, const std::vector<membership
                 (void)group.spawn(server.observe());
             }
             (void)group.spawn(server.refresh());
+            for (std::size_t i = 0; i < options.links.size(); ++i)
+            {
+                if (options.links[i].dial)
+                {
+                    (void)group.spawn(server.maintain_link(i));
+                }
+            }
             co_await server.accept_loop(listener, group);
         }
     );
@@ -619,6 +752,10 @@ pace::task<void> join(const link_options& options, const std::string& server_nam
     config.mtu = mtu;
     config.addresses.push_back({address, 32});
     config.routes.push_back(options.pool);
+    for (const auto& peer : options.peer_routes)
+    {
+        config.routes.push_back({peer, 32});
+    }
     auto device = tau::tun::device::create(config);
     if (!device)
     {
@@ -669,11 +806,14 @@ pace::task<void> join(const link_options& options, const std::string& server_nam
                 }
                 const auto ip = tau::tun::parse_ip(data);
                 check(
-                    ip && ip->destination == address && options.pool.contains(ip->source) && ip->source != address
-                    && !ip->fragment && ip->hop_limit && ip->source.bytes[3] >= first_host && ip->source.bytes[3] < 255
+                    ip && ip->destination == address && ip->source != address && !ip->fragment && ip->hop_limit
+                    && ip->source.bytes[3] >= first_host && ip->source.bytes[3] < 255
                     && tau::tun::ip_header_size(ip->version) + ip->payload.size() == data.size()
                 );
-                deliver(data);
+                if (options.pool.contains(ip->source) || options.peer_routes.contains(ip->source))
+                {
+                    deliver(data);
+                }
             }
         }
     );

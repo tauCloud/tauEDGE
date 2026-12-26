@@ -50,7 +50,7 @@ def udp(src, dst, payload, port=12345):
     return header[:10] + struct.pack('!H', checksum ^ 65535) + header[12:] + body
 
 
-def login(port, token, alpn=ALPN, window=None):
+def login(port, token, alpn=ALPN, window=None, network=NETWORK):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     ctx.load_verify_locations(cafile=str(TLS / 'example-ca.pem'))
     ctx.set_alpn_protocols([alpn])
@@ -63,7 +63,7 @@ def login(port, token, alpn=ALPN, window=None):
     try:
         assert s.selected_alpn_protocol() == alpn
         nonce = exact(s, 32)
-        data = f'{alpn}/{NETWORK}/'.encode() + nonce
+        data = f'{alpn}/{network}/'.encode() + nonce
         s.sendall(hmac.new(token, data, hashlib.sha256).digest())
         return s, socket.inet_ntoa(exact(s, 4))
     except BaseException:
