@@ -43,7 +43,16 @@ add_requires("glaze v9.1.0")
 if not has_config("gateway_only") then
     -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
     -- A second top-level require races the private dependency on clean installs.
-    add_requireconfs("pace.openssl3", {override = true, private = false})
+    local ssl = {override = true, private = false}
+    if is_plat("iphoneos") and get_config("target_minver") then
+        -- OpenSSL's Configure can default to the installed SDK version. Include the
+        -- deployment target in its package key as well as its compile flags.
+        local flag = get_config("appledev") == "simulator" and "-mios-simulator-version-min=" or "-miphoneos-version-min="
+        local deployment = flag .. get_config("target_minver")
+        ssl.configs = {cxflags = deployment, asflags = deployment}
+        add_requireconfs("pace.ngtcp2.openssl3", {override = true, configs = ssl.configs})
+    end
+    add_requireconfs("pace.openssl3", ssl)
     -- PACE also exports crypto itself. GNU ld needs its static archive after libssl.
     add_linkorders("tau_runtime", "pace_runtime", "ssl", "crypto")
 end

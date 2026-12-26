@@ -83,6 +83,11 @@ jobs:
         run: xmake f -m debug -y -vD ${{ matrix.toolchain }}
       - name: Build
         run: xmake build -a -y
+      - name: Test standalone WAVE and PORT with the gateway
+        if: runner.os == 'Linux'
+        run: |
+          binary=$(find build -type f -name tauedge -print -quit)
+          bash scripts/test_components.sh "$binary" ${{ matrix.toolchain }}
       - name: ICE fallback through coturn (isolated network namespace)
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -358,6 +363,8 @@ jobs:
         run: |
           xmake f -o build-iossim -p iphoneos -a arm64 --appledev=simulator --target_minver=16.3 -m release --tests=n -y
           xmake build -a -y
+          xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios16.3-simulator -I platform/ios -L build-iossim/iphoneos/arm64/release \
+            platform/ios/link_check.swift -o build-iossim/link_check
 
       - name: Gateway-only build and loopback tests
         if: runner.os == 'Linux'

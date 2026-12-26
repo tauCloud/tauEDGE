@@ -26,6 +26,8 @@ xmake test
 
 精简版仍使用 FIN 的地址和路由工具、TIDE 接口、WAVE 的公共宿主和 PORT 的配置类型。切换组合使用 `xmake f -c`，分别指定输出目录。网关可将 TCP 或 UDP 的目标设置为独立服务的监听地址。单独部署时，WAVE 默认关闭 PORT，PORT 默认关闭 TIDE。需要相应能力时分别配置 `--tunnels=enabled` 和 `--tide=y`。后者支持通过 AnyTLS 访问原生 TCP 隧道的固定源站。
 
+在 Linux 或 macOS 上可运行 `bash scripts/test_components.sh /path/to/tauedge`。脚本从安装好的源码包分别构建服务、执行单测并运行下面的多进程测试。
+
 独立运行各组件时，将 FIN、TIDE、PORT、WAVE 按仓库名放在同级目录。按[客户端和服务端说明](https://github.com/tauCloud/tauPORT)分别构建默认版和启用 TIDE 的客户端，并构建[独立 WAVE](https://github.com/tauCloud/tauWAVE)。在支持 SIGHUP 的主机执行以下测试，参数替换为实际路径。
 
 ```sh

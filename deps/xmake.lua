@@ -12,13 +12,13 @@ end
 
 target("components")
     set_kind("phony")
-    set_license("AGPL-3.0")
-    add_packages("taufin", "tautide", "tauport", "tauwave")
-    on_build(function(target)
+    -- Staging reads package directories without linking any of their libraries.
+    on_build(function()
+        import("core.project.project")
         local root = path.join(os.projectdir(), "src")
         local stage = path.join(os.projectdir(), "stage")
         local modules = {tauFIN = "tau_tun", tauTIDE = "tau_tide", tauPORT = "tau_port", tauWAVE = "tau_wave"}
-        local version = tostring(target:pkg("taufin"):version())
+        local version = tostring(project.required_package("taufin"):version())
         if os.isfile(path.join(root, ".generated")) and os.isfile(path.join(root, version .. ".ready"))
             and os.isfile(path.join(root, "VERSION")) and io.readfile(path.join(root, "VERSION")) == version then
             for _, name in pairs(modules) do
@@ -32,10 +32,10 @@ target("components")
         end
         os.mkdir(stage)
         io.writefile(path.join(stage, ".generated"), version)
-        for project, name in pairs(modules) do
-            local pkg = target:pkg(project:lower())
+        for component, name in pairs(modules) do
+            local pkg = project.required_package(component:lower())
             assert(tostring(pkg:version()) == version)
-            local src = path.join(pkg:installdir(), "share", project)
+            local src = path.join(pkg:installdir(), "share", component)
             assert(os.isfile(path.join(src, "LICENSE")))
             assert(os.isfile(path.join(src, "xmake.lua")))
             os.cp(src, path.join(stage, name))
