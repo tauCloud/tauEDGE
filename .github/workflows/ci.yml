@@ -14,8 +14,14 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
         with:
-          submodules: recursive
+          xmake-version: latest
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
+      - run: python3 -I scripts/check_components.py
       - run: python3 -I scripts/check_layering.py
       - name: Validate OpenAPI and signing examples
         run: |
@@ -44,18 +50,31 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
           actions-cache-folder: .xmake-cache
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
       - name: Install GCC 14 and kernel WireGuard test tools
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo systemctl mask --runtime coturn.service
           sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux coturn nftables
+      - name: Check out the independent FIN consumer
+        uses: actions/checkout@v4
+        with:
+          repository: tauCloud/tauRepo
+          ref: 90de11e7ae1548264123128dbd568ade915d30c1
+          path: registry
+          persist-credentials: false
+      - name: Install and link tauFIN
+        run: |
+          xmake f -P registry/tests/fin -m release -y ${{ matrix.toolchain }}
+          xmake build -P registry/tests/fin -y
       - name: Configure
         run: xmake f -m debug -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
@@ -180,9 +199,9 @@ jobs:
 
       - name: Build tau_tun standalone
         run: |
-          xmake f -P libs/tau_tun -o build-tun -m release -y ${{ matrix.toolchain }}
-          xmake build -P libs/tau_tun -y tau_tun_tests
-          xmake build -P libs/tau_tun -y tau_tun_device_bench
+          xmake f -P deps/src/tau_tun -o build-tun -m release -y ${{ matrix.toolchain }}
+          xmake build -P deps/src/tau_tun -y tau_tun_tests
+          xmake build -P deps/src/tau_tun -y tau_tun_device_bench
       - name: TUN device test (POSIX)
         if: runner.os != 'Windows'
         run: |
@@ -326,6 +345,8 @@ jobs:
       - name: iOS build
         if: runner.os == 'macOS'
         run: |
+          xmake f -P registry/tests/fin -c -m release -p iphoneos -a arm64 --target_minver=16.3 -y
+          xmake build -P registry/tests/fin -y
           xmake f -o build-ios -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y
           xmake build -a -y
           xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.3 -I platform/ios -L build-ios/iphoneos/arm64/release \
@@ -370,12 +391,14 @@ jobs:
       HYSTERIA_SHA256: fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
           actions-cache-folder: .xmake-cache-interop
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
       - name: Install GCC 14 and tools
         run: sudo apt-get update && sudo apt-get install -y g++-14 lsof iptables unzip
       - name: Build tauedge (release)
@@ -524,17 +547,19 @@ jobs:
           python3 -I scripts/e2e_realms.py "$binary" interop-bin/hysteria
           bash scripts/interop.sh "$binary" interop-bin
 
-  # libFuzzer with ASan/UBSan over everything that reads packets from the device (libs/tau_tun/fuzz).
+  # libFuzzer with ASan/UBSan over everything that reads packets from the device (deps/src/tau_tun/fuzz).
   fuzz:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
       # Clang 19 or later: libstdc++ only offers <expected> to compilers that report C++20 concepts in full.
       - name: Install clang
         run: |
@@ -545,14 +570,14 @@ jobs:
           fi
       - name: Build the fuzzer
         run: |
-          xmake f -P libs/tau_tun -o build-fuzz -m debug --toolchain=clang-19 --fuzz=y --tests=n -y
-          xmake build -P libs/tau_tun -y tau_tun_fuzz
+          xmake f -P deps/src/tau_tun -o build-fuzz -m debug --toolchain=clang-19 --fuzz=y --tests=n -y
+          xmake build -P deps/src/tau_tun -y tau_tun_fuzz
       - name: Fuzz for two minutes
         run: |
           binary=$(find build-fuzz -type f -name tau_tun_fuzz | head -1)
           test -n "$binary"
           mkdir -p corpus findings
-          "$binary" -max_total_time=120 -print_final_stats=1 -artifact_prefix=findings/ corpus libs/tau_tun/fuzz/corpus
+          "$binary" -max_total_time=120 -print_final_stats=1 -artifact_prefix=findings/ corpus deps/src/tau_tun/fuzz/corpus
       - name: Keep crashing inputs
         if: failure()
         uses: actions/upload-artifact@v4
@@ -567,12 +592,14 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
           actions-cache-folder: .xmake-cache-fuzz
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
       - name: Install clang
         run: |
           sudo apt-get update
@@ -607,8 +634,20 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
         with:
-          submodules: recursive
+          xmake-version: latest
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
+      - name: Check out the independent FIN consumer
+        uses: actions/checkout@v4
+        with:
+          repository: tauCloud/tauRepo
+          ref: 90de11e7ae1548264123128dbd568ade915d30c1
+          path: registry
+          persist-credentials: false
       - name: Build and test in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
@@ -617,9 +656,16 @@ jobs:
           prepare: pkg install -y doctest
           run: |
             set -e
-            cd libs/tau_tun
+            cd deps/src/tau_tun
             flags="-std=c++23 -O2 -g -pthread -Wall -Wextra -Iinclude -Isrc -Ifuzz -I/usr/local/include"
-            c++ $flags src/*.cpp tests/*.cpp -o tau_tun_tests
+            # Install the source package under a clean prefix, then consume it from outside the tree.
+            prefix=$(mktemp -d)
+            cp -R include "$prefix/"
+            c++ $flags -c net/*.cpp src/*.cpp
+            ar rcs "$prefix/libtaufin.a" ./*.o
+            c++ -std=c++23 -pthread -I"$prefix/include" ../../../registry/tests/fin/main.cpp "$prefix/libtaufin.a" -o "$prefix/consumer"
+            "$prefix/consumer"
+            c++ $flags net/*.cpp src/*.cpp tests/*.cpp -o tau_tun_tests
             c++ $flags src/*.cpp bench/device_throughput.cpp -o tau_tun_device_bench
             ./tau_tun_tests
             # One privileged test at a time, bounded and unbuffered, with the interfaces and routes after a
@@ -652,15 +698,28 @@ jobs:
         arch: [arm64-v8a, x86_64]
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
+      - name: Resolve pinned tauCloud components
+        run: |
+          xmake f -P deps -y
+          xmake build -P deps -y
       - uses: nttld/setup-ndk@v1
         id: ndk
         with:
           ndk-version: r28c
+      - name: Check out the independent FIN consumer
+        uses: actions/checkout@v4
+        with:
+          repository: tauCloud/tauRepo
+          ref: 90de11e7ae1548264123128dbd568ade915d30c1
+          path: registry
+          persist-credentials: false
+      - name: Install and link tauFIN
+        run: |
+          xmake f -P registry/tests/fin -m release -y -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30
+          xmake build -P registry/tests/fin -y
       - name: Configure
         run: |
           xmake f -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30 \

@@ -1,11 +1,11 @@
 #include "outbound_test_support.hpp"
 
 #include <doctest/doctest.h>
-#include <edge/services/tunnel/xtcp.hpp>
+#include <tau/port/tunnel/xtcp.hpp>
 
 namespace
 {
-namespace xtcp = tau::edge::services::tunnel::xtcp;
+namespace xtcp = tau::port::tunnel::xtcp;
 using namespace std::chrono_literals;
 using tau::edge::testing::failure_of;
 using udp_socket = pace::udp::socket;

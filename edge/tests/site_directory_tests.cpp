@@ -1,10 +1,10 @@
 #include <doctest/doctest.h>
-#include <edge/services/tunnel/site_directory.hpp>
+#include <tau/port/tunnel/site_directory.hpp>
 
 namespace
 {
-using namespace tau::edge;
-using namespace tau::edge::services::tunnel;
+using namespace tau::port;
+using namespace tau::port::tunnel;
 
 TEST_CASE("site directory: a grant retains versions across withdrawal and credential changes")
 {

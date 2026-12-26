@@ -20,7 +20,7 @@
 #include <edge/config/config.hpp>
 #include <edge/core/relay.hpp>
 #include <edge/node/node.hpp>
-#include <edge/services/tunnel/udp.hpp>
+#include <tau/port/tunnel/udp.hpp>
 
 namespace
 {
@@ -30,7 +30,7 @@ using tau::edge::node::edge_node;
 namespace config = tau::edge::config;
 namespace tcp = pace::tcp;
 namespace udp = pace::udp;
-namespace tunnel = tau::edge::services::tunnel;
+namespace tunnel = tau::port::tunnel;
 
 std::string address(std::uint16_t port)
 {
@@ -543,7 +543,7 @@ TEST_CASE("tunnel UDP: bounded queues, oversize loss, revocation and idle reuse 
                 co_await business->send(ignored, pace::as_bytes("business"));
                 CHECK(to_text((co_await other.receive()).data) == "business");
 
-                co_await tau::edge::pump_datagrams(*next, *business, 30ms);
+                co_await tunnel::pump_datagrams(*next, *business, 30ms);
                 co_await client.send_to(pace::as_bytes("return"), endpoint);
                 const auto reopened = co_await listener.receive_new(buffer);
                 CHECK(reopened.sender.port == client.local_endpoint().port);

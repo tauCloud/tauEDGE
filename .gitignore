@@ -21,3 +21,8 @@ enrollment-state.json.tmp-*
 single-state.json
 single-state.json.lock
 single-state.json.tmp-*
+
+# Generated Xmake source packages (never edit these in place).
+/deps/src/
+/deps/stage/
+/deps/previous/

@@ -119,7 +119,11 @@ TEST_CASE("gateway profile: disabled services are rejected even when no listener
     const auto problems = validate(*config);
     CHECK(has_problem(problems, "node.services[1]", "gateway-only"));
     CHECK(has_problem(problems, "node.services[2]", "gateway-only"));
+#ifndef TAU_WITH_PORT
     CHECK(has_problem(problems, "node.services[3]", "gateway-only"));
+#else
+    CHECK_FALSE(has_problem(problems, "node.services[3]"));
+#endif
     CHECK(has_problem(problems, "node.services[4]", "gateway-only"));
     CHECK(has_problem(problems, "node.services[5]", "gateway-only"));
     config->node.services.reset();
@@ -131,6 +135,7 @@ TEST_CASE("gateway profile: disabled services are rejected even when no listener
     CHECK(has_problem(validate(*config), "ikev2", "gateway-only"));
 }
 
+#ifndef TAU_WITH_PORT
 TEST_CASE("gateway profile: reverse tunnels cannot be activated through explicit or inferred services")
 {
     auto config = parse(R"(
@@ -152,6 +157,7 @@ token_file = "token"
     CHECK(has_problem(validate(*config), "tunnel", "gateway-only"));
 }
 
+#endif
 TEST_CASE("gateway profile: legacy roles and explicit declarations cannot enable other adapters")
 {
     edge_config config;

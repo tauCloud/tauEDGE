@@ -1,4 +1,4 @@
-// Throughput of the TUN inbound engine, to compare with tau_tun's raw numbers (PLAN §6.2, libs/tau_tun/README.md).
+// Throughput of the TUN inbound engine, to compare with tau_tun's raw numbers (PLAN §6.2, deps/src/tau_tun/README.md).
 //
 //   tauedge_tun_bench [MiB=1024] [mtu=1500] [offload=1] [buffer=KiB] [memory]
 //

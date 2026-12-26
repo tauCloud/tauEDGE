@@ -8,7 +8,7 @@ target("libtauedge")
     add_files("src/*.cpp")
     add_includedirs("include", {public = true})
     add_headerfiles("include/tauedge.h")
-    add_deps("tauedge_core", "tau_tun")
+    add_deps("tau_runtime", "tau_tun")
     if is_plat("iphoneos", "macosx") then
         -- libtauedge_bundle.a: this archive plus every static dependency (tauedge_core, the tau_* libraries, PACE,
         -- OpenSSL's libssl and libcrypto, brotli), so an iOS Network Extension links one archive. Plain libtool, because
@@ -46,7 +46,7 @@ if is_plat("android") then
         -- static dependencies' symbols stay local.
         add_files("src/*.cpp", path.join(os.projectdir(), "platform", "android", "jni", "*.c"))
         add_includedirs("include")
-        add_deps("tauedge_core", "tau_tun")
+        add_deps("tau_runtime", "tau_tun")
         add_cxflags("-fvisibility=hidden")
         add_shflags("-Wl,--exclude-libs,ALL", "-Wl,--gc-sections", {force = true})
     target_end()

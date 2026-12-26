@@ -85,7 +85,11 @@ services = ["gateway", "gateway", "vpn", "vnet", "tunnel", "other", ""]
     CHECK(has_problem(problems, "node.services[1]", "duplicate"));
     CHECK_FALSE(has_problem(problems, "node.services[2]"));
     CHECK_FALSE(has_problem(problems, "node.services[3]"));
+#ifdef TAU_WITH_PORT
     CHECK_FALSE(has_problem(problems, "node.services[4]"));
+#else
+    CHECK(has_problem(problems, "node.services[4]", "requires tauPORT"));
+#endif
     CHECK(has_problem(problems, "node.services[5]", "unknown"));
     CHECK(has_problem(problems, "node.services[6]"));
 }

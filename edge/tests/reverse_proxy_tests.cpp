@@ -275,7 +275,7 @@ TEST_CASE("gateway: HTTPS rotates credentials and routes in place, preserving in
             auto second = pace::tcp::listen(io, {"127.0.0.1", 0});
             constexpr auto original = TAUEDGE_TEST_DATA "/tls";
             // Reuse the other loopback identity and its independent CA to prove new handshakes change certificate.
-            constexpr auto rotated = TAUEDGE_TEST_DATA "/../../../libs/tau_tide/tau_proxy/tests/hysteria2/data";
+            constexpr auto rotated = TAUEDGE_TEST_DATA "/../../../deps/src/tau_tide/tau_proxy/tests/hysteria2/data";
             const auto settings = [](std::string_view identity, const pace::tcp::listener& listener)
             {
                 return std::format(

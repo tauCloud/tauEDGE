@@ -26,7 +26,7 @@ from pathlib import Path
 HOST = "127.0.0.1"
 PROJECT = Path(__file__).resolve().parents[1]
 TLS = PROJECT / "examples" / "tls"
-ORIGIN_TLS = PROJECT / "libs" / "tau_proxy" / "tests" / "hysteria2" / "data"
+ORIGIN_TLS = PROJECT / "deps" / "src" / "tau_tide" / "tau_proxy" / "tests" / "hysteria2" / "data"
 WEB = ("http", "https")
 WEB_PATH = "/echo/bytes?value=123"
 

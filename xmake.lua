@@ -1,5 +1,5 @@
 -- tauEDGE: edge networking core (proxy protocols, account virtual networks, egress gateway).
--- Layout: libs/ pins upstream tauCloud components with their own licenses;
+-- Layout: deps/src/ pins upstream tauCloud components with their own licenses;
 -- edge/ holds tauEDGE-only logic (tauedge_core); apps/ holds the executables.
 set_project("tauedge")
 set_version("0.1.0-alpha.2")
@@ -21,19 +21,23 @@ if is_plat("android") then
 end
 
 option("gateway_only", {default = false, showmenu = true, description = "Build only the edge gateway and its tests"})
+option("gateway", {default = true})
+option("tunnels", {default = "default", values = {"default", "enabled", "disabled"}, showmenu = true, description = "Embed tauPORT"})
+local port = get_config("tunnels") or "default"
+local with_port = port == "enabled" or port == true or (port == "default" and not has_config("gateway_only"))
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer targets (clang)"})
 
--- PACE's package recipe lives in TabNahida/repo-xmake. For a local checkout set
+-- PACE's package recipe lives in tauCloud/tauRepo. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
-add_repositories("tab-repo https://github.com/TabNahida/repo-xmake.git")
-add_requires("pace 1.3.3", {configs = {
+add_repositories("tau-repo https://github.com/tauCloud/tauRepo.git")
+add_requires("pace 1.3.4", {configs = {
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
     runtimes = is_plat("windows") and "MD" or nil, -- see set_runtimes above
     tls = true, crypto = "openssl", certificate_compression = "brotli",
     quic = true,
     http2 = true, http3 = true, websocket = true,
-    dns = true, proxy = true, p2p = not has_config("gateway_only"),
+    dns = true, proxy = true, p2p = with_port or not has_config("gateway_only"),
 }})
 add_requires("glaze v9.1.0")
 if not has_config("gateway_only") then
@@ -41,39 +45,29 @@ if not has_config("gateway_only") then
     -- A second top-level require races the private dependency on clean installs.
     add_requireconfs("pace.openssl3", {override = true, private = false})
     -- PACE also exports crypto itself. GNU ld needs its static archive after libssl.
-    add_linkorders("tauedge_core", "pace_runtime", "ssl", "crypto")
+    add_linkorders("tau_runtime", "pace_runtime", "ssl", "crypto")
 end
 if has_config("tests") then
     add_requires("doctest")
 end
 
-local components = {"tau_tun", "tau_tide"}
-if not has_config("gateway_only") then
-    table.insert(components, "tau_port")
-    table.insert(components, "tau_wave")
+local root = os.projectdir()
+local locks = os.files(path.join(root, "deps/*.lock"))
+if #locks ~= 1 or not os.isfile(path.join(root, "deps/src", path.basename(locks[1]) .. ".ready")) then
+    raise("Missing or stale component packages. Run xmake f -P deps -y and xmake build -P deps first.")
 end
-for _, name in ipairs(components) do
-    if not os.isfile(path.join(os.projectdir(), "libs", name, "xmake.lua")) then
-        raise("Missing " .. name .. ". Run git submodule update --init --recursive")
-    end
-end
-includes("libs/tau_tide/tau_transfer")
+add_includedirs("deps/src/tau_port/include")
+includes("deps/src/tau_tide/tau_transfer")
 if has_config("gateway_only") then
     add_defines("TAUEDGE_GATEWAY_ONLY")
-    -- The config parser needs the endpoint codec. Direct egress uses IP addresses and OS interface binding.
-    -- Compile only those files, without the protocol clients, TUN device or TCP/IP stack.
-    target("tauedge_addresses")
-        set_kind("static")
-        add_includedirs("libs/tau_tun/include", "libs/tau_tide/tau_proxy/include", {public = true})
-        add_files("libs/tau_tide/tau_proxy/src/address.cpp", "libs/tau_tun/src/address.cpp",
-                  "libs/tau_tun/src/prefix.cpp", "libs/tau_tun/src/route*.cpp")
-        if is_plat("windows", "mingw") then
-            add_syslinks("iphlpapi", "advapi32", "ws2_32", {public = true})
-            add_defines("_WIN32_WINNT=0x0A00")
-        end
-    target_end()
-    includes("edge", "apps/tauedge")
+    includes("deps/src/tau_tun/net")
 else
-    includes("libs/tau_tun", "libs/tau_tide/tau_proxy", "libs/tau_tide/tau_vpn",
-             "libs/tau_port", "libs/tau_wave", "edge", "apps/tauedge", "apps/libtauedge")
+    includes("deps/src/tau_tun", "deps/src/tau_tide/tau_proxy", "deps/src/tau_tide/tau_vpn", "deps/src/tau_wave")
+end
+if with_port then
+    includes("deps/src/tau_port")
+end
+includes("deps/src/tau_wave/runtime", "edge", "apps/tauedge")
+if not has_config("gateway_only") then
+    includes("apps/libtauedge")
 end

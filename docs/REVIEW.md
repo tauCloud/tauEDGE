@@ -8,13 +8,13 @@
 |---|---|---|
 | [VLESS](https://github.com/tauCloud/tauTIDE/blob/main/tau_proxy/src/vless/server.cpp) | 校验比较整个 UUID，服务端查找时忽略路由字段，两个配置账号可能覆盖彼此 | 校验、建表和查找共用同一比较规则。重复键在配置层和库层都被拒绝，更新失败时原表仍可用 |
 | [XUDP](https://github.com/tauCloud/tauTIDE/blob/main/tau_proxy/src/vless/mux_server.cpp) | 重连表只按 GlobalID 索引，不同用户可能复用同一数据报会话 | 按配置账号、名称、GlobalID 和 I/O 上下文区分。回环测试覆盖同账号续接和同名不同账号隔离 |
-| [热重载](../edge/node/node.cpp) | 先切代际再监听，绑定失败仍报告应用成功。配置内容不变时节点收不到重试事件 | 先准备监听器，成功后再更新用户表、日志和代际。端口冲突测试覆盖保留旧监听与尝试恢复原端口。实际进程验证了文件变更后同配置 SIGHUP 重试 |
-| [配置来源](../edge/config/sources.cpp) | 目录枚举出错时可能只应用部分文件，重复扫描也可能让文件清单与快照不一致 | 一次扫描同时提供解析输入和文件清单。缺少 conf.d 仍可启动，读取错误拒绝该次加载。空片段改变清单时不增加配置版本 |
-| [配置校验](../edge/config/config.cpp) | 组合时长各段合法时总和仍可能溢出。部分规划中的入站能通过命令行检查，运行时却没有监听器 | 按剩余范围检查时长，节点检查拒绝尚未实现的入站，移动端创建时也检查运行管线 |
-| [出口选择](../edge/node/pipeline.cpp) | 仅调换两个 direct 的顺序时可能漏掉默认出口变化。SOCKS 和 HTTP 可以配置网卡与路由标记，拨号时却忽略了它们 | 检查首个 direct 的变化。指定绑定的代理使用独立直连出口，继承未覆盖的设置。测试覆盖默认网卡变化与其他出口不受影响 |
-| [UDP 多目标](../edge/route/router.cpp) | 同一关联后续发往其他目标时沿用首个目标的路由 | 有规则时重新匹配后续目标。测试覆盖拒绝、走其他出口、仍可使用原出口以及恢复首个目标 |
-| [启动与回收](../edge/config/reload.cpp) | 读取配置后到建立监听之间的文件变化可能漏掉。关闭 QUIC 时仍可能借用旧解析器 | 监听建立后复核主文件和 drop-in。拒绝退役后的查询和重新拨号，等待传输层释放引用后再回收 |
-| [UDP 解析](../edge/core/outbound/direct.cpp) | 会话长期保存成功解析结果，DNS 客户端清缓存后仍可能使用旧地址。失败记录无数量上限 | 成功结果交由解析器管理，每个会话最多保留 64 条短期失败记录。测试验证清缓存后的下一次发送重新查询 |
+| [热重载](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/node/node.cpp) | 先切代际再监听，绑定失败仍报告应用成功。配置内容不变时节点收不到重试事件 | 先准备监听器，成功后再更新用户表、日志和代际。端口冲突测试覆盖保留旧监听与尝试恢复原端口。实际进程验证了文件变更后同配置 SIGHUP 重试 |
+| [配置来源](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/config/sources.cpp) | 目录枚举出错时可能只应用部分文件，重复扫描也可能让文件清单与快照不一致 | 一次扫描同时提供解析输入和文件清单。缺少 conf.d 仍可启动，读取错误拒绝该次加载。空片段改变清单时不增加配置版本 |
+| [配置校验](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/config/config.cpp) | 组合时长各段合法时总和仍可能溢出。部分规划中的入站能通过命令行检查，运行时却没有监听器 | 按剩余范围检查时长，节点检查拒绝尚未实现的入站，移动端创建时也检查运行管线 |
+| [出口选择](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/node/pipeline.cpp) | 仅调换两个 direct 的顺序时可能漏掉默认出口变化。SOCKS 和 HTTP 可以配置网卡与路由标记，拨号时却忽略了它们 | 检查首个 direct 的变化。指定绑定的代理使用独立直连出口，继承未覆盖的设置。测试覆盖默认网卡变化与其他出口不受影响 |
+| [UDP 多目标](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/route/router.cpp) | 同一关联后续发往其他目标时沿用首个目标的路由 | 有规则时重新匹配后续目标。测试覆盖拒绝、走其他出口、仍可使用原出口以及恢复首个目标 |
+| [启动与回收](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/config/reload.cpp) | 读取配置后到建立监听之间的文件变化可能漏掉。关闭 QUIC 时仍可能借用旧解析器 | 监听建立后复核主文件和 drop-in。拒绝退役后的查询和重新拨号，等待传输层释放引用后再回收 |
+| [UDP 解析](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/core/outbound/direct.cpp) | 会话长期保存成功解析结果，DNS 客户端清缓存后仍可能使用旧地址。失败记录无数量上限 | 成功结果交由解析器管理，每个会话最多保留 64 条短期失败记录。测试验证清缓存后的下一次发送重新查询 |
 | [IP 分片](https://github.com/tauCloud/tauFIN/blob/main/src/reassembly.cpp) | 零容量时可能从空队列淘汰，内容冲突的等长分片被当作重复，IPv4 长度上限未计入头部 | 零限制禁用重组，只有数据和末片标志一致才忽略重复项。检查重建长度与剩余字节预算。覆盖 IPv4 和 IPv6 |
 | [移动端](../apps/libtauedge/src/node.cpp) 与 [JNI](../platform/android/jni/tauedge_jni.c) | 跳端口的套接字无法使用保护回调。JNI 零句柄可被直接解引用，日志回调替换存在并发读写 | 设置保护回调与 Hysteria 2 跳端口互斥，C API 测试覆盖错误返回。JNI 零句柄交给 C API 报错，串行替换日志回调。JNI 仅做编译语法检查 |
 
@@ -22,17 +22,17 @@
 
 | 范围 | 判定与修复 |
 |---|---|
-| [账号计量](../edge/core/sessions.cpp) | 先预留剩余额度，成功传输才记入快照。跨入口共享并发和字节上限。降额或改绑时先标记会话撤销，再唤醒限速等待者，取消回调在锁外执行 |
-| [账本](../edge/backend/ledger.cpp) | 账本绑定节点 ID 和上报 URL 摘要，拒绝把历史身份和未确认批次发往其他目标。按转义后的身份字节数限制准入。切换账期保留历史和未确认批次，拒绝回退到旧账期 |
-| [账本线程](../edge/backend/client.cpp) | Android NDK r28c 和 macOS 15 CI 的 libc++ 缺少 `std::jthread`。改用 `std::thread`，完成配置读取后才启动，销毁前显式停止存储上下文并等待线程退出。[回归用例](../edge/tests/backend_policy_tests.cpp)验证构造失败后重新打开和连续 16 次快速启停 |
-| [策略应用](../edge/node/control.cpp) | 托管用户表不得导致匿名回退。先验证并绑定，后保存加密策略，最后上报已应用版本。运行代际变化后重新注册。恢复到仅上报模式时清除已撤销的托管缓存 |
-| [本机管理](../edge/node/management.cpp) | 回环监听与后端同步使用独立密钥。状态、指标、查询和操作接口均校验签名、时间窗和 nonce。重载接口仅触发读取，应用结果需查状态 |
-| [反向隧道](../edge/services/tunnel/tunnel.cpp) | TLS 主机名、协议、服务标签与令牌分别核验。每条工作连接承载一条 TCP 流或一个 UDP 会话。失败的重载保留现有连接，成功轮换后撤销旧连接和活动流 |
-| [frp v1](../edge/services/tunnel/frp.cpp) | 单独校验登录、心跳和工作连接。只允许配置内的端口或域名，拒绝不能执行的 HTTP 认证和服务端限速选项。新注册生效前清理旧 UDP 队列，避免将未注册时的报文交给新客户端 |
-| [WireGuard](../edge/services/vpn/wireguard.cpp) | 发起方公钥和接收索引只用于查找候选设备。收到认证通过的传输包或保活包后才更新回包端点。节点检查拒绝重复公钥、节点自身公钥和错误的密钥文件 |
-| [账号网络](../edge/services/vnet/switch.cpp) | 先核验发送设备对源地址的所有权，再在同一账号内查目的地址和单向授权。拒绝分片、隐藏尾部数据、IPv4 选项和已解析的 IPv6 扩展头 |
+| [账号计量](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/core/sessions.cpp) | 先预留剩余额度，成功传输才记入快照。跨入口共享并发和字节上限。降额或改绑时先标记会话撤销，再唤醒限速等待者，取消回调在锁外执行 |
+| [账本](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/backend/ledger.cpp) | 账本绑定节点 ID 和上报 URL 摘要，拒绝把历史身份和未确认批次发往其他目标。按转义后的身份字节数限制准入。切换账期保留历史和未确认批次，拒绝回退到旧账期 |
+| [账本线程](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/backend/client.cpp) | Android NDK r28c 和 macOS 15 CI 的 libc++ 缺少 `std::jthread`。改用 `std::thread`，完成配置读取后才启动，销毁前显式停止存储上下文并等待线程退出。[回归用例](../edge/tests/backend_policy_tests.cpp)验证构造失败后重新打开和连续 16 次快速启停 |
+| [策略应用](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/node/control.cpp) | 托管用户表不得导致匿名回退。先验证并绑定，后保存加密策略，最后上报已应用版本。运行代际变化后重新注册。恢复到仅上报模式时清除已撤销的托管缓存 |
+| [本机管理](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/node/management.cpp) | 回环监听与后端同步使用独立密钥。状态、指标、查询和操作接口均校验签名、时间窗和 nonce。重载接口仅触发读取，应用结果需查状态 |
+| [反向隧道](https://github.com/tauCloud/tauPORT/blob/main/src/service/tunnel.cpp) | TLS 主机名、协议、服务标签与令牌分别核验。每条工作连接承载一条 TCP 流或一个 UDP 会话。失败的重载保留现有连接，成功轮换后撤销旧连接和活动流 |
+| [frp v1](https://github.com/tauCloud/tauPORT/blob/main/src/service/frp.cpp) | 单独校验登录、心跳和工作连接。只允许配置内的端口或域名，拒绝不能执行的 HTTP 认证和服务端限速选项。新注册生效前清理旧 UDP 队列，避免将未注册时的报文交给新客户端 |
+| [WireGuard](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/services/vpn/wireguard.cpp) | 发起方公钥和接收索引只用于查找候选设备。收到认证通过的传输包或保活包后才更新回包端点。节点检查拒绝重复公钥、节点自身公钥和错误的密钥文件 |
+| [账号网络](https://github.com/tauCloud/tauWAVE/blob/main/src/switch.cpp) | 先核验发送设备对源地址的所有权，再在同一账号内查目的地址和单向授权。拒绝分片、隐藏尾部数据、IPv4 选项和已解析的 IPv6 扩展头 |
 | [IKEv2](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/src/ikev2.cpp) 和 [ESP](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/src/esp.cpp) | 限制报文长度和载荷数量，拒绝未知关键载荷。ESP 认证后才更新回放窗，出站序号耗尽时要求换钥 |
-| [路由](../edge/config/routing.cpp) | 单独设置 `ip_is_private = false` 不构成有效条件，防止空规则意外匹配所有目标 |
+| [路由](https://github.com/tauCloud/tauWAVE/blob/main/runtime/edge/config/routing.cpp) | 单独设置 `ip_is_private = false` 不构成有效条件，防止空规则意外匹配所有目标 |
 
 ## 使用与发布边界
 

@@ -6,7 +6,7 @@ Copyright (c) 2026 Tab Nahida
 
 Unless a file indicates otherwise, the project's own code is licensed under [AGPL-3.0-only](LICENSE). Third-party code and assets retain their respective licenses.
 
-The Git submodules have independent terms. [tauFIN](https://github.com/tauCloud/tauFIN) uses MIT and [tauPORT](https://github.com/tauCloud/tauPORT) uses Apache-2.0. [tauWAVE](https://github.com/tauCloud/tauWAVE) uses AGPL-3.0-only and [tauTIDE](https://github.com/tauCloud/tauTIDE) uses GPL-3.0-only, each with a separate commercial option. Both gateway-only and full builds use TIDE code. Gateway-only uses contracts and endpoint codecs without the proxy or VPN servers.
+The [pinned component packages](deps/0.1.0-split.1.lock) have independent terms. [tauFIN](https://github.com/tauCloud/tauFIN) uses MIT and [tauPORT](https://github.com/tauCloud/tauPORT) uses Apache-2.0. [tauWAVE](https://github.com/tauCloud/tauWAVE) uses AGPL-3.0-only and [tauTIDE](https://github.com/tauCloud/tauTIDE) uses GPL-3.0-only, each with a separate commercial option. Both gateway-only and full builds use TIDE code. Gateway-only uses stream contracts and FIN endpoint codecs without the proxy or VPN servers.
 
 For a combined open-source work with TIDE, follow section 13 of each license. GPLv3 continues to cover the GPL component. The AGPL network interaction requirements apply to the combination as described in section 13. Preserve notices and supply the applicable corresponding source, including pinned components and build scripts. The tauPORT-specific grant does not cover this product.
 

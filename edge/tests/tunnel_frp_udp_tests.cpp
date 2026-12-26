@@ -11,14 +11,14 @@
 #include <utility>
 
 #include <doctest/doctest.h>
-#include <edge/services/tunnel/frp_udp.hpp>
+#include <tau/port/tunnel/frp_udp.hpp>
 
 namespace
 {
 using namespace std::chrono_literals;
 namespace udp = pace::udp;
 namespace frp = tau::port::frp;
-namespace tunnel = tau::edge::services::tunnel;
+namespace tunnel = tau::port::tunnel;
 
 template <class Test>
 void work_session(Test test)

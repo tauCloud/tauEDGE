@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v7）
 
 > tauEDGE 既是分布式边缘网关引擎，也可以承担源站、内容分发和虚拟网络互联。单节点可独立部署，多节点通过明确授权共享部分服务。
-> C++23 · xmake · PACE 1.3.3 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.3.4 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是节点间按需共享服务和数据。** [边缘分发](DISTRIBUTION.md)与 [VNet 互联](NETWORKS.md#跨节点互联)共用部署原则，各自独立授权。 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)均有可运行的验收测试。各阶段状态见 [§14](#14-里程碑)。
 
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.3.3）
+## 2. PACE 能力核对（1.3.4）
 
 ### 2.1 已提 issue 的状态
 
@@ -88,7 +88,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 原生 DNS：DoT/DoH/DoQ、HTTPS/SVCB 记录 | 上游解析 |
 | `relay`、`channel`、`snapshot`、`on`、`shard_for`、`file_watch`、信号、`wait_handle`、TUN fd 就绪、socket 选项 | 转发热路径、热替换、TUN、防路由回环 |
 
-### 2.3 PACE 1.3.3 与节点的分工
+### 2.3 PACE 1.3.4 与节点的分工
 
 - [#67](https://github.com/TabNahida/PACE/issues/67) 的 `http_connect` 处理附加请求头、Basic、最终状态与预读数据。节点选择出站、建立 TLS，并转换拒绝原因。
 - [#68](https://github.com/TabNahida/PACE/issues/68) 的 `udp_association` 管理控制连接、分片与中继。节点通过指定路径发送，域名中继由该路径验证完整来源，禁止仅凭端口接收。无法核验来源的链式出站需使用数字中继地址。入站保留控制对端限制。
@@ -102,10 +102,10 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ### 3.1 共享库与 tauTIDE
 
-tauTIDE 中的 tauTransfer 是传输协议的统一入口。公共接口放在 `libs/tau_tide/tau_transfer`，代理和 VPN 协议保留独立编译目标，完整构建通过 `tau_transfer` 组合，精简网关只使用基础接口与地址编解码。拆分进度见 §14.5。依赖以 Git 子模块固定到已验证的提交。
+tauTIDE 中的 tauTransfer 是传输协议的统一入口。公共接口放在 `deps/src/tau_tide/tau_transfer`，代理和 VPN 协议保留独立编译目标，完整构建通过 `tau_transfer` 组合，精简网关只使用基础接口与地址编解码。拆分进度见 §14.5。依赖使用 tauRepo 的固定版本源码包。
 
 1. `tau_transfer_core` 只依赖标准库和 PACE。协议模块可向下使用基础接口，互相保持独立。`tau_tun` 仍可单独构建，且不依赖 PACE。
-2. 库不读取节点配置，不持有计费、账号策略或路由表。协议负责握手、加密、复用和收发。edge 负责认证结果与账号的映射、会话生命周期、授权及转发。
+2. 库不读取节点配置，不持有计费、账号策略或路由表。协议负责握手、加密、复用和收发。WAVE 负责认证结果与账号的映射、会话生命周期、授权及转发。
 3. 分别表达字节流、带对端的数据报、原始 IP 包。适配器必须明确支持的方向和数据类型。IP 包转换成 TCP/UDP 会话时显式接入协议栈。保留现有协议命名空间与头文件路径。
 
 | 库 | 内容 | 对外接口 |
@@ -113,21 +113,21 @@ tauTIDE 中的 tauTransfer 是传输协议的统一入口。公共接口放在 `
 | `tau_transfer_core` | 流、数据报、IP 包、转发回调和连接标识 | `tau::transfer`，既有流接口保留兼容别名 |
 | `tau_tun` | **TUN 设备 + 用户态协议栈**，不依赖 PACE：六个平台的设备创建、地址/路由/DNS 配置；IPv4/IPv6/ICMP/UDP/TCP 协议栈（§6） | `device`（交出原生 fd/句柄，非阻塞批量读写 IP 包）、`stack`（无 I/O：输入 IP 包和时间，输出要写回的 IP 包、连接事件和定时器截止时间；TCP 连接是带收发缓冲的句柄，支持主动发起）。由 `edge/core` 用 PACE 的 `wait_readable`/`wait_handle` 驱动，并把 TCP 连接包装成 `pace::byte_stream` |
 | `tau_proxy` | **加密代理协议与外壳传输**：<br>• 协议：VLESS(+Vision)、AnyTLS、Hysteria2、Trojan、Shadowsocks、VMess、TUIC、ShadowTLS、Naive…<br>• REALITY 与 uTLS 指纹预设<br>• 传输：WS、gRPC、HTTPUpgrade、H2、QUIC<br>• 多路复用：smux、yamux、h2mux、sing-mux | 每个协议的 `client`（拨号：给目标地址，返回流或数据报会话）和 `server`（接受：解析协议头后回调 `(流, 目标, 用户)`）；“认证后接管原始流”的钩子（tau 协议用） |
-| `tau_vpn` | **IP 包隧道协议**。WireGuard 对端、握手与计时器，IKEv2 PSK、固定证书与多轮 EAP 响应、NAT-T 分流和 ESP | 提供 IP 包收发与密钥状态机。节点监听、账号映射与设备间转发由 edge 负责，库不依赖 `tau_tun` |
+| `tau_vpn` | **IP 包隧道协议**。WireGuard 对端、握手与计时器，IKEv2 PSK、固定证书与多轮 EAP 响应、NAT-T 分流和 ESP | 提供 IP 包收发与密钥状态机。节点监听、账号映射与设备间转发由 WAVE 负责，库不依赖 `tau_tun` |
 
 tauPORT 负责 frp v1 帧和控制通道密码操作。`tunnel` 服务负责注册、授权和连接生命周期。socks/http/mixed 复用 PACE 编解码与网络能力，握手和会话适配见 §2.1。
 
-### 3.2 tauEDGE 专属部分（不作为共享库）
+### 3.2 节点与网关的组合
 
-业务逻辑只有 tauEDGE 用，放在 `edge/` 下，命名空间 `tau::edge`。它编译成一个内部静态库 `tauedge_core`，由可执行文件、移动端 C API 和测试共用。名字带 `tauedge`，就不会和其他项目的 core 混淆。
+命名空间和头文件路径保留 `tau::edge` 与 `<edge/...>`。下表的公共运行时模块由 tauWAVE 的 `runtime/edge` 提供，和 EDGE 的网关实现一起编译为 `tau_runtime`。`tauedge_core` 是兼容目标。独立 WAVE 可关闭 PORT，独立 PORT 默认只需要 FIN、PACE 和配置解析库。
 
 | 模块 | 内容 |
 |---|---|
-| `edge/core` | 会话、流、数据报、入出站契约、转发和日志。现有代理适配器与 TUN 引擎暂在此，按服务逐步迁移 |
+| `edge/core` | 会话、流、数据报、入出站契约、转发和日志。含代理适配器与 TUN 引擎 |
 | `edge/route` | 路由、嗅探与 DNS 客户端。DNS 独立演进时再抽到 `edge/dns` |
 | `edge/services/gateway` | TCP/UDP、上游组、健康检查、TLS 透传和 HTTP/HTTPS 反代 |
-| `edge/services/proxy`、`tun` | 代理协议和客户端设备适配。由节点装配，迁移时保持原配置与 SDK 兼容 |
-| `edge/services/tunnel` | 原生反向 TCP/UDP 隧道和 frp v1，处理注册、授权与重连 |
+| `edge/core/inbound`、`edge/core/tun` | 代理协议和客户端设备适配。由节点装配，迁移时保持原配置与 SDK 兼容 |
+| `tauPORT/src/service` | 原生反向 TCP/UDP 隧道和 frp v1，处理注册、授权与重连 |
 | `edge/services/vpn`、`vnet` | WireGuard、IKEv2 响应端、双栈地址、账号内转发与子网授权、可选节点出口 |
 | `edge/core/sessions`、`edge/backend` | 会话索引、按身份计量与配额。后端模块独立处理持久化和签名同步，由节点装配 |
 | `edge/config` | TOML 读写、能力与字段校验、多文件合并、快照发布 |
@@ -172,8 +172,8 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 | M9 | IKEv2/IPsec | `tau_vpn` | 先做服务端，后做客户端（§8） |
 | P1 | socks / http / mixed / direct / block / selector / urltest | PACE proxy + `edge/core` | |
 | P1 | TUN（自研协议栈）、redirect、tproxy | `tau_tun` + `edge/core` | §6 |
-| M7 | 固定目标反向 TCP/UDP | `edge/services/tunnel` | §7.3 |
-| M7 已互通 | frp v1 TCP、UDP、HTTP、HTTPS | `tau_port_frp`、`edge/services/tunnel` | TLS 上双向验证，见 §7.3 |
+| M7 | 固定目标反向 TCP/UDP | `tauPORT/src/service` | §7.3 |
+| M7 已互通 | frp v1 TCP、UDP、HTTP、HTTPS | `tau_port`、`tauPORT/src/service` | TLS 上双向验证，见 §7.3 |
 | P2 | Trojan、Shadowsocks（AEAD 与 2022）、VMess、TUIC、ShadowTLS v3、Naive、Hysteria v1、SSH | `tau_proxy` | |
 | P2 | WS、gRPC、HTTPUpgrade、H2、QUIC 传输；smux/yamux/h2mux 多路复用、UoT；ECH | `tau_proxy` | 底层大多 PACE 已有 |
 | P2 | DNS 规则、fakeip、rule-set、GeoIP | `edge/route` | 上游解析用 PACE DNS |
@@ -505,16 +505,12 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 tauEDGE/
 ├─ xmake.lua                 # set_languages("cxx23")；includes 共享库、edge、apps
 ├─ api/                      # openapi.yaml 后端同步，management.yaml 本机管理
-├─ libs/                     # 各仓库的固定版本
-│  ├─ tau_tun/               # tauFIN
-│  ├─ tau_tide/              # tauTIDE 下的 tau_transfer、tau_proxy、tau_vpn
-│  ├─ tau_port/              # tauPORT
-│  └─ tau_wave/              # tauWAVE
-├─ edge/                     # tauEDGE 专属，编译为 tauedge_core
-│  ├─ core/ route/ config/ node/ bench/
-│  ├─ services/               # gateway、tunnel、vpn、vnet
-│  ├─ backend/                # 账本、策略和后端客户端
-│  └─ tests/
+├─ deps/                     # tauRepo 版本锁、源码校验和安装目标
+│  └─ src/                   # 生成的 tau_tun、tau_tide、tau_port、tau_wave
+├─ edge/
+│  ├─ config/ node/          # 网关配置与服务装配
+│  ├─ services/gateway/      # 转发、Web、分发与站点路由
+│  └─ tests/ bench/
 ├─ apps/
 │  ├─ tauedge/
 │  └─ libtauedge/
@@ -657,18 +653,18 @@ tauEDGE/
 
 ### 14.5 按复用边界拆分仓库
 
-以下归属优先于早期里程碑的目录说明。保持现有配置、CLI 和 C ABI，先迁可独立验证的实现，再迁服务生命周期。各组件在所属仓库维护，EDGE 只更新指针。克隆时使用 `--recurse-submodules`，切换版本后运行 `git submodule update --init --recursive`。
+各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-split.1.lock)。[构建和回退说明](COMPONENTS.md)列出四种组合与独立部署方式。
 
-| 阶段 | 首批交付 | 后续验收 |
+| 阶段 | 已落地的功能 | 验收入口 |
 |---|---|---|
-| M22 | [x] tauFIN 独立构建 TUN、路由和无 I/O 协议栈，迁移单测、基准和模糊测试 | [ ] 经 tauRepo 发布可固定版本的包，验证六平台安装 |
-| M23 | [x] tauTIDE 抽出流、数据报、IP 包契约和代理、VPN 协议，移出 frp 和通用选路 | [ ] 将网关公共地址依赖降到最小，验证单协议消费方 |
-| M24 | [x] tauPORT 独立实现 frp 帧、认证与 Yamux，不依赖 TIDE | [ ] 迁移原生隧道与 frp 控制面、TCP/UDP、STCP、XTCP，分别构建客户端和服务端，验证可选 TIDE 通道 |
-| M25 | [x] tauWAVE 抽出 VNet 地址分配、隔离交换、出口检查和可选对等路径适配 | [ ] 接管代理/VPN 两端、设备订阅、租约、账号策略、配额与用量接口。可选接入 PORT 获得 frp。计价、账单与支付由外部系统处理 |
-| M26 | [x] tauEDGE 固定组件提交，保留网关与完整构建、跨库互通测试 | [ ] 独立部署 WAVE 或 PORT 时仅用网关转发，与 Web、CDN 共存。嵌入构建验证各组合与热更新 |
-| M27 | [ ] tauRepo 发布各组件配方，保持 PACE 每日同步 | [ ] 干净环境重建、版本回滚、许可清单和历史配置回归后再替换子模块 |
+| M22 [x] | tauFIN 独立设备、无 I/O 协议栈、地址和路由，提供静态库和源码包 | tauRepo 的 tests/fin 消费程序，三种桌面与 iOS、Android 交叉构建，FreeBSD 源码安装。每个平台的实际结果以 CI 为准 |
+| M23 [x] | tauTIDE 提供流、数据报、IP 包契约和代理、VPN 协议。地址文本只需 FIN 的 tau_endpoint | 单独构建 AnyTLS、VLESS 或完整协议集 |
+| M24 [x] | tauPORT 接管原生隧道、frp 控制面、TCP/UDP、STCP、XTCP 与重载 | 独立客户端和服务端，客户端可选择 TIDE 的 AnyTLS 通道 |
+| M25 [x] | tauWAVE 接管代理与 VPN 两端、VNet、设备订阅、租约、账号策略、配额与用量接口。计价、账单与支付留给外部系统 | 独立 tauwave 可启用 PORT，默认关闭 |
+| M26 [x] | EDGE 保留网关、站点分发和客户端 SDK。网关转发到独立 WAVE 或 PORT 时可同时服务网站 | 四种嵌入组合、配置重载、[多进程互通](../scripts/e2e_components.py) |
+| M27 [x] | tauRepo 固定四份源码，保持 PACE 每日同步。替换子模块，保留历史 CLI、配置与 C ABI | 干净构建、回退旧提交、[源码与许可检查](../scripts/check_components.py) |
 
-迁移时先在组件仓库提交源码与测试，确认远端可取，再更新 EDGE 指针。任一回归可回退指针与配套适配提交。协议里的 WireGuard 对端状态仍属于协议，跨协议的路径选择、账号和设备授权归 WAVE。
+WireGuard 对端状态仍属于协议，跨协议路径选择、账号和设备授权归 WAVE。更换组件要同步更新版本锁与适配代码。
 
 ## 15. 主要风险
 
@@ -677,5 +673,5 @@ tauEDGE/
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。所有平台统一锁定 tab-repo 的 1.3.3。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。所有平台统一锁定 tauRepo 的 1.3.4。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。

@@ -1,26 +1,9 @@
--- tauedge_core: the internal node runtime, routing, configuration and services.
--- The node composes services and routing. Only edge may use glaze.
+local port = get_config("tunnels")
+local with_port = port == true or port == "enabled" or (port == "default" and not has_config("gateway_only"))
+
 target("tauedge_core")
-    set_kind("static")
-    add_files("core/*.cpp", "config/*.cpp", "backend/*.cpp")
-    if has_config("gateway_only") then
-        remove_files("config/protocols.cpp")
-        add_files("core/inbound/tcp_inbound.cpp")
-        add_files("core/outbound/block.cpp", "core/outbound/direct.cpp", "core/outbound/registry.cpp",
-                  "core/outbound/selector.cpp", "core/outbound/urltest.cpp", "core/outbound/proxy_io.cpp",
-                  "core/outbound/tls.cpp", "core/outbound/vpn.cpp")
-        add_files("node/build.cpp", "node/control.cpp", "node/credentials.cpp", "node/listeners.cpp", "node/management.cpp", "node/node.cpp", "node/pipeline.cpp")
-        add_deps("tauedge_addresses", "tau_transfer_core", {public = true})
-    else
-        add_files("core/outbound/*.cpp", "core/inbound/*.cpp", "core/tun/*.cpp", "node/*.cpp",
-                  "services/tunnel/*.cpp", "services/vpn/*.cpp", "services/vnet/*.cpp")
-        add_deps("tau_transfer", "tau_tun", "tau_port_frp", "tau_wave_vnet", "tau_wave_peer", {public = true})
-    end
-    add_files("route/*.cpp") -- routing rules, the router (session_handler), sniffing and the DNS client
-    add_files("services/gateway/*.cpp")
-    -- Headers are included as <edge/<module>/<file>.hpp>.
-    add_includedirs("$(projectdir)", {public = true})
-    add_packages("pace", "glaze", {public = true})
+    set_kind("headeronly")
+    add_deps("tau_runtime", {public = true})
 target_end()
 
 if has_config("tests") then
@@ -34,9 +17,13 @@ if has_config("tests") then
                       "tests/reverse_proxy_tests.cpp", "tests/tls_passthrough_tests.cpp", "tests/publishing_reload_tests.cpp")
         else
             add_files("tests/*.cpp")
-            add_includedirs("../libs/tau_tide/tau_proxy/tests")
+            add_includedirs("../deps/src/tau_tide/tau_proxy/tests")
+            if not with_port then
+                remove_files("tests/config_tunnel_tests.cpp", "tests/tunnel_*tests.cpp", "tests/xtcp_tests.cpp",
+                             "tests/site_directory_tests.cpp")
+            end
         end
-        add_deps("tauedge_core")
+        add_deps("tau_runtime")
         add_packages("doctest")
         -- MSVC needs the real <ostream> for doctest to print std::string_view values.
         add_defines("DOCTEST_CONFIG_USE_STD_HEADERS")
@@ -52,6 +39,6 @@ if not has_config("gateway_only") then
         set_kind("binary")
         set_default(false)
         add_files("bench/tun_bench.cpp")
-        add_deps("tauedge_core")
+        add_deps("tau_runtime")
     target_end()
 end

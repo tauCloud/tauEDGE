@@ -7,7 +7,7 @@ any listener outside a private test environment. Native OS IKEv2 client compatib
 tauEDGE is a distributed edge gateway and content server. A node can serve its own site, forward TCP and
 UDP traffic and publish selected services from authenticated peers. The full build also includes proxy
 protocols, reverse tunnels, opt-in VPN services and a TUN client SDK.
-Built with C++23, xmake and [PACE 1.3.3](https://github.com/TabNahida/PACE/releases/tag/v1.3.3).
+Built with C++23, xmake and [PACE 1.3.4](https://github.com/TabNahida/PACE/releases/tag/v1.3.4).
 
 **New since Alpha 2.** The [three-node example](docs/DISTRIBUTION.md) distributes public files from one origin
 to two independent edge sites. A route can also select a live origin from an ordered set of authenticated
@@ -33,12 +33,14 @@ certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address u
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
 
 ```sh
-git submodule update --init --recursive
-xmake f -m debug -y
+xmake f -P deps -y
+xmake build -P deps -y
+python3 -I scripts/check_components.py
+xmake f -c -m debug -y
 xmake build -a
 xmake test
-xmake run tauedge check -c examples/gateway.toml
-xmake run tauedge run -c examples/gateway.toml
+xmake run tauedge check -c "$PWD/examples/gateway.toml"
+xmake run tauedge run -c "$PWD/examples/gateway.toml"
 ```
 
 **Wildcard listeners now default to both IPv4 and IPv6.** Check firewall rules for both families before
@@ -75,25 +77,22 @@ its original ledger using the matching unused receipt.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Set `node.services`
 to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configurations keep working.
 
-Clone with `--recurse-submodules` and update submodules after switching revisions. Source archives
-from GitHub omit submodule contents. [tauFIN](https://github.com/tauCloud/tauFIN) and
-[tauTIDE](https://github.com/tauCloud/tauTIDE) supply the stack and protocol code. The
-[split plan](docs/PLAN.md#145-按复用边界拆分仓库) tracks service migration. The current full CLI still
-hosts tunnel and access services. A gateway can also forward to separate services while serving Web traffic.
+The [component lock](deps/0.1.0-split.1.lock) selects source packages from
+[tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
+versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
+The full build embeds WAVE and PORT. A gateway can also forward to standalone services while serving Web traffic.
 
 | Path | Contents |
 |---|---|
-| `libs/tau_tun` | TUN devices and a userspace IPv4/IPv6/ICMP/UDP/TCP stack with no dependencies |
-| [`libs/tau_tide/tau_transfer`](https://github.com/tauCloud/tauTIDE/blob/main/tau_transfer/README.md) | Shared stream, datagram, IP packet and connection contracts |
-| `libs/tau_tide/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2 |
-| [tauPORT](https://github.com/tauCloud/tauPORT) in `libs/tau_port` | frp v1 framing, authentication and Yamux |
-| [tauWAVE](https://github.com/tauCloud/tauWAVE) in `libs/tau_wave` | VNet addressing, account-scoped packet switching, egress checks and optional peer paths |
-| `libs/tau_tide/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/README.md) |
+| `deps/src/tau_tun` | TUN devices and a userspace IPv4/IPv6/ICMP/UDP/TCP stack with no dependencies |
+| [`deps/src/tau_tide/tau_transfer`](https://github.com/tauCloud/tauTIDE/blob/main/tau_transfer/README.md) | Shared stream, datagram, IP packet and connection contracts |
+| `deps/src/tau_tide/tau_proxy` | AnyTLS, VLESS with TLS Vision and bidirectional REALITY, Hysteria 2 |
+| [tauPORT](https://github.com/tauCloud/tauPORT) in `deps/src/tau_port` | Native and frp tunnels, client and server, registration, authorization and reload |
+| [tauWAVE](https://github.com/tauCloud/tauWAVE) in `deps/src/tau_wave` | Proxy and VPN services, VNet, enrollment, account policy, quotas and usage |
+| `deps/src/tau_tide/tau_vpn` | [WireGuard peers, restricted IKEv2 responder, NAT-T dispatch and ESP](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/README.md) |
 | `edge/services/gateway` | TCP/UDP forwarding, upstream health checks, static files, HTTP/1.1–3, WebSocket and gRPC reverse proxying and SNI passthrough |
-| `edge/services/tunnel` | Native multi-service TLS endpoints and dedicated frp services with fixed loopback targets |
-| `edge/services/vpn`, `edge/services/vnet` | WireGuard and IKEv2 responders, device forwarding, address leases and authorized subnet routes |
-| `edge/backend` | Policy cache, durable traffic ledger and signed HTTP client |
-| `edge/` | Node assembly, configuration, hot reload, local management, DNS, routing and session handlers |
+| `deps/src/tau_wave/runtime` | Node assembly, policy cache, usage ledger, local management, DNS and routing |
+| `edge/config`, `edge/node` | Gateway configuration and lifecycle adapters |
 | `apps/tauedge` | The `tauedge` executable |
 | `apps/libtauedge` | Embedded C API and mobile TUN engine |
 

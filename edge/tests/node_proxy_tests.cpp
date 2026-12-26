@@ -441,6 +441,18 @@ TEST_CASE("node: every example configuration is valid")
         }
         INFO(entry.path().string());
         const auto loaded = config::load(entry.path(), node::check);
+#ifndef TAU_WITH_PORT
+        const auto name = entry.path().filename().string();
+        if (name.starts_with("frp-") || name.starts_with("tunnel-"))
+        {
+            REQUIRE_FALSE(loaded);
+            CHECK(std::ranges::any_of(loaded.error(), [](const auto& error)
+            {
+                return error.path == "tunnel" && error.message.contains("tauPORT");
+            }));
+            continue;
+        }
+#endif
         if (!loaded)
         {
             for (const auto& problem : loaded.error())

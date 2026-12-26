@@ -1,7 +1,9 @@
 # edge
 
-tauEDGE-only logic, namespace `tau::edge`, built into the static library `tauedge_core` that `apps/tauedge`,
-`apps/libtauedge` and the tests link (docs/PLAN.md §3.2). Headers are included as `<edge/<module>/<file>.hpp>`.
+The CLI, SDK and tests share `tau_runtime` from [tauWAVE](https://github.com/tauCloud/tauWAVE/tree/main/runtime).
+Module names below follow the stable `<edge/...>` include paths. The gateway, its configuration and
+its lifecycle adapters live in this repository. [tauPORT](https://github.com/tauCloud/tauPORT)
+provides the optional tunnel service. See [build profiles](../docs/COMPONENTS.md).
 
 ## Modules
 

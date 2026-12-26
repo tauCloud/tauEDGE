@@ -2,7 +2,7 @@
 """Check include boundaries between shared libraries, tauEDGE-only code and apps.
 
 Rules:
-  libs/.../tau_<name>/  may include <tau/<name>/...>, <pace/...> and system/standard headers only:
+  deps/src/.../tau_<name>/  may include <tau/<name>/...>, <pace/...> and system/standard headers only:
                     proxy and vpn may use tau/transfer contracts. WAVE may use FIN and transfer.
                     No edge/ code or glaze.
   edge/core/        may not include other edge modules (dependency direction is module -> core).
@@ -23,7 +23,9 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
-SOURCES = ("*.hpp", "*.cpp", "*.h", "*.ipp")
+COMPONENTS = ROOT / "deps" / "src"
+RUNTIME = COMPONENTS / "tau_wave" / "runtime"
+SOURCES = ("*.hpp", "*.cpp", "*.h", "*.ipp", "*.inc")
 
 
 def sources(directory: pathlib.Path):
@@ -34,11 +36,19 @@ def sources(directory: pathlib.Path):
 def check_library(library: pathlib.Path, violations: list[str]) -> None:
     name = library.name.removeprefix("tau_")
     for file in sources(library):
+        if name == "wave" and file.relative_to(library).parts[0] in ("app", "runtime", "cli"):
+            continue
         for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
             relative = file.relative_to(ROOT)
             allowed = (f"tau/{name}/",)
             if name in ("proxy", "vpn"):
                 allowed += ("tau/transfer/",)
+            if name in ("tun", "proxy", "port"):
+                allowed += ("tau/net/",)
+            if name == "port":
+                allowed += ("tau/tun/",)
+                if file.relative_to(library).parts[0] == "app":
+                    allowed += ("tau/proxy/anytls/",)
             if name == "wave":
                 allowed += ("tau/tun/",)
                 if file.name == "peer_path.hpp":
@@ -47,7 +57,7 @@ def check_library(library: pathlib.Path, violations: list[str]) -> None:
                 violations.append(f"{relative}: shared library includes another library: <{header}>")
             elif header.startswith(("edge/", "apps/")):
                 violations.append(f"{relative}: shared library includes tauEDGE code: <{header}>")
-            elif header.startswith("glaze/"):
+            elif header.startswith("glaze/") and name != "port":
                 violations.append(f"{relative}: shared library includes glaze: <{header}>")
             elif header.startswith("../") or "/../" in header:
                 violations.append(f"{relative}: relative include escapes the library: \"{header}\"")
@@ -62,7 +72,8 @@ EDGE_ALLOWED = {
     "node": ("backend", "config", "route", "services", "core"),
     **{
         f"services/{service.name}": ("core",)
-        for service in sorted((ROOT / "edge" / "services").glob("*"))
+        for base in (ROOT, RUNTIME)
+        for service in sorted((base / "edge" / "services").glob("*"))
         if service.is_dir()
     },
 }
@@ -70,9 +81,9 @@ EDGE_ALLOWED = {
 
 def check_edge_modules(violations: list[str]) -> None:
     for module, allowed in EDGE_ALLOWED.items():
-        directory = ROOT / "edge" / module
+        directories = (ROOT / "edge" / module, RUNTIME / "edge" / module)
         permitted = tuple(f"edge/{name}/" for name in (module, *allowed))
-        for file in sources(directory):
+        for file in (item for folder in directories for item in sources(folder)):
             for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
                 if ".." in pathlib.PurePosixPath(header).parts:
                     base = ROOT if header.startswith(("edge/", "apps/")) else file.parent
@@ -92,11 +103,13 @@ def main() -> int:
     violations: list[str] = []
     for name in ("tau_tun", "tau_port", "tau_wave", "tau_tide/tau_transfer",
                  "tau_tide/tau_proxy", "tau_tide/tau_vpn"):
-        library = ROOT / "libs" / name
+        library = COMPONENTS / name
         if not (library / "xmake.lua").is_file():
-            violations.append(f"Missing {name}. Run git submodule update --init --recursive")
+            violations.append(f"Missing {name}. Run xmake f -P deps -y and xmake build -P deps")
             continue
         check_library(library, violations)
+    if not (RUNTIME / "edge" / "node" / "node.cpp").is_file():
+        violations.append("WAVE runtime sources missing")
     check_edge_modules(violations)
     for violation in violations:
         print(violation)
