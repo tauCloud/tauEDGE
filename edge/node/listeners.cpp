@@ -14,6 +14,7 @@
 #include <edge/node/build.hpp>
 #include <edge/node/credentials.hpp>
 #include <edge/node/listeners.hpp>
+#include <edge/services/gateway/asset_cache.hpp>
 #include <edge/services/gateway/forwarder.hpp>
 #include <edge/services/gateway/publisher.hpp>
 #include <edge/services/gateway/tcp.hpp>
@@ -113,7 +114,27 @@ services::gateway::reverse_proxy_options make_web_options(const config::inbound_
     {
         for (const auto& route : *settings.routes)
         {
-            options.routes.push_back({route.host, route.path, web_destination(route.path, route.target, route.files)});
+            services::gateway::http_destination destination;
+            if (route.tunnels)
+            {
+                for (const auto& tag : *route.tunnels)
+                {
+                    destination.tunnels.push_back({tag});
+                }
+            }
+            else
+            {
+                destination = web_destination(route.path, route.target, route.files);
+            }
+            if (route.cache)
+            {
+                destination.cache = std::make_shared<services::gateway::asset_cache>(
+                    route.cache->max_bytes,
+                    route.cache->max_object_bytes,
+                    std::chrono::seconds(route.cache->ttl_seconds)
+                );
+            }
+            options.routes.push_back({route.host, route.path, std::move(destination)});
         }
     }
     return options;

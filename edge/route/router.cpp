@@ -10,6 +10,7 @@
 
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
+#include <edge/core/outbound/direct.hpp>
 #include <edge/core/prefixed_stream.hpp>
 #include <edge/route/router.hpp>
 
@@ -370,7 +371,7 @@ pace::task<outbound*> router::http_outbound_for(session_meta& session, std::stri
     const sniff_result request{.protocol = "http", .domain = std::move(host)};
     const auto decision = co_await decide(session, request, false);
     auto* selected = decision.action == action_type::route ? outbounds_(decision.outbound) : nullptr;
-    if (!selected)
+    if (!selected || (!session.registered_origin.empty() && !dynamic_cast<direct_outbound*>(selected)))
     {
         throw std::system_error(std::make_error_code(std::errc::permission_denied));
     }

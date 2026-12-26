@@ -16,6 +16,15 @@
 namespace tau::edge::services::gateway
 {
 class web_proxy;
+class asset_cache;
+
+/// The listening context lazily creates one PACE proxy per registered service.
+struct tunnel_origin
+{
+    std::string tag;
+    mutable target address{};
+    mutable std::shared_ptr<const web_proxy> proxy{};
+};
 
 struct http_destination
 {
@@ -23,6 +32,8 @@ struct http_destination
     detail::backend_protocol protocol = detail::backend_protocol::http;
     std::optional<pace::gateway::static_files> files;
     std::shared_ptr<const web_proxy> proxy;
+    std::shared_ptr<asset_cache> cache{};
+    std::vector<tunnel_origin> tunnels{};
 };
 
 struct http_route

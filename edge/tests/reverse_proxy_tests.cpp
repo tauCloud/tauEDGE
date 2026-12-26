@@ -434,6 +434,64 @@ address = "udp://127.0.0.1:5353"
     );
 }
 
+TEST_CASE("gateway: a warm public asset is reauthorized and generation scoped on a live connection")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            auto settings = std::format(
+                R"(
+[[inbound.routes]]
+path = "/"
+target = "127.0.0.1:{}"
+cache = {{ max_bytes = 1048576 }}
+)",
+                backend.local_endpoint().port
+            );
+            co_await with_site(
+                settings,
+                [&](pace::task_group& group,
+                    node::edge_node& running,
+                    const pace::tcp::endpoint& site) -> pace::task<void>
+                {
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (auto body : {"v1", "v2"})
+                            {
+                                auto peer = co_await backend.accept();
+                                (void)co_await read_request_head(peer);
+                                auto response = std::format(
+                                    "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                                    "Cache-Control: public, max-age=60\r\nConnection: close\r\n\r\n{}",
+                                    body
+                                );
+                                co_await peer.write_all(pace::as_bytes(response));
+                            }
+                        }
+                    );
+                    pace::http1::connection client(co_await pace::tcp::connect(site));
+                    CHECK((co_await client.request(get("site.test", "/asset"))).body == "v1");
+                    auto hit = co_await client.request(get("site.test", "/asset"));
+                    REQUIRE(hit.body == "v1");
+                    CHECK_FALSE(hit.header("age").empty());
+                    auto denied = co_await running.apply(site_config(settings + R"(
+[[route.rules]]
+domain = ["site.test"]
+action = "reject"
+)"));
+                    REQUIRE_MESSAGE(denied.applied, denied.error);
+                    CHECK((co_await client.request(get("site.test", "/asset"))).status == 403);
+                    auto restored = co_await running.apply(site_config(settings));
+                    REQUIRE_MESSAGE(restored.applied, restored.error);
+                    CHECK((co_await client.request(get("site.test", "/asset"))).body == "v2");
+                }
+            );
+        }
+    );
+}
+
 TEST_CASE("gateway: pooled HTTP/1 recovers from an idle FIN and honors policy changes on a live client")
 {
     pace::run(

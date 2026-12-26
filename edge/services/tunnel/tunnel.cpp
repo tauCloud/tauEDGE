@@ -594,6 +594,15 @@ void service::stop() noexcept
     state_->stop.request_cancellation();
 }
 
+std::optional<target> service::http_origin() const
+{
+    if (state_ && state_->local_listener && available())
+    {
+        return target{state_->local.address, state_->local.port};
+    }
+    return {};
+}
+
 bool service::available() const noexcept
 {
     if (frp_)

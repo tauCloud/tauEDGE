@@ -95,6 +95,9 @@ public:
     /// Whether an authenticated, idle work connection exists. Thread-safe.
     [[nodiscard]] bool available() const noexcept;
 
+    /// Local handoff of an authenticated and idle native TCP server, on its owning context.
+    [[nodiscard]] std::optional<target> http_origin() const;
+
     /// Server only, on the owning context. Prepare new credentials without changing the live service.
     /// The returned commit revokes every old connection without rebinding. Empty when credentials match.
     [[nodiscard]] std::function<void()> prepare_update(options next);

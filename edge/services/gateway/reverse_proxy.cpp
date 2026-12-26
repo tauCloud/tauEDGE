@@ -19,6 +19,7 @@
 #include <edge/core/detail/publishing.hpp>
 #include <edge/core/detail/quic_path.hpp>
 #include <edge/core/detail/session_text.hpp>
+#include <edge/services/gateway/asset_cache.hpp>
 #include <edge/services/gateway/publisher.hpp>
 #include <edge/services/gateway/reverse_proxy.hpp>
 
@@ -125,6 +126,7 @@ struct request_policy
     std::optional<std::size_t> upload_limit;
     std::size_t download_limit;
     bool denied = false;
+    asset_exchange* exchange = nullptr;
 
     template <class Transport>
     pace::task<std::unique_ptr<Transport>> dial(
@@ -173,14 +175,22 @@ struct request_policy
         co_return co_await detail::connect_quic(std::move(path), session.destination, std::move(tls));
     }
 
-    pace::task<pace::gateway::upstream_route> route()
+    pace::task<pace::gateway::upstream_route> route(const pace::http::request& request)
     {
         pace::gateway::upstream_route route;
         try
         {
-            if (const auto generation = co_await handler.authorize_http(session, host))
+            if (const auto scope = co_await handler.authorize_http(session, host))
             {
-                route.reuse_scope = std::format("{}:{}:{}", session.connection_id, *generation, host);
+                route.reuse_scope = std::format("{}:{}:{}", session.connection_id, scope->generation, host);
+                if (exchange)
+                {
+                    route.rejection = exchange->lookup(*scope, session, request);
+                    if (route.rejection)
+                    {
+                        co_return route;
+                    }
+                }
             }
         }
         catch (const std::system_error& error)
@@ -238,7 +248,7 @@ class web_proxy
         options.tunnel_idle_timeout = 10min;
         options.fail_timeout = 0s;
         options.route = [](const pace::http::request& request) -> pace::task<pace::gateway::upstream_route>
-        { return static_cast<const context&>(*request.connection).policy.route(); };
+        { return static_cast<const context&>(*request.connection).policy.route(request); };
         auto url = std::format("{}://{}", scheme(backend.protocol), detail::format_target(backend.address));
         return pace::gateway::reverse_proxy("/", {url}, std::move(options)).as_handler();
     }
@@ -275,7 +285,7 @@ namespace
 {
 void prepare_backend(http_destination& backend)
 {
-    if (backend.files)
+    if (backend.files || !backend.tunnels.empty())
     {
         return;
     }
@@ -303,6 +313,15 @@ void http_publisher::publish(reverse_proxy_options options) noexcept
         if (next.proxy && prior.proxy && next.protocol == prior.protocol && next.address == prior.address)
         {
             next.proxy = prior.proxy;
+        }
+        for (auto& candidate : next.tunnels)
+        {
+            if (auto found = std::ranges::find(prior.tunnels, candidate.tag, &tunnel_origin::tag);
+                found != prior.tunnels.end())
+            {
+                candidate.address = std::move(found->address);
+                candidate.proxy = std::move(found->proxy);
+            }
         }
     };
     if (options.fallback && options_.fallback)
@@ -407,6 +426,35 @@ pace::task<void> http_publisher::dispatch(
         co_return;
     }
     auto proxy = backend->proxy;
+    auto address = backend->address;
+    std::string registration;
+    if (!backend->tunnels.empty())
+    {
+        // Re-evaluate membership on every request, even on a warm downstream connection.
+        // Once selected, never replay a failed request to another origin.
+        for (const auto& candidate : backend->tunnels)
+        {
+            if (auto ready = handler_.registered_origin(candidate.tag))
+            {
+                if (!candidate.proxy || candidate.address != *ready)
+                {
+                    http_destination local;
+                    local.address = *ready;
+                    candidate.proxy = std::make_shared<web_proxy>(local);
+                    candidate.address = *ready;
+                }
+                registration = candidate.tag;
+                address = std::move(*ready);
+                proxy = candidate.proxy;
+                break;
+            }
+        }
+        if (!proxy)
+        {
+            co_await reply(pace::http::text("No registered origin\n", 503));
+            co_return;
+        }
+    }
     auto limit = options_.max_response_bytes.value_or(SIZE_MAX);
     if (websocket)
     {
@@ -418,8 +466,9 @@ pace::task<void> http_publisher::dispatch(
          .inbound_type = "reverse_proxy",
          .transport = protocol == h3 ? network::udp : network::tcp,
          .source = std::move(source),
-         .destination = backend->address,
+         .destination = std::move(address),
          .fixed_destination = true,
+         .registered_origin = std::move(registration),
          .connection_id = connection},
         std::move(*host),
         options_.trust,
@@ -427,9 +476,42 @@ pace::task<void> http_publisher::dispatch(
         options_.max_request_bytes,
         limit
     };
+    auto cache = backend->cache;
+    const bool eligible = cache && asset_exchange::eligible(request);
     filter_fields(request.headers, false);
     try
     {
+        if (eligible)
+        {
+            // A GET can still carry unframed DATA on HTTP/2 and HTTP/3. Replay the first
+            // read to PACE on a miss, preserving bodies and trailers on uncacheable GETs.
+            auto first = co_await input.read();
+            const bool empty = first.empty();
+            auto replay = pace::http::detail::body_access::reader(
+                [&input, &first, empty]() -> pace::task<std::string>
+                {
+                    if (empty || !first.empty())
+                    {
+                        co_return std::exchange(first, {});
+                    }
+                    co_return co_await input.read();
+                },
+                input.trailers(),
+                [&input] { input.abandon(); },
+                input.buffered_limit()
+            );
+            if (!empty || !input.trailers().empty())
+            {
+                co_await proxy->serve(std::move(request), policy, replay, output);
+                co_return;
+            }
+            asset_exchange exchange(*cache);
+            policy.exchange = &exchange;
+            auto observed = exchange.observe(output);
+            co_await proxy->serve(std::move(request), policy, replay, observed);
+            exchange.commit();
+            co_return;
+        }
         co_await proxy->serve(std::move(request), policy, input, output);
         co_return;
     }

@@ -157,6 +157,7 @@ void check_publishing(
     std::vector<problem>& out,
     const std::string& path,
     const inbound_config& inbound,
+    const std::optional<std::vector<tunnel_config>>& tunnels,
     const auto& check_backend
 )
 {
@@ -217,13 +218,55 @@ void check_publishing(
     {
         const auto& route = (*inbound.routes)[i];
         const auto field = std::format("{}.routes[{}]", path, i);
-        if (route.files)
+        if (route.tunnels)
+        {
+            if (sni || route.files || !route.target.empty() || route.tunnels->empty() || route.tunnels->size() > 16)
+            {
+                out.push_back({field + ".tunnels", "expected 1 to 16 HTTP origins without target or files"});
+            }
+            std::set<std::string_view> tags;
+            for (const auto& tag : *route.tunnels)
+            {
+                if (!tags.insert(tag).second || !tunnels
+                    || !std::ranges::any_of(
+                        *tunnels,
+                        [&](const auto& item)
+                        {
+                            return item.tag == tag && item.protocol == "tauedge" && item.network == "tcp"
+                                   && item.role == "server";
+                        }
+                    ))
+                {
+                    out.push_back({field + ".tunnels", "expected distinct native TCP tunnel server tags"});
+                    break;
+                }
+            }
+        }
+        else if (route.files)
         {
             check_files(field + ".files", *route.files, !route.target.empty());
         }
         else
         {
             check_backend(field + ".target", route.target);
+        }
+        if (route.cache)
+        {
+            const auto& cache = *route.cache;
+            if (sni || route.files || (route.target.empty() && !route.tunnels))
+            {
+                out.push_back({field + ".cache", "requires an HTTP origin target"});
+            }
+            if (!cache.max_bytes || cache.max_bytes > 256 * 1024 * 1024 || !cache.max_object_bytes
+                || cache.max_object_bytes > 4 * 1024 * 1024 || cache.max_object_bytes > cache.max_bytes
+                || !cache.ttl_seconds || cache.ttl_seconds > 86400)
+            {
+                out.push_back(
+                    {field + ".cache",
+                     "expected a positive budget up to 256 MiB, objects within the budget up to 4 MiB and ttl_seconds "
+                     "from 1 to 86400"}
+                );
+            }
         }
         const auto host = route.host.empty() && !sni ? std::optional<std::string>("")
                                                      : edge::detail::canonical_route_host(route.host, sni);
@@ -255,6 +298,7 @@ void check_forwarding(
     const std::string& path,
     const inbound_config& inbound,
     const group_index& groups,
+    const edge_config& config,
     bool proxy_egress,
     bool dual
 )
@@ -296,7 +340,7 @@ void check_forwarding(
     }
     if (publishing)
     {
-        check_publishing(out, path, inbound, check_backend);
+        check_publishing(out, path, inbound, config.tunnel, check_backend);
         return;
     }
     if (!inbound.target && !inbound.upstream)
@@ -351,7 +395,15 @@ void check_gateway(std::vector<problem>& out, const edge_config& config)
         }
         if (is_gateway_inbound(inbound) || inbound.shared_http3())
         {
-            check_forwarding(out, path, inbound, groups, proxy, inbound.dual_stack.value_or(config.node.dual_stack));
+            check_forwarding(
+                out,
+                path,
+                inbound,
+                groups,
+                config,
+                proxy,
+                inbound.dual_stack.value_or(config.node.dual_stack)
+            );
             if (!publishing && inbound.sniff_override_destination.value_or(override_destination))
             {
                 out.push_back({path + ".sniff_override_destination", "set to false to preserve the forwarding target"});

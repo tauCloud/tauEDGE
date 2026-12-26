@@ -63,6 +63,24 @@ func testGateway(t *testing.T, shared bool) {
 			serveSocket(w, r)
 			return
 		}
+		if strings.Contains(r.URL.Path, "/asset/") {
+			w.Header().Set("Cache-Control", "public, max-age=60")
+			switch filepath.Base(r.URL.Path) {
+			case "private":
+				w.Header().Set("Cache-Control", "private, max-age=60")
+			case "cookie":
+				w.Header().Set("Set-Cookie", "id=test")
+			case "vary":
+				w.Header().Set("Vary", "Accept")
+			case "trailers":
+				w.Header().Set("Trailer", "X-Result")
+			}
+			io.WriteString(w, "asset")
+			if strings.HasSuffix(r.URL.Path, "/trailers") {
+				w.Header().Set("X-Result", "done")
+			}
+			return
+		}
 		w.Header().Set("X-Origin-Connection", r.RemoteAddr)
 		if strings.HasSuffix(r.URL.Path, "/stream") {
 			prefix := make([]byte, 5)
@@ -154,12 +172,15 @@ path = "/downloads"
 files = {root = "assets", cache_control = "public, max-age=60"}
 [[inbound.routes]]
 path = "/one"
+cache = {max_bytes = 2097152}
 target = "https://%s"
 [[inbound.routes]]
 path = "/two"
+cache = {max_bytes = 2097152}
 target = "h2://%s"
 [[inbound.routes]]
 path = "/three"
+cache = {max_bytes = 2097152}
 target = "h3://%s"
 [[inbound.routes]]
 path = "/grpc.testing.TestService/UnaryCall"
@@ -288,6 +309,23 @@ action = "reject"
 			request(t, "GET", "/%2e%2e/secret", 400, "")
 			var multiplexedAddr string
 			for i, prefix := range []string{"one", "two", "three"} {
+				for _, kind := range []string{"public", "private", "cookie", "vary", "trailers"} {
+					url := fmt.Sprintf("https://%s/%s/asset/%d/%s", addr, prefix, version, kind)
+					for n := 0; n < 2; n++ {
+						resp, err := client.Get(url)
+						must(t, err)
+						body, err := io.ReadAll(resp.Body)
+						resp.Body.Close()
+						must(t, err)
+						hit := resp.Header.Get("Age") != ""
+						if resp.StatusCode != 200 || string(body) != "asset" || hit != (n == 1 && kind == "public") {
+							t.Fatalf("cache %s #%d: %s %q %v", url, n, resp.Status, body, resp.Header)
+						}
+						if kind == "trailers" && resp.Trailer.Get("X-Result") != "done" {
+							t.Fatalf("missing origin trailer: %v", resp.Trailer)
+						}
+					}
+				}
 				path := "/" + prefix + "/echo?x=1"
 				first := request(t, "POST", path, 200, fmt.Sprintf("%d POST %s data", i+1, path))
 				second := request(t, "GET", path, 200, fmt.Sprintf("%d GET %s ", i+1, path))

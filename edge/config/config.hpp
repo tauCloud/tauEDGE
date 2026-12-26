@@ -337,6 +337,16 @@ struct static_files_config
     friend bool operator==(const static_files_config&, const static_files_config&) = default;
 };
 
+/// Opt-in public asset cache, private to one origin route on each worker.
+struct http_cache_config
+{
+    std::size_t max_bytes = 0;
+    std::size_t max_object_bytes = 256 * 1024;
+    std::uint32_t ttl_seconds = 60;
+
+    friend bool operator==(const http_cache_config&, const http_cache_config&) = default;
+};
+
 /// A backend selected by HTTP Host and path, or by the server name in a TLS ClientHello.
 struct http_route_config
 {
@@ -347,6 +357,10 @@ struct http_route_config
     /// Backend address, "host:port" or "[v6]:port".
     std::string target;
     std::optional<static_files_config> files{};
+
+    std::optional<http_cache_config> cache{};
+    /// Ordered native TCP registrations. Only a currently authenticated origin may be selected.
+    std::optional<std::vector<std::string>> tunnels{};
 
     friend bool operator==(const http_route_config&, const http_route_config&) = default;
 };

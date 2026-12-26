@@ -213,7 +213,20 @@ public:
     {
     }
 
-    pace::task<std::optional<std::uint64_t>> authorize_http(session_meta session, std::string host) override
+    std::optional<target> registered_origin(std::string_view tag) const override
+    {
+#ifndef TAUEDGE_GATEWAY_ONLY
+        if (const auto it = owner_.tunnels_.find(tag); it != owner_.tunnels_.end())
+        {
+            return it->second.instance->http_origin();
+        }
+#else
+        (void)tag;
+#endif
+        return {};
+    }
+
+    pace::task<std::optional<http_scope>> authorize_http(session_meta session, std::string host) override
     {
         auto generation = owner_.current();
         const auto& config = generation->configuration();
@@ -240,11 +253,15 @@ public:
         {
             co_return std::nullopt;
         }
-        co_return owner_.status_.generation;
+        co_return http_scope{owner_.status_.generation, std::string(selected->tag())};
     }
 
     pace::task<std::unique_ptr<stream>> connect_stream(session_meta session, std::string host) override
     {
+        if (!session.registered_origin.empty() && registered_origin(session.registered_origin) != session.destination)
+        {
+            throw std::system_error(std::make_error_code(std::errc::host_unreachable));
+        }
         auto generation = owner_.current();
         auto backend =
             co_await owner_.sessions_.connect_stream(generation->router(), std::move(session), std::move(host));

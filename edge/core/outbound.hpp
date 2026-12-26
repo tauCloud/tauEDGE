@@ -27,6 +27,13 @@ public:
     virtual pace::task<std::unique_ptr<datagram_session>> open_datagram(const session_meta& session) = 0;
 };
 
+/// The policy generation and egress selected for an anonymous HTTP request.
+struct http_scope
+{
+    std::uint64_t generation;
+    std::string outbound_tag;
+};
+
 /// What an inbound calls for every accepted session: the router, or in tests a fixed outbound. Called on the
 /// inbound's io_context; the inbound spawns the returned task and does not wait for it.
 class session_handler
@@ -34,9 +41,15 @@ class session_handler
 public:
     virtual ~session_handler() = default;
 
+    /// On the listener context, select only authenticated, idle native TCP services.
+    virtual std::optional<target> registered_origin(std::string_view) const
+    {
+        return {};
+    }
+
     /// Check policy before pool lookup. Denials throw permission_denied. Return a stable
     /// routing generation only when anonymous requests can safely reuse a connection.
-    virtual pace::task<std::optional<std::uint64_t>> authorize_http(session_meta, std::string)
+    virtual pace::task<std::optional<http_scope>> authorize_http(session_meta, std::string)
     {
         co_return std::nullopt;
     }

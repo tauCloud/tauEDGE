@@ -46,6 +46,8 @@ struct session_meta
     std::string user;
     /// Only this destination is allowed. Sniffing may influence routing but cannot change it.
     bool fixed_destination = false;
+    /// A live native reverse registration. Only a local direct outbound can reach its handoff.
+    std::string registered_origin{};
     /// Additional TCP destinations, in order, to consider before relaying the first byte. Recheck routing for each.
     std::vector<target> alternatives;
     /// Present when the inbound already parsed a TLS ClientHello. An empty value means it carried no SNI.

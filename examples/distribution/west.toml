@@ -1,0 +1,24 @@
+# Loopback demo only. Replace the sample key, certificate and token before deployment.
+[node]
+id = "west"
+services = ["gateway", "tunnel"]
+
+[[inbound]]
+tag = "site"
+type = "reverse_proxy"
+listen = "127.0.0.1:19200"
+files = { root = "../www" }
+
+[[inbound.routes]]
+path = "/shared"
+target = "127.0.0.1:19201"
+cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
+
+[[tunnel]]
+tag = "west-catalog"
+role = "server"
+endpoint = "127.0.0.1:19202"
+local = "127.0.0.1:19201"
+token_file = "west.token"
+certificate_path = "../tls/example.pem"
+key_path = "../tls/example.key"
