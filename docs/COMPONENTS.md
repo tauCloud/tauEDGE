@@ -1,6 +1,6 @@
 # 组件构建和回退
 
-EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包。FIN 另提供可独立安装的静态库。0.1.0-split.2 是组件包版本，EDGE 的产品版本不变。
+EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包。FIN 另提供可独立安装的静态库。0.1.0-alpha.1 是组件包版本，EDGE 的产品版本不变。
 
 在项目根目录执行以下命令。前两步在构建主机运行，交叉编译参数从第四步开始传入。
 

@@ -77,7 +77,7 @@ static int on_protect(void* context, int fd)
 
 static void test_version(void)
 {
-    CHECK(tauedge_version() != NULL && strlen(tauedge_version()) > 0);
+    CHECK(tauedge_version() != NULL && strcmp(tauedge_version(), TAU_HOST_VERSION) == 0);
     CHECK(strcmp(tauedge_status_string(TAUEDGE_OK), "ok") == 0);
 }
 

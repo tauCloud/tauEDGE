@@ -68,7 +68,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 963d26b8c721111b9c9720a17494b3a5191d63df
+          ref: 4848e1742d81556bbe1d3149b88cedbbafb3c8b5
           path: registry
           persist-credentials: false
       - name: Install and link tauFIN
@@ -652,7 +652,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 963d26b8c721111b9c9720a17494b3a5191d63df
+          ref: 4848e1742d81556bbe1d3149b88cedbbafb3c8b5
           path: registry
           persist-credentials: false
       - name: Build and test in a FreeBSD VM
@@ -720,7 +720,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 963d26b8c721111b9c9720a17494b3a5191d63df
+          ref: 4848e1742d81556bbe1d3149b88cedbbafb3c8b5
           path: registry
           persist-credentials: false
       - name: Install and link tauFIN

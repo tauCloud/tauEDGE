@@ -122,7 +122,7 @@ typedef void (*tauedge_log_fn)(void* context, tauedge_log_level level, const cha
  */
 typedef int (*tauedge_protect_fn)(void* context, int fd);
 
-/* The library version, e.g. "0.1.0-alpha.2". */
+/* The library version, e.g. "0.1.0-alpha.3". */
 TAUEDGE_API const char* tauedge_version(void);
 
 /* A static English description of a status code. */

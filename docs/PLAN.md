@@ -653,7 +653,7 @@ tauEDGE/
 
 ### 14.5 按复用边界拆分仓库
 
-各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-split.2.lock)。[构建和回退说明](COMPONENTS.md)列出四种组合与独立部署方式。
+各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-alpha.1.lock)。[构建和回退说明](COMPONENTS.md)列出四种组合与独立部署方式。
 
 | 阶段 | 已落地的功能 | 验收入口 |
 |---|---|---|

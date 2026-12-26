@@ -2,7 +2,9 @@
 -- Layout: deps/src/ pins upstream tauCloud components with their own licenses;
 -- edge/ holds tauEDGE-only logic (tauedge_core); apps/ holds the executables.
 set_project("tauedge")
-set_version("0.1.0-alpha.2")
+local edge_version = "0.1.0-alpha.3"
+set_version(edge_version)
+add_defines('TAU_HOST_VERSION="' .. edge_version .. '"')
 set_xmakever("3.0.0")
 
 add_rules("mode.debug", "mode.release", "mode.releasedbg")
@@ -39,6 +41,8 @@ add_requires("pace 1.3.4", {configs = {
     http2 = true, http3 = true, websocket = true,
     dns = true, proxy = true, p2p = with_port or not has_config("gateway_only"),
 }})
+-- Keep release archives independent of a build machine's Homebrew prefix.
+add_requireconfs("pace.brotli", {system = false, override = true, configs = {shared = false}})
 add_requires("glaze v9.1.0")
 if not has_config("gateway_only") then
     -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
