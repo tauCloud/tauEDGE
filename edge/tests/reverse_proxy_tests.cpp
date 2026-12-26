@@ -16,6 +16,8 @@
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
 #include <edge/node/node.hpp>
+#include <edge/services/gateway/asset_cache.hpp>
+#include <edge/services/gateway/publisher.hpp>
 
 using namespace std::chrono_literals;
 namespace config = tau::edge::config;
@@ -430,6 +432,194 @@ address = "udp://127.0.0.1:5353"
                     CHECK((co_await a.request(get("one.test", "/again"))).body == "6");
                 }
             );
+        }
+    );
+}
+
+TEST_CASE("gateway: bounded fills cannot repopulate an invalidated site or object")
+{
+    using namespace tau::edge;
+    using namespace services::gateway;
+    pace::run(
+        [](pace::io_context&) -> pace::task<void>
+        {
+            asset_cache cache(8192, 4096, 60s);
+            site_statistics counters;
+            const http_scope scope{1, "direct"};
+            const session_meta session{.destination = {"127.0.0.1", 1234}, .registered_origin = "primary"};
+            http_origin origin{session.destination, session.registered_origin, 3, 4};
+            const auto file = get("cdn.test", "/download");
+            std::string streamed;
+            auto output = pace::http::detail::body_access::writer(
+                [](pace::http::response, std::optional<std::size_t>) -> pace::task<void> { co_return; },
+                [&streamed](std::string_view bytes) -> pace::task<void>
+                {
+                    streamed.append(bytes);
+                    co_return;
+                },
+                nullptr,
+                [](pace::http::header_map) -> pace::task<void> { co_return; }
+            );
+            auto fill = [&](asset_exchange& exchange, std::string_view bytes) -> pace::task<void>
+            {
+                auto writer = exchange.observe(output);
+                pace::http::response head;
+                head.headers.push_back({"Cache-Control", "public, max-age=60"});
+                co_await writer.start(std::move(head), bytes.size());
+                co_await writer.write(bytes);
+                co_await writer.finish();
+            };
+            {
+                asset_exchange slow(cache, counters);
+                REQUIRE_FALSE(slow.lookup(scope, session, origin, file));
+                asset_exchange duplicate(cache, counters);
+                REQUIRE_FALSE(duplicate.lookup(scope, session, origin, file));
+                co_await fill(duplicate, "duplicate");
+                duplicate.commit(true);
+                CHECK(cache.storage().entries == 0);
+
+                ++origin.object_version;
+                asset_exchange newer(cache, counters);
+                REQUIRE_FALSE(newer.lookup(scope, session, origin, file));
+                asset_exchange extra(cache, counters);
+                REQUIRE_FALSE(extra.lookup(scope, session, origin, get("cdn.test", "/other")));
+                co_await fill(extra, "over-budget");
+                extra.commit(true);
+                CHECK(counters.fill_skips == 2);
+                co_await fill(newer, "current");
+                newer.commit(true);
+                co_await fill(slow, "late");
+                slow.commit(false);
+                CHECK(counters.stale_fills == 1);
+                CHECK(streamed == "duplicateover-budgetcurrentlate");
+                CHECK(cache.storage().entries == 1);
+                CHECK(cache.storage().bytes <= 8192);
+            }
+
+            asset_exchange hit(cache, counters);
+            auto result = hit.lookup(scope, session, origin, file);
+            REQUIRE(result);
+            CHECK(result->body == "current");
+            ++origin.site_version;
+            asset_exchange restamped(cache, counters);
+            REQUIRE_FALSE(restamped.lookup(scope, session, origin, file));
+            co_await fill(restamped, "updated");
+            restamped.commit(true);
+            CHECK(cache.storage().entries == 2);
+            CHECK(counters.cache_hits == 1);
+            CHECK(counters.cache_misses == 5);
+        }
+    );
+}
+
+TEST_CASE("gateway: origin changes during a fill fence stale writes and preserve request counters")
+{
+    using namespace tau::edge;
+    using namespace services::gateway;
+
+    struct directory final : session_handler
+    {
+        http_origin current;
+        bool busy = false;
+
+        std::optional<http_origin> select_origin(std::span<const std::string>, std::string_view) const override
+        {
+            return current;
+        }
+
+        bool origin_current(const http_origin& selected, std::string_view path) const override
+        {
+            return selected.object_version == current.object_version && selected.site_version == current.site_version
+                   && path == "/asset";
+        }
+
+        bool origin_started(const http_origin&) noexcept override
+        {
+            return !busy;
+        }
+
+        pace::task<std::optional<http_scope>> authorize_http(session_meta, std::string) override
+        {
+            co_return http_scope{1, "direct"};
+        }
+
+        pace::task<std::unique_ptr<stream>> connect_stream(session_meta session, std::string) override
+        {
+            pace::tcp::endpoint endpoint{session.destination.host, session.destination.port};
+            co_return make_stream(co_await pace::tcp::connect(endpoint));
+        }
+
+        pace::task<void> handle_stream(session_meta, std::unique_ptr<stream>) override
+        {
+            co_return;
+        }
+
+        pace::task<void> handle_datagram(session_meta, std::unique_ptr<datagram_session>) override
+        {
+            co_return;
+        }
+    };
+
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            auto backend = pace::tcp::listen(io, {"127.0.0.1", 0});
+            directory handler;
+            handler.current = {{"127.0.0.1", backend.local_endpoint().port}, "primary", 2, 5};
+            reverse_proxy_options options;
+            auto& destination = options.routes.emplace_back().destination;
+            destination.tunnels.push_back({"primary"});
+            destination.cache = std::make_shared<asset_cache>(8192, 4096, 60s);
+            auto listener = make_reverse_proxy(io, "web", {"127.0.0.1", 0}, std::move(options), handler);
+            auto& site = dynamic_cast<http_publisher&>(*listener);
+            pace::tcp::endpoint endpoint{"127.0.0.1", listener->bound_address().port};
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(10s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto running = group.spawn(listener->run());
+                    (void)group.spawn(
+                        [&]() -> pace::task<void>
+                        {
+                            for (int i = 0; i < 3; ++i)
+                            {
+                                auto peer = co_await backend.accept();
+                                (void)co_await read_request_head(peer);
+                                CHECK(site.statistics().pending == 1);
+                                if (i == 0)
+                                {
+                                    ++handler.current.object_version;
+                                }
+                                const auto response = std::format(
+                                    "HTTP/1.1 {}\r\nContent-Length: 2\r\nCache-Control: public, "
+                                    "max-age=60\r\nConnection: close\r\n\r\nv{}",
+                                    i == 2 ? "500 Error" : "200 OK",
+                                    i
+                                );
+                                co_await peer.write_all(pace::as_bytes(response));
+                            }
+                        }
+                    );
+                    pace::http1::connection client(co_await pace::tcp::connect(endpoint));
+                    CHECK((co_await client.request(get("site.test", "/asset"))).body == "v0");
+                    CHECK((co_await client.request(get("site.test", "/asset"))).body == "v1");
+                    handler.busy = true;
+                    CHECK((co_await client.request(get("site.test", "/asset"))).body == "v1");
+                    ++handler.current.site_version;
+                    CHECK((co_await client.request(get("site.test", "/asset"))).status == 503);
+                    handler.busy = false;
+                    CHECK((co_await client.request(get("site.test", "/asset"))).status == 500);
+                    listener->stop();
+                    co_await std::move(running);
+                }
+            );
+            const auto stats = site.statistics();
+            CHECK(stats.pending == 0);
+            CHECK(stats.upstream_requests == 3);
+            CHECK(stats.upstream_errors == 1);
+            CHECK(stats.cache_hits == 1);
+            CHECK(stats.cache_entries == 1);
+            CHECK(stats.stale_fills == 1);
         }
     );
 }

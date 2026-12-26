@@ -4,6 +4,7 @@
 
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -27,6 +28,17 @@ public:
     virtual pace::task<std::unique_ptr<datagram_session>> open_datagram(const session_meta& session) = 0;
 };
 
+/// One selected origin and the cache versions authorized for this request.
+struct http_origin
+{
+    target address;
+    std::string tag;
+    std::uint64_t site_version = 0;
+    std::uint64_t object_version = 0;
+    // Keep the admission owner distinct across policy and credential rotations.
+    std::shared_ptr<const void> registration{};
+};
+
 /// The policy generation and egress selected for an anonymous HTTP request.
 struct http_scope
 {
@@ -45,6 +57,35 @@ public:
     virtual std::optional<target> registered_origin(std::string_view) const
     {
         return {};
+    }
+
+    /// Choose a permitted origin on the listener context. Legacy registrations retain list order.
+    virtual std::optional<http_origin> select_origin(std::span<const std::string> tags, std::string_view) const
+    {
+        for (const auto& tag : tags)
+        {
+            if (auto endpoint = registered_origin(tag))
+            {
+                return http_origin{std::move(*endpoint), tag};
+            }
+        }
+        return {};
+    }
+
+    /// Revalidate publication and freshness without consuming an idle connection.
+    virtual bool origin_current(const http_origin&, std::string_view) const
+    {
+        return true;
+    }
+
+    /// Track the work from an authorized cache miss to upstream completion.
+    virtual bool origin_started(const http_origin&) noexcept
+    {
+        return true;
+    }
+
+    virtual void origin_finished(const http_origin&, std::uint64_t, bool) noexcept
+    {
     }
 
     /// Check policy before pool lookup. Denials throw permission_denied. Return a stable

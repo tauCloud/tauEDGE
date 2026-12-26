@@ -446,6 +446,7 @@ private:
                     std::ranges::count(listeners, false, &listener_status::serving),
                     node_.listener_failures()
                 )
+                + node_.distribution_metrics()
             );
             reply.content_type = "text/plain; version=0.0.4; charset=utf-8";
             return reply;

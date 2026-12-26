@@ -4,6 +4,7 @@
 #include <pace/gateway/services.hpp>
 #include <pace/net/tcp.hpp>
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -12,6 +13,7 @@
 #include <edge/core/detail/publishing.hpp>
 #include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
+#include <edge/core/site.hpp>
 
 namespace tau::edge::services::gateway
 {
@@ -34,6 +36,9 @@ struct http_destination
     std::shared_ptr<const web_proxy> proxy;
     std::shared_ptr<asset_cache> cache{};
     std::vector<tunnel_origin> tunnels{};
+    /// Built during prepare(), so dispatch can offer an immutable candidate list without allocation.
+    std::vector<std::string> tags{};
+    mutable std::string last_tunnel{};
 };
 
 struct http_route

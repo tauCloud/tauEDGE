@@ -175,6 +175,8 @@ public:
 
     /// Every listener by tag, including those waiting to be bound again. Context 0 only.
     [[nodiscard]] std::vector<listener_status> listeners() const;
+    /// Prometheus exposition for local sites and leased origins. Context 0 only.
+    [[nodiscard]] std::string distribution_metrics() const;
     /// Listener failures since the node was created, including those of listeners removed since. Context 0 only.
     [[nodiscard]] std::uint64_t listener_failures() const noexcept;
 

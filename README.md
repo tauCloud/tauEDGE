@@ -11,8 +11,11 @@ Built with C++23, xmake and [PACE 1.3.3](https://github.com/TabNahida/PACE/relea
 
 **New since Alpha 2.** The [three-node example](docs/DISTRIBUTION.md) distributes public files from one origin
 to two independent edge sites. A route can also select a live origin from an ordered set of authenticated
-registrations. [VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
-the same account across nodes, including sites with different IPv4 subnets. Web and VNet grants are separate.
+registrations. The optional [node directory](docs/DISTRIBUTION.md#节点目录与灰度切换) adds time-limited
+registrations, health and region aware origin selection, per-object invalidation and site metrics.
+[VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
+the same account across nodes, including sites with different IPv4 subnets. With the directory enabled,
+only online devices are advertised. Web and VNet grants are separate.
 
 To forward encrypted datagrams to an existing VPN server, use the UDP gateway. The upstream server keeps
 its keys. To terminate VPN traffic on tauEDGE, enable `vpn` and `vnet` in the full CLI. [WireGuard](docs/WIREGUARD.md)

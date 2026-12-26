@@ -109,6 +109,21 @@ finally:
 
 三个列表都返回 `{"total":N,"items":[...]}`。每次最多 128 行，首个偏移量为 0。下页使用 `?offset=已读行数`，直到读满 `total` 或返回空页。每页独立取快照，并发变化可能导致重复或漏行。处理 ID、版本和计数时请保留无符号 64 位整数精度。
 
+### 站点与源站指标
+
+`GET /api/v1/metrics` 仍需管理签名。HTTP 反代含与 Hysteria 2 共用端口的站点，按入口标签 `site` 聚合。一个入口下的多个 Host 和路径共享计数。监听器重建后计数归零。
+
+| 指标前缀 | 后缀 | 含义 |
+| --- | --- | --- |
+| `tauedge_site_` | `cache_hits_total`、`cache_misses_total`、`cache_hit_ratio` | 已授权且符合缓存条件的查询次数和命中比例，无查询时比例为 0 |
+| `tauedge_site_` | `cache_bytes`、`cache_entries` | 缓存实际计费字节与条目数，含未淘汰的旧版本，不含临时回填缓冲 |
+| `tauedge_site_` | `upstream_requests_total`、`upstream_errors_total`、`upstream_seconds_total`、`pending` | 回源次数、失败次数、完整流式交换累计秒数与在途请求数 |
+| `tauedge_site_` | `switches_total`、`stale_fills_total`、`fill_skips_total` | 路由选中的来源变化、过期回填丢弃、因并发写入或预算不足跳过的回填次数 |
+| `tauedge_origin_` | `live`、`revision`、`site_version`、`cooldown` | 按 `tunnel` 标签报告租约有效性、最新快照、站点版本和失败冷却状态 |
+| `tauedge_origin_` | `pending`、`latency_seconds`、`load_percent`、`bandwidth_mbps` | 在途请求数、完整回源耗时的移动平均值、通告负载和配置带宽 |
+
+租约有效时仍可能没有空闲工作连接。VNet 由独立进程运行，链路和设备状态见[目录日志](NETWORKS.md#按在线设备更新路由)。
+
 `status.totals` 和指标统计当前进程纳入会话表的流量，重启会重置。上行指从用户到服务的有效载荷，下行方向相反。`stats/users` 只包含已映射账号，按计费周期、账号、设备、入口和用户区分。未指定周期时省略 `period`。若启用了流量账本，结果还包括恢复的历史记录和之前的计费周期。它是累计快照，不能将多次查询的结果相加。账户统计与进程总计的范围不同。
 
 `status.billing_period` 给出当前账期，0 表示累计模式。`GET /api/v1/stats/users?period=202612&offset=0` 先筛选账期再分页，`total` 只统计匹配的记录。`period=0` 只选未指定账期的旧记录，省略参数读取所有账期。签名中保留参数的实际顺序，参数不可重复。

@@ -26,7 +26,8 @@ std::size_t checked_limit(std::size_t limit)
 } // namespace
 
 hysteria2_inbound::hysteria2_inbound(pace::io_context& io, hysteria2_inbound_options options, session_handler& handler)
-    : tag_(std::move(options.tag))
+    : website_stats_(std::move(options.website_stats))
+    , tag_(std::move(options.tag))
     , max_connections_(checked_limit(options.max_connections))
     // The server joins its handler tasks, so sessions run where it spawns them.
     , bridge_(std::make_shared<detail::proxy_bridge>(tag_, "hysteria2", handler))

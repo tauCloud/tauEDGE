@@ -7,6 +7,7 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -14,6 +15,7 @@
 #include <edge/core/detail/realm.hpp>
 #include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
+#include <edge/core/site.hpp>
 #include <tau/proxy/hysteria2/server.hpp>
 
 namespace tau::edge
@@ -36,6 +38,7 @@ struct hysteria2_inbound_options
     tau::proxy::hysteria2::server_options server;
     bool dual_stack = false;
     std::optional<detail::realm_options> realm;
+    std::function<site_statistics()> website_stats{};
 };
 
 /// A Hysteria 2 server (tau_proxy) on a QUIC listener. Every proxied TCP stream becomes a TCP session and every UDP
@@ -61,6 +64,15 @@ public:
     /// QUIC connections being served now.
     [[nodiscard]] std::size_t connections() const noexcept;
 
+    [[nodiscard]] std::optional<site_statistics> website_statistics() const
+    {
+        if (website_stats_)
+        {
+            return website_stats_();
+        }
+        return {};
+    }
+
 private:
     template <class Listener>
     pace::task<void> accept_loop(pace::task_group& group, Listener& socket);
@@ -69,6 +81,7 @@ private:
     void close_listeners() noexcept;
 
     std::unique_ptr<detail::realm_server> realm_;
+    std::function<site_statistics()> website_stats_;
     std::string tag_;
     std::size_t max_connections_;
     std::shared_ptr<detail::proxy_bridge> bridge_;

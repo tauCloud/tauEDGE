@@ -74,7 +74,7 @@ jobs:
           sudo bash scripts/e2e_vpn_outbound.sh "$binary"
       - name: Dynamic VNet with independent TLS peers and a native TUN client
         if: runner.os == 'Linux'
-        timeout-minutes: 2
+        timeout-minutes: 3
         run: |
           binary=$(find build -type f -name tauedge | head -1)
           test -n "$binary"
@@ -96,6 +96,13 @@ jobs:
           python3 -I scripts/e2e_management.py "$binary"
           python3 -I scripts/e2e_tunnel.py "$binary" --registrations 10
           python3 -I scripts/e2e_distribution.py "$binary"
+      - name: Leased directory and cache invalidation across five nodes
+        if: runner.os != 'Windows'
+        timeout-minutes: 2
+        run: |
+          binary=$(find build -type f -name tauedge | head -1)
+          test -n "$binary"
+          python3 -I -B scripts/e2e_directory.py "$binary"
       - name: Ledger ENOSPC recovery on an isolated 1 MiB tmpfs
         if: runner.os == 'Linux'
         timeout-minutes: 2

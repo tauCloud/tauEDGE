@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include <edge/services/gateway/asset_cache.hpp>
+#include <edge/services/gateway/reverse_proxy.hpp>
 
 namespace tau::edge::services::gateway
 {
@@ -112,14 +113,24 @@ asset_cache::asset_cache(std::size_t budget, std::size_t object_limit, seconds t
 {
 }
 
-asset_exchange::asset_exchange(asset_cache& cache)
+pace::gateway::cache_statistics asset_cache::storage() const
+{
+    return entries_.statistics();
+}
+
+asset_exchange::asset_exchange(asset_cache& cache, site_statistics& counters)
     : cache_(cache)
+    , counters_(counters)
 {
 }
 
 asset_exchange::~asset_exchange()
 {
-    cache_.fill_budget_ += reserved_;
+    if (reserved_)
+    {
+        cache_.filling_.erase(key_);
+        cache_.fill_budget_ += reserved_;
+    }
 }
 
 bool asset_exchange::eligible(const pace::http::request& request)
@@ -146,17 +157,20 @@ bool asset_exchange::eligible(const pace::http::request& request)
 std::optional<pace::http::response> asset_exchange::lookup(
     const http_scope& scope,
     const session_meta& session,
+    const std::optional<http_origin>& origin,
     const pace::http::request& request
 )
 {
     key_ = std::format(
-        "{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         scope.generation,
         scope.outbound_tag.size(),
         scope.outbound_tag,
         session.registered_origin.size(),
         session.registered_origin,
         session.destination.port,
+        origin ? origin->site_version : 0,
+        origin ? origin->object_version : 0,
         request.header("host"),
         request.target
     );
@@ -170,9 +184,21 @@ std::optional<pace::http::response> asset_exchange::lookup(
         std::from_chars(stored.data(), stored.data() + stored.size(), age);
         response.headers.erase_if([](const auto& field) { return iequals(field.name, "age"); });
         response.headers.push_back({"Age", std::to_string(age + hit->age.count())});
+        ++counters_.cache_hits;
         key_.clear();
         return response;
     }
+    ++counters_.cache_misses;
+    // Reserve at the miss, before dialing. A slower first response must not race another writer
+    // to the same key, and abandoned requests release reservations via the exchange destructor.
+    if (cache_.fill_budget_ < cache_.object_limit_ || !cache_.filling_.insert(key_).second)
+    {
+        ++counters_.fill_skips;
+        key_.clear();
+        return {};
+    }
+    reserved_ = cache_.object_limit_;
+    cache_.fill_budget_ -= reserved_;
     started_ = steady_clock::now();
     return {};
 }
@@ -186,11 +212,15 @@ pace::http::body_writer asset_exchange::observe(pace::http::body_writer& output)
             if (!key_.empty() && length.value_or(0) <= cache_.object_limit_)
             {
                 lifetime_ = std::min(cache_.ttl_, public_lifetime(head, age_));
-                if (lifetime_ > age_ && cache_.fill_budget_ >= cache_.object_limit_)
+                if (lifetime_ > age_)
                 {
-                    reserved_ = cache_.object_limit_;
-                    cache_.fill_budget_ -= reserved_;
                     snapshot_ = head;
+                    // PACE charges string capacity. Geometric growth across streaming chunks
+                    // can otherwise evict (or reject) an object that fits the configured budget.
+                    if (length)
+                    {
+                        snapshot_->body.reserve(*length);
+                    }
                 }
             }
             return output.start(std::move(head), length);
@@ -220,17 +250,23 @@ pace::http::body_writer asset_exchange::observe(pace::http::body_writer& output)
     );
 }
 
-void asset_exchange::commit()
+void asset_exchange::commit(bool current)
 {
     if (!snapshot_ || !complete_)
     {
         return;
     }
     age_ += duration_cast<seconds>(steady_clock::now() - started_);
-    if (age_ < lifetime_)
+    if (!current || age_ >= lifetime_)
     {
-        snapshot_->headers.push_back({"Age", std::to_string(age_.count())});
-        cache_.entries_.put(std::move(key_), std::move(*snapshot_), lifetime_ - age_);
+        ++counters_.stale_fills;
+        return;
     }
+    snapshot_->headers.push_back({"Age", std::to_string(age_.count())});
+    if (snapshot_->body.capacity() > cache_.object_limit_)
+    {
+        snapshot_->body.shrink_to_fit();
+    }
+    cache_.entries_.put(key_, std::move(*snapshot_), lifetime_ - age_);
 }
 } // namespace tau::edge::services::gateway

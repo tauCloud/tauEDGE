@@ -14,6 +14,9 @@ public:
     /// The caller must have validated and ordered the replacement with prepare().
     void publish(reverse_proxy_options options) noexcept;
 
+    /// Snapshot only on the owning context.
+    [[nodiscard]] site_statistics statistics() const;
+
     pace::http::handler requests(const pace::tcp::endpoint& peer);
 
 protected:
@@ -30,5 +33,6 @@ private:
     );
     std::string tag_;
     session_handler& handler_;
+    site_statistics counters_;
 };
 } // namespace tau::edge::services::gateway

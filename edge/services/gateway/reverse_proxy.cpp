@@ -119,20 +119,57 @@ struct policy_denied : std::exception
 struct request_policy
 {
     session_handler& handler;
+    site_statistics& counters;
     session_meta session;
     std::string host;
     std::shared_ptr<const pace::crypto::trust_store> trust;
     std::string alt_svc;
     std::optional<std::size_t> upload_limit;
     std::size_t download_limit;
+    std::optional<http_origin> origin;
+    // The incoming request may have been moved or destroyed by the time the response finishes.
+    std::string origin_path;
+    std::optional<std::chrono::steady_clock::time_point> started{};
+    bool completed = false;
+    bool failed = false;
     bool denied = false;
     asset_exchange* exchange = nullptr;
+
+    bool current() const
+    {
+        return !origin || handler.origin_current(*origin, origin_path);
+    }
+
+    ~request_policy()
+    {
+        if (!started)
+        {
+            return;
+        }
+        using namespace std::chrono;
+        const auto us = static_cast<std::uint64_t>(duration_cast<microseconds>(steady_clock::now() - *started).count());
+        const bool success = completed && !failed;
+        --counters.pending;
+        counters.upstream_us += us;
+        if (!success)
+        {
+            ++counters.upstream_errors;
+        }
+        if (origin)
+        {
+            handler.origin_finished(*origin, us, success);
+        }
+    }
 
     template <class Transport>
     pace::task<std::unique_ptr<Transport>> dial(
         pace::task<std::unique_ptr<Transport>> (session_handler::*connect)(session_meta, std::string)
     )
     {
+        if (!current())
+        {
+            throw std::system_error(std::make_error_code(std::errc::host_unreachable));
+        }
         auto attempt = session;
         attempt.id = next_session_id();
         try
@@ -180,12 +217,25 @@ struct request_policy
         pace::gateway::upstream_route route;
         try
         {
-            if (const auto scope = co_await handler.authorize_http(session, host))
+            const auto scope = co_await handler.authorize_http(session, host);
+            // Awaiting the request body or policy can cross a withdrawal or invalidation.
+            if (!current())
             {
-                route.reuse_scope = std::format("{}:{}:{}", session.connection_id, scope->generation, host);
+                route.rejection = pace::http::text("Origin changed\n", 503);
+                co_return route;
+            }
+            if (scope)
+            {
+                route.reuse_scope = std::format(
+                    "{}:{}:{}:{}",
+                    session.connection_id,
+                    scope->generation,
+                    origin ? origin->site_version : 0,
+                    host
+                );
                 if (exchange)
                 {
-                    route.rejection = exchange->lookup(*scope, session, request);
+                    route.rejection = exchange->lookup(*scope, session, origin, request);
                     if (route.rejection)
                     {
                         co_return route;
@@ -206,6 +256,16 @@ struct request_policy
             }
             co_return route;
         }
+        // Multiple requests can select the same origin before their request bodies end.
+        // Reserve the slot again at admission; a cache hit consumes no upstream capacity.
+        if (origin && !handler.origin_started(*origin))
+        {
+            route.rejection = pace::http::text("Origin busy\n", 503);
+            co_return route;
+        }
+        started = std::chrono::steady_clock::now();
+        ++counters.pending;
+        ++counters.upstream_requests;
         route.max_request_bytes = upload_limit;
         route.max_response_bytes = download_limit;
         route.connect = [this](const auto& upstream) { return connect(upstream); };
@@ -217,6 +277,7 @@ struct request_policy
             {
                 throw policy_denied{};
             }
+            failed = failed || status >= 500;
             filter_fields(fields, true);
             if (status >= 200 && !alt_svc.empty())
             {
@@ -278,6 +339,7 @@ public:
             throw std::logic_error("reverse proxy requires a streaming handler");
         }
         co_await (*stream)(std::move(request), input, output);
+        policy.completed = true;
     }
 };
 
@@ -285,6 +347,11 @@ namespace
 {
 void prepare_backend(http_destination& backend)
 {
+    backend.tags.clear();
+    for (const auto& tunnel : backend.tunnels)
+    {
+        backend.tags.push_back(tunnel.tag);
+    }
     if (backend.files || !backend.tunnels.empty())
     {
         return;
@@ -302,6 +369,29 @@ http_publisher::http_publisher(std::string tag, reverse_proxy_options options, s
     , tag_(std::move(tag))
     , handler_(handler)
 {
+}
+
+site_statistics http_publisher::statistics() const
+{
+    auto result = counters_;
+    const auto add = [&](const http_destination& destination)
+    {
+        if (destination.cache)
+        {
+            const auto stats = destination.cache->storage();
+            result.cache_bytes += stats.bytes;
+            result.cache_entries += stats.entries;
+        }
+    };
+    if (options_.fallback)
+    {
+        add(*options_.fallback);
+    }
+    for (const auto& route : options_.routes)
+    {
+        add(route.destination);
+    }
+    return result;
 }
 
 void http_publisher::publish(reverse_proxy_options options) noexcept
@@ -427,33 +517,33 @@ pace::task<void> http_publisher::dispatch(
     }
     auto proxy = backend->proxy;
     auto address = backend->address;
-    std::string registration;
+    std::optional<http_origin> origin;
     if (!backend->tunnels.empty())
     {
         // Re-evaluate membership on every request, even on a warm downstream connection.
         // Once selected, never replay a failed request to another origin.
-        for (const auto& candidate : backend->tunnels)
-        {
-            if (auto ready = handler_.registered_origin(candidate.tag))
-            {
-                if (!candidate.proxy || candidate.address != *ready)
-                {
-                    http_destination local;
-                    local.address = *ready;
-                    candidate.proxy = std::make_shared<web_proxy>(local);
-                    candidate.address = *ready;
-                }
-                registration = candidate.tag;
-                address = std::move(*ready);
-                proxy = candidate.proxy;
-                break;
-            }
-        }
-        if (!proxy)
+        origin = handler_.select_origin(backend->tags, *path);
+        const auto selected =
+            origin ? std::ranges::find(backend->tunnels, origin->tag, &tunnel_origin::tag) : backend->tunnels.end();
+        if (selected == backend->tunnels.end())
         {
             co_await reply(pace::http::text("No registered origin\n", 503));
             co_return;
         }
+        if (!selected->proxy || selected->address != origin->address)
+        {
+            http_destination local;
+            local.address = origin->address;
+            selected->proxy = std::make_shared<web_proxy>(local);
+            selected->address = origin->address;
+        }
+        if (!backend->last_tunnel.empty() && backend->last_tunnel != origin->tag)
+        {
+            ++counters_.switches;
+        }
+        backend->last_tunnel = origin->tag;
+        address = origin->address;
+        proxy = selected->proxy;
     }
     auto limit = options_.max_response_bytes.value_or(SIZE_MAX);
     if (websocket)
@@ -462,19 +552,22 @@ pace::task<void> http_publisher::dispatch(
     }
     request_policy policy{
         handler_,
+        counters_,
         {.inbound_tag = tag_,
          .inbound_type = "reverse_proxy",
          .transport = protocol == h3 ? network::udp : network::tcp,
          .source = std::move(source),
          .destination = std::move(address),
          .fixed_destination = true,
-         .registered_origin = std::move(registration),
+         .registered_origin = origin ? origin->tag : std::string{},
          .connection_id = connection},
         std::move(*host),
         options_.trust,
         options_.alt_svc,
         options_.max_request_bytes,
-        limit
+        limit,
+        origin,
+        origin ? std::string(*path) : std::string{}
     };
     auto cache = backend->cache;
     const bool eligible = cache && asset_exchange::eligible(request);
@@ -505,11 +598,11 @@ pace::task<void> http_publisher::dispatch(
                 co_await proxy->serve(std::move(request), policy, replay, output);
                 co_return;
             }
-            asset_exchange exchange(*cache);
+            asset_exchange exchange(*cache, counters_);
             policy.exchange = &exchange;
             auto observed = exchange.observe(output);
             co_await proxy->serve(std::move(request), policy, replay, observed);
-            exchange.commit();
+            exchange.commit(policy.current());
             co_return;
         }
         co_await proxy->serve(std::move(request), policy, input, output);

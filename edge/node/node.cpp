@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <system_error>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include <edge/config/diff.hpp>
@@ -15,11 +16,13 @@
 #include <edge/node/build.hpp>
 #include <edge/node/credentials.hpp>
 #ifndef TAUEDGE_GATEWAY_ONLY
+#include <edge/core/inbound/hysteria2.hpp>
 #include <edge/node/ikev2.hpp>
 #endif
 #include <edge/node/listeners.hpp>
 #include <edge/node/management.hpp>
 #include <edge/node/node.hpp>
+#include <edge/services/gateway/publisher.hpp>
 
 namespace tau::edge::node
 {
@@ -225,6 +228,92 @@ public:
 #endif
         return {};
     }
+
+#ifndef TAUEDGE_GATEWAY_ONLY
+    std::optional<http_origin> select_origin(std::span<const std::string> tags, std::string_view path) const override
+    {
+        const auto generation = owner_.current();
+        const auto& region = generation->configuration().node.region;
+        std::optional<http_origin> selected;
+        std::tuple<unsigned, bool, std::uint64_t> best{};
+        for (const auto& tag : tags)
+        {
+            auto it = owner_.tunnels_.find(tag);
+            if (it == owner_.tunnels_.end())
+            {
+                continue;
+            }
+            const auto& service = *it->second.instance;
+            auto address = service.http_origin();
+            if (!address)
+            {
+                continue;
+            }
+            auto state = service.origin();
+            if (!state)
+            {
+                return http_origin{std::move(*address), tag};
+            }
+            if (!state->live || state->failures || state->load_percent >= 100 || state->pending >= state->max_inflight)
+            {
+                continue;
+            }
+            // After local policy, prefer a nearby origin and estimate the cost of one more exchange.
+            const auto cost = state->load_percent * 10000ULL + state->pending * 500000ULL / state->max_inflight
+                              + std::min<std::uint64_t>(state->latency_us, 250000) + 1000000ULL / state->bandwidth_mbps;
+            const auto score = std::tuple{state->priority, !region.empty() && region != state->region, cost};
+            if (!selected || score < best)
+            {
+                best = score;
+                selected = http_origin{
+                    std::move(*address),
+                    tag,
+                    state->site_version,
+                    service.object_version(path),
+                    service.registration()
+                };
+            }
+        }
+        return selected;
+    }
+
+    bool origin_current(const http_origin& origin, std::string_view path) const override
+    {
+        auto it = owner_.tunnels_.find(origin.tag);
+        if (it == owner_.tunnels_.end())
+        {
+            return false;
+        }
+        const auto& service = *it->second.instance;
+        const auto state = service.origin();
+        if (service.registration() != origin.registration)
+        {
+            return false;
+        }
+        if (!state)
+        {
+            return origin.site_version == 0;
+        }
+        return state->live && state->site_version == origin.site_version
+               && service.object_version(path) == origin.object_version;
+    }
+
+    bool origin_started(const http_origin& origin) noexcept override
+    {
+        auto it = owner_.tunnels_.find(origin.tag);
+        return it != owner_.tunnels_.end() && it->second.instance->registration() == origin.registration
+               && it->second.instance->started();
+    }
+
+    void origin_finished(const http_origin& origin, std::uint64_t elapsed_us, bool success) noexcept override
+    {
+        if (auto it = owner_.tunnels_.find(origin.tag);
+            it != owner_.tunnels_.end() && it->second.instance->registration() == origin.registration)
+        {
+            it->second.instance->finished(elapsed_us, success);
+        }
+    }
+#endif
 
     pace::task<std::optional<http_scope>> authorize_http(session_meta session, std::string host) override
     {
@@ -461,6 +550,88 @@ std::vector<listener_status> edge_node::listeners() const
     }
     // Restarted listeners move to the end of the table. Keep pages stable.
     std::ranges::sort(result, {}, &listener_status::tag);
+    return result;
+}
+
+std::string edge_node::distribution_metrics() const
+{
+    std::string result;
+    const auto label = [](std::string_view tag)
+    {
+        std::string escaped;
+        for (char c : tag)
+        {
+            if (c == '\n')
+            {
+                escaped += "\\n";
+            }
+            else
+            {
+                if (c == '\\' || c == '"')
+                {
+                    escaped += '\\';
+                }
+                escaped += c;
+            }
+        }
+        return escaped;
+    };
+    for (const auto& entry : listeners_)
+    {
+        std::optional<site_statistics> stats;
+        if (auto* site = dynamic_cast<const services::gateway::http_publisher*>(entry->running.get()))
+        {
+            stats = site->statistics();
+        }
+#ifndef TAUEDGE_GATEWAY_ONLY
+        else if (auto* shared = dynamic_cast<const hysteria2_inbound*>(entry->running.get()))
+        {
+            stats = shared->website_statistics();
+        }
+#endif
+        if (!stats)
+        {
+            continue;
+        }
+        const auto key = label(entry->config.tag);
+        const auto metric = [&](std::string_view name, auto value)
+        { result += std::format("tauedge_site_{}{{site=\"{}\"}} {}\n", name, key, value); };
+        const auto& s = *stats;
+        metric("cache_hits_total", s.cache_hits);
+        metric("cache_misses_total", s.cache_misses);
+        auto lookups = s.cache_hits + s.cache_misses;
+        metric("cache_hit_ratio", lookups ? static_cast<double>(s.cache_hits) / static_cast<double>(lookups) : 0.0);
+        metric("cache_bytes", s.cache_bytes);
+        metric("cache_entries", s.cache_entries);
+        metric("pending", s.pending);
+        metric("upstream_requests_total", s.upstream_requests);
+        metric("upstream_errors_total", s.upstream_errors);
+        metric("upstream_seconds_total", static_cast<double>(s.upstream_us) / 1e6);
+        metric("switches_total", s.switches);
+        metric("stale_fills_total", s.stale_fills);
+        metric("fill_skips_total", s.fill_skips);
+    }
+#ifndef TAUEDGE_GATEWAY_ONLY
+    for (const auto& [tag, item] : tunnels_)
+    {
+        auto info = item.instance->origin();
+        if (!info)
+        {
+            continue;
+        }
+        const auto key = label(tag);
+        const auto metric = [&](std::string_view name, auto value)
+        { result += std::format("tauedge_origin_{}{{tunnel=\"{}\"}} {}\n", name, key, value); };
+        metric("live", int(info->live));
+        metric("revision", info->revision);
+        metric("site_version", info->site_version);
+        metric("pending", info->pending);
+        metric("latency_seconds", static_cast<double>(info->latency_us) / 1e6);
+        metric("load_percent", info->load_percent);
+        metric("bandwidth_mbps", info->bandwidth_mbps);
+        metric("cooldown", int(info->failures != 0));
+    }
+#endif
     return result;
 }
 
@@ -959,6 +1130,16 @@ pace::task<apply_result> edge_node::apply_configuration(
     if (next->node.proxy_workers != old_config.node.proxy_workers)
     {
         result.error = "restart required to change node.proxy_workers";
+        co_return result;
+    }
+    const auto has_directory = [](const auto& config)
+    {
+        return config.tunnel
+               && std::ranges::any_of(*config.tunnel, [](const auto& t) { return t.directory.has_value(); });
+    };
+    if (next->node.id != old_config.node.id && (has_directory(*next) || has_directory(old_config)))
+    {
+        result.error = "restart required to change the identity of a directory node";
         co_return result;
     }
     if (next->node.dual_stack != old_config.node.dual_stack)
