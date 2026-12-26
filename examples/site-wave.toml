@@ -1,0 +1,29 @@
+# Run with tauwave alongside site-and-gateway.toml. Replace all example credentials.
+[node]
+id = "site-wave"
+services = ["proxy"]
+
+[[inbound]]
+tag = "proxy"
+type = "anytls"
+listen = "127.0.0.1:18445"
+users = [{name = "alice", password = "change-me-tcp"}]
+
+[inbound.tls]
+# Use a certificate covering proxy.example.org in a deployment.
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+
+[[inbound]]
+tag = "quic"
+type = "hysteria2"
+listen = "127.0.0.1:18447/udp"
+users = [{name = "alice", password = "change-me-udp"}]
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+
+[[outbound]]
+tag = "direct"
+type = "direct"

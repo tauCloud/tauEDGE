@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Test frp v1 in both directions. Pass the full tauedge binary and a directory containing frpc and frps."""
+"""Test frp v1 against standalone tauPORT roles. tauEDGE routes web traffic to the server handoff."""
 
 import argparse
 import concurrent.futures
@@ -19,6 +19,7 @@ import subprocess
 import tempfile
 import threading
 import time
+from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -26,9 +27,16 @@ from pathlib import Path
 HOST = "127.0.0.1"
 PROJECT = Path(__file__).resolve().parents[1]
 TLS = PROJECT / "examples" / "tls"
-ORIGIN_TLS = PROJECT / "deps" / "src" / "tau_tide" / "tau_proxy" / "tests" / "hysteria2" / "data"
+ORIGIN_TLS = PROJECT / "edge" / "tests" / "data" / "rotated"
 WEB = ("http", "https")
 WEB_PATH = "/echo/bytes?value=123"
+
+
+@dataclass(frozen=True)
+class Programs:
+    gateway: Path
+    server: Path
+    client: Path
 
 
 class Echo(socketserver.BaseRequestHandler):
@@ -108,13 +116,13 @@ def ports(network):
         return result
 
 
-def configure(root, edge_server, network, service, failure, mux, relay):
+def configure(root, port_server, network, service, failure, mux, relay):
     endpoint, published, spare = ports(network)
     if relay:
         relay.endpoint = endpoint
     dial = relay.server_address[1] if relay else endpoint
     requested = spare if failure == "port" else published
-    handoff = spare if edge_server and network in WEB else published
+    handoff = spare if port_server and network in WEB else published
     server_name = "wrong.invalid" if failure == "hostname" else "localhost"
     for name in ("example.pem", "example.key", "example-ca.pem"):
         shutil.copyfile(TLS / name, root / name)
@@ -125,26 +133,24 @@ def configure(root, edge_server, network, service, failure, mux, relay):
         key = secrets.token_hex(32) if role == "client" and failure == "token" else token
         (root / f"{role}.token").write_text(key + "\n", encoding="ascii")
 
-    edge_role = "server" if edge_server else "client"
-    peer_role = "client" if edge_server else "server"
-    services = '"gateway", "tunnel"' if edge_server and network in WEB else '"tunnel"'
-    edge = f"""
+    port_role = "server" if port_server else "client"
+    peer_role = "client" if port_server else "server"
+    settings = f"""
 [node]
 id = "interop"
-services = [{services}]
 [[tunnel]]
 tag = "echo"
 protocol = "frp"
-role = "{edge_role}"
+role = "{port_role}"
 network = "{network}"
-endpoint = "{HOST}:{endpoint if edge_server else dial}"
-local = "{HOST}:{handoff if edge_server else service}"
-token_file = "{edge_role}.token"
+endpoint = "{HOST}:{endpoint if port_server else dial}"
+local = "{HOST}:{handoff if port_server else service}"
+token_file = "{port_role}.token"
 """
     if network in WEB:
-        edge += 'domain = "localhost"\n'
+        settings += 'domain = "localhost"\n'
     if mux:
-        edge += 'tcp_mux = true\n'
+        settings += 'tcp_mux = true\n'
     frp = f"""
 auth.method = "token"
 auth.tokenSource.type = "file"
@@ -157,8 +163,8 @@ log.disablePrintColor = true
     # Exercise the official default, including the absence of application-level heartbeats.
     if not mux:
         frp += 'transport.tcpMux = false\n'
-    if edge_server:
-        edge += """
+    if port_server:
+        settings += """
 certificate_path = "example.pem"
 key_path = "example.key"
 """
@@ -189,17 +195,20 @@ transport.useCompression = {str(failure == "useCompression").lower()}
             domain = "wrong.invalid" if failure == "domain" else "localhost"
             frp += f'customDomains = ["{domain}"]\n'
             gateway = "reverse_proxy" if network == "http" else "tls_passthrough"
-            edge += f"""
+            (root / "gateway.toml").write_text(f"""
+[node]
+id = "web-ingress"
+services = ["gateway"]
 [[inbound]]
 tag = "web"
 type = "{gateway}"
 listen = "{HOST}:{published}"
 routes = [{{ host = "localhost", target = "{HOST}:{handoff}" }}]
-"""
+""", encoding="utf-8")
         else:
             frp += f"remotePort = {requested}\n"
     else:
-        edge += f"""
+        settings += f"""
 server_name = "{server_name}"
 ca_file = "example-ca.pem"
 """
@@ -214,18 +223,18 @@ transport.tls.keyFile = "example.key"
         if network in WEB:
             frp += f"vhost{network.upper()}Port = {published}\n"
         else:
-            edge += f"remote_port = {requested}\n"
+            settings += f"remote_port = {requested}\n"
             frp += f"allowPorts = [{{ single = {published} }}]\n"
-    (root / f"{edge_role}.toml").write_text(edge, encoding="utf-8")
+    (root / f"{port_role}.toml").write_text(settings, encoding="utf-8")
     (root / f"{peer_role}.toml").write_text(frp, encoding="utf-8")
     return published, requested, handoff
 
 
 @contextlib.contextmanager
-def process(binary, root, role, edge):
+def process(binary, root, role, native):
     # frpc otherwise inherits a proxy even for the local control connection.
     env = {k: v for k, v in os.environ.items() if not k.lower().endswith("_proxy")}
-    command = [binary, "run"] if edge else [binary]
+    command = [binary, "run"] if native else [binary]
     with (root / f"{role}.log").open("wb") as log:
         proc = subprocess.Popen([*command, "-c", f"{role}.toml"], cwd=root, env=env,
                                 stdout=log, stderr=subprocess.STDOUT)
@@ -240,7 +249,7 @@ def process(binary, root, role, edge):
             proc.kill()
             proc.wait()
             raise
-    if proc.returncode and (edge or proc.returncode != -signal.SIGTERM):
+    if proc.returncode and (native or proc.returncode != -signal.SIGTERM):
         raise RuntimeError(f"{binary.name} exited with code {proc.returncode}")
 
 
@@ -317,7 +326,7 @@ def interrupt_mux(port, echo, relay):
 
 
 def check_capacity(port):
-    # Only the tauEDGE server controls visitor admission. Keep 128 distinct
+    # Only the tauPORT server controls visitor admission. Keep 128 distinct
     # requests live and prove the rejected 129th cannot displace a working one.
     with contextlib.ExitStack() as stack:
         streams = []
@@ -358,10 +367,10 @@ def descriptors(node):
     return sum(line.startswith("f") and line[1:].isdigit() for line in files.splitlines())
 
 
-def stress_mux(root, port, echo, relay, registered, listener, dialer, edge_server, rounds):
-    node = listener if edge_server else dialer
+def stress_mux(root, port, echo, relay, registered, listener, dialer, port_server, rounds):
+    node = listener if port_server else dialer
     baseline = descriptors(node)
-    if edge_server:
+    if port_server:
         echo.resume.set()
         check_capacity(port)
     for cycle in range(1, rounds + 1):
@@ -391,7 +400,7 @@ def stress_mux(root, port, echo, relay, registered, listener, dialer, edge_serve
             pass
         with socket.create_connection((HOST, port), timeout=5) as fresh:
             exchange_tcp(fresh, b"after outage")
-    print(f"PASS tauedge {'server' if edge_server else 'client'}: {rounds} reconnects, "
+    print(f"PASS tauport-{'server' if port_server else 'client'}: {rounds} reconnects, "
           "descriptor recovery and silent transport loss", flush=True)
 
 
@@ -458,12 +467,12 @@ def denied_web(network, port, domain):
         raise RuntimeError(f"unexpected response to a rejected web request: {status}")
 
 
-def web_echo(echo, edge_server, network, published, handoff):
+def web_echo(echo, port_server, network, published, handoff):
     denied_web(network, published, "wrong.invalid")
     if echo.received.wait(0.1):
         raise RuntimeError("unexpected Host or SNI reached the origin")
     # Gateway reverse_proxy rewrites Host to the selected target. frps HTTP and TLS passthrough preserve it.
-    host = f"{HOST}:{handoff}" if edge_server and network == "http" else f"localhost:{published}"
+    host = f"{HOST}:{handoff}" if port_server and network == "http" else f"localhost:{published}"
     for size in (17, 32769):
         payload = secrets.token_bytes(size)
         result = web_request(network, published, "localhost", payload)
@@ -488,18 +497,22 @@ def denied(network, port):
     raise RuntimeError("traffic passed through a rejected registration")
 
 
-def run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay):
-    published, requested, handoff = configure(root, edge_server, network, echo.server_address[1], failure, mux, relay)
-    server = binary if edge_server else frp / "frps"
-    client = frp / "frpc" if edge_server else binary
-    with process(server, root, "server", edge_server) as listener:
-        wait_log(root, "server", "echo: started reverse tunnel" if edge_server else "frps tcp listen on", listener)
-        with process(client, root, "client", not edge_server) as dialer:
-            registered = "start proxy success" if edge_server else f"frp {network} service registered"
+def run_pair(programs, frp, root, echo, port_server, network, failure, mux, relay):
+    published, requested, handoff = configure(root, port_server, network, echo.server_address[1], failure, mux, relay)
+    server = programs.server if port_server else frp / "frps"
+    client = frp / "frpc" if port_server else programs.client
+    with contextlib.ExitStack() as stack:
+        listener = stack.enter_context(process(server, root, "server", port_server))
+        wait_log(root, "server", "echo: started reverse tunnel" if port_server else "frps tcp listen on", listener)
+        if port_server and network in WEB:
+            gateway = stack.enter_context(process(programs.gateway, root, "gateway", True))
+            wait_log(root, "gateway", "inbound listening on", listener, gateway)
+        with process(client, root, "client", not port_server) as dialer:
+            registered = "start proxy success" if port_server else f"frp {network} service registered"
             if not failure:
                 wait_log(root, "client", registered, listener, dialer)
                 if relay and relay.rounds:
-                    stress_mux(root, published, echo, relay, registered, listener, dialer, edge_server, relay.rounds)
+                    stress_mux(root, published, echo, relay, registered, listener, dialer, port_server, relay.rounds)
                 elif relay:
                     interrupt_mux(published, echo, relay)
                     wait_log(root, "client", registered, listener, dialer, count=2)
@@ -516,12 +529,12 @@ def run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay)
                     if (root / "client.log").read_text(errors="replace").count(registered) != 1:
                         raise RuntimeError("the client registered again instead of keeping the session alive")
                 elif network in WEB:
-                    web_echo(echo, edge_server, network, published, handoff)
+                    web_echo(echo, port_server, network, published, handoff)
                 else:
                     concurrent_echo(network, published, mux)
             else:
                 # A silent port alone is insufficient evidence that an invalid registration was attempted.
-                if edge_server:
+                if port_server:
                     errors = {"hostname": "certificate", "CA": "certificate", "token": "connect to server error"}
                     marker = errors.get(failure, "proxy not permitted")
                     wait_log(root, "client", marker, listener, dialer)
@@ -554,7 +567,7 @@ def serve(server):
         worker.join()
 
 
-def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=False, interrupt=False, rounds=0):
+def exercise(programs, frp, port_server, network, failure, mux=False, keepalive=False, interrupt=False, rounds=0):
     if network in WEB:
         service, handler = ThreadingHTTPServer, EchoWeb
     elif network == "udp":
@@ -581,7 +594,7 @@ def exercise(binary, frp, edge_server, network, failure, mux=False, keepalive=Fa
                     relay.rounds = rounds
                     stack.enter_context(serve(relay))
                     stack.callback(echo.resume.set)
-                run_pair(binary, frp, root, echo, edge_server, network, failure, mux, relay)
+                run_pair(programs, frp, root, echo, port_server, network, failure, mux, relay)
         except Exception:
             for log in sorted(root.glob("*.log")):
                 text = log.read_text(errors="replace")
@@ -612,7 +625,7 @@ class Stun(socketserver.BaseRequestHandler):
         sock.sendto(response, self.client_address)
 
 
-def private_case(binary, frp, root, network, edge, tcp, stun, failure):
+def private_case(programs, frp, root, network, port_role, tcp, stun, failure):
     endpoint, port, _ = ports("tcp")
     token = secrets.token_hex(32)
     secret = secrets.token_hex(32)
@@ -626,13 +639,10 @@ def private_case(binary, frp, root, network, edge, tcp, stun, failure):
             sk = visitor_key if role == "visitor" else secret
             (root / role).write_text(sk)
             local = tcp if role == "client" else port
-            use_edge = role == edge or edge == "all"
-            if use_edge:
+            use_port = role == port_role or port_role == "all"
+            if use_port:
                 text = f"""[node]
 id = "private"
-services = ["tunnel"]
-[log]
-level = "debug"
 [[tunnel]]
 protocol = "frp"
 tag = "echo"
@@ -643,7 +653,7 @@ token_file = "token"
 secret_file = "{role}"
 tcp_mux = true
 """
-                if edge == "all":
+                if port_role == "all":
                     text += 'xtcp_random_ports=true\n'
                 if role == "server" or (role == "client" and network == "xtcp"):
                     text += 'certificate_path="example.pem"\nkey_path="example.key"\n'
@@ -651,7 +661,7 @@ tcp_mux = true
                     text += f'local="{HOST}:{local}"\nca_file="example-ca.pem"\nserver_name="localhost"\n'
                     if network == "xtcp":
                         text += f'bind="{HOST}"\nallow=["{HOST}"]\nstun=["{HOST}:{stun[0]}","{HOST}:{stun[1]}"]\n'
-                        if role == "visitor" and edge != "all":
+                        if role == "visitor" and port_role != "all":
                             text += 'xtcp_native_tls=true\nfallback="backup"\n'
             else:
                 text = f"""auth.method = "token"
@@ -684,7 +694,7 @@ secretKey = "{sk}"
 localIP = "{HOST}"
 localPort = {tcp}
 """
-                        if edge == "visitor" and network == "xtcp":
+                        if port_role == "visitor" and network == "xtcp":
                             text += f"""[[proxies]]
 name = "backup"
 type = "stcp"
@@ -704,12 +714,15 @@ bindPort = {port}
                         if network == "xtcp":
                             text += 'protocol = "quic"\n'
             (root / f"{role}.toml").write_text(text)
-            executable = binary if use_edge else frp / ("frps" if role == "server" else "frpc")
-            peers.append(stack.enter_context(process(executable, root, role, use_edge)))
+            if use_port:
+                executable = programs.server if role == "server" else programs.client
+            else:
+                executable = frp / ("frps" if role == "server" else "frpc")
+            peers.append(stack.enter_context(process(executable, root, role, use_port)))
             if role == "server":
-                wait_log(root, role, "started reverse tunnel" if use_edge else "frps started", *peers)
+                wait_log(root, role, "started reverse tunnel" if use_port else "frps started", *peers)
             if role == "client":
-                wait_log(root, role, "service registered" if use_edge else "start proxy success", *peers)
+                wait_log(root, role, "service registered" if use_port else "start proxy success", *peers)
         time.sleep(.45)
         assert all(p.poll() is None for p in peers)
         with socket.create_connection((HOST, port), timeout=18) as visitor:
@@ -721,19 +734,16 @@ bindPort = {port}
                     pass
             else:
                 exchange_tcp(visitor, secrets.token_bytes(32768))
-        if edge == "all":
-            assert "negotiated random ports as sender" in (root / "visitor.log").read_text()
-            assert "negotiated random ports as receiver" in (root / "client.log").read_text()
-        if network == "xtcp" and edge == "visitor":
+        if network == "xtcp" and port_role == "visitor":
             log = (root / "visitor.log").read_text()
             assert ("direct path timed out" in log) == (failure in ("timeout", "stun"))
             assert ("no STUN response" in log) == (failure == "stun")
             if not failure:
-                assert "punched UDP path" in log
-    print("PASS", network, edge, failure or "transfer", flush=True)
+                assert "authenticating STCP fallback" not in log
+    print("PASS", network, port_role, failure or "transfer", flush=True)
 
 
-def private_cases(binary, frp):
+def private_cases(programs, frp):
     with contextlib.ExitStack() as stack:
         echo = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Echo))
         echo.resume, echo.keepalive, echo.received = None, False, threading.Event()
@@ -744,25 +754,32 @@ def private_cases(binary, frp):
         for i, server in enumerate(servers):
             server.other = stun[1-i]
         for service in [echo, *servers]:
-            threading.Thread(target=service.serve_forever, daemon=True).start()
+            stack.enter_context(serve(service))
         for network in ("stcp", "xtcp"):
             roles = ["server", "client", "visitor"]
             if network == "xtcp":
                 roles.append("all")
-            for edge in roles:
-                cases = [None, "secret"] if edge == "visitor" else [None]
-                if edge == "visitor" and network == "xtcp":
+            for port_role in roles:
+                cases = [None, "secret"] if port_role == "visitor" else [None]
+                if port_role == "visitor" and network == "xtcp":
                     cases += ["timeout", "stun"]
                 for failure in cases:
                     for server in servers:
                         server.visitor = None
-                        server.remap = blackhole.getsockname()[1] if edge == "all" and server == servers[1] else None
+                        server.remap = blackhole.getsockname()[1] if port_role == "all" and server == servers[1] else None
                         server.blackhole = blackhole.getsockname()[1] if failure == "timeout" else None
                     with tempfile.TemporaryDirectory() as directory:
                         root = Path(directory)
                         try:
                             observers = [blackhole.getsockname()[1]] * 2 if failure == "stun" else stun
-                            private_case(binary, frp, root, network, edge, echo.server_address[1], observers, failure)
+                            echo.received.clear()
+                            private_case(programs, frp, root, network, port_role, echo.server_address[1], observers, failure)
+                            assert echo.received.is_set() == (failure != "secret")
+                            if port_role == "all":
+                                # Both peers opted in and have no fallback. Require both the
+                                # changed mapping and the successful 32 KiB echo above.
+                                assert servers[1].visitor is not None
+                                assert servers[1].visitor != servers[1].remap
                         except BaseException:
                             for file in root.glob("*.log"):
                                 print(file.name, file.read_text(errors="replace")[-1500:])
@@ -773,57 +790,60 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("tauedge", type=Path)
     parser.add_argument("frp_dir", type=Path)
+    parser.add_argument("--server", type=Path, required=True, help="standalone tauport-server")
+    parser.add_argument("--client", type=Path, required=True, help="standalone tauport-client")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--stress", type=int, metavar="N", help="exercise capacity, N reconnects and silent loss")
     mode.add_argument("--keepalive", action="store_true", help="run only the 95-second idle multiplexing checks")
     mode.add_argument("--private", action="store_true")
     args = parser.parse_args()
-    binary = args.tauedge.resolve(strict=True)
+    programs = Programs(args.tauedge.resolve(strict=True), args.server.resolve(strict=True),
+                        args.client.resolve(strict=True))
     frp = args.frp_dir.resolve(strict=True)
     if args.private:
-        return private_cases(binary, frp)
+        return private_cases(programs, frp)
     if args.stress is not None:
         if args.stress < 1:
             parser.error("--stress must be positive")
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            cases = [pool.submit(exercise, binary, frp, server, "tcp", None, mux=True,
+            cases = [pool.submit(exercise, programs, frp, server, "tcp", None, mux=True,
                                  interrupt=True, rounds=args.stress) for server in (False, True)]
             for case in cases:
                 case.result()
         return
     if args.keepalive:
         with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            cases = [pool.submit(exercise, binary, frp, server, "tcp", None, mux=True, keepalive=True)
+            cases = [pool.submit(exercise, programs, frp, server, "tcp", None, mux=True, keepalive=True)
                      for server in (False, True)]
             for case in cases:
                 case.result()
         print("PASS both yamux sessions kept their original streams and accepted new work after 95 seconds idle")
         return
-    for edge_server in (False, True):
-        direction = "frpc -> tauedge" if edge_server else "tauedge -> frps"
+    for port_server in (False, True):
+        direction = "frpc -> tauport-server" if port_server else "tauport-client -> frps"
         for network in ("tcp", "udp", *WEB):
-            exercise(binary, frp, edge_server, network, None, mux=True)
+            exercise(programs, frp, port_server, network, None, mux=True)
             print(f"PASS {direction} {network}: default frp TCP multiplexing")
-        exercise(binary, frp, edge_server, "tcp", None, mux=True, interrupt=True)
+        exercise(programs, frp, port_server, "tcp", None, mux=True, interrupt=True)
         print(f"PASS {direction} tcp: isolated backpressure and re-registered after shared transport loss")
-        exercise(binary, frp, edge_server, "tcp", "token", mux=True)
+        exercise(programs, frp, port_server, "tcp", "token", mux=True)
         print(f"PASS {direction} tcp: rejected invalid token with multiplexing")
         for network in ("tcp", "udp"):
             cases = [None, "hostname", "CA", "token", "port"]
-            if edge_server:
+            if port_server:
                 cases.extend(["useEncryption", "useCompression", "server bandwidth limit"])
             for failure in cases:
-                exercise(binary, frp, edge_server, network, failure)
+                exercise(programs, frp, port_server, network, failure)
                 result = f"rejected {failure}" if failure else "concurrent echoes"
                 print(f"PASS {direction} {network}: {result}")
         for network in WEB:
-            exercise(binary, frp, edge_server, network, None)
+            exercise(programs, frp, port_server, network, None)
             print(f"PASS {direction} {network}: routed origin, preserved body and rejected unmatched domain")
-            if edge_server:
-                exercise(binary, frp, edge_server, network, "domain")
+            if port_server:
+                exercise(programs, frp, port_server, network, "domain")
                 print(f"PASS {direction} {network}: rejected unauthorized custom domain")
                 if network == "http":
-                    exercise(binary, frp, edge_server, network, "http auth")
+                    exercise(programs, frp, port_server, network, "http auth")
                     print(f"PASS {direction} {network}: rejected unsupported HTTP authentication")
 
 

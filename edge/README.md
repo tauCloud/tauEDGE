@@ -43,7 +43,7 @@ a proxy needs both services. `direct`, `block`, `selector` and `urltest` are sha
 requires the original `roles` field and infers services from the configuration. `tauedge check` reports
 the resulting list. `libtauedge` uses an attached TUN descriptor. Gateway listeners, reverse tunnels,
 VPN responders, account limits, persistent accounting, backend sync and local management require the CLI.
-Use `xmake f --gateway_only=y -m debug -o build-gateway -y` for a smaller build. It includes shared
+The default [gateway build](../docs/COMPONENTS.md) includes shared
 address parsing, interface binding, routing, DNS, Gateway, backend sync, accounting and local management.
 Proxy protocols, TUN devices, the userspace stack, reverse tunnels, SDK, credential generators and VPN
 library are omitted. The binary rejects disabled services even when reading legacy role-based configurations.

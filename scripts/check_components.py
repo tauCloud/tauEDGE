@@ -32,12 +32,21 @@ def verify(deps):
         raise ValueError("stale component packages")
     if set(manifest["components"]) != {"tau_tun", "tau_port", "tau_tide", "tau_wave"}:
         raise ValueError("incomplete component manifest")
-    for name, entry in manifest["components"].items():
+    profile = (src / "PROFILE").read_text()
+    if profile not in ("gateway", "all"):
+        raise ValueError("unknown component profile")
+    wanted = set(manifest["components"])
+    if profile == "gateway":
+        wanted.remove("tau_port")
+    if {p.name for p in src.iterdir() if p.is_dir()} != wanted:
+        raise ValueError("component set does not match profile")
+    for name in sorted(wanted):
+        entry = manifest["components"][name]
         root = src / name
         for notice in entry["notices"]:
             if not (root / notice).is_file():
                 raise ValueError(f"missing {name}/{notice}")
-        if digest(root) != entry["sha256"]:
+        if digest(root) != entry["gateway_sha256" if profile == "gateway" else "sha256"]:
             raise ValueError(f"{name} differs from {entry['revision']}")
         print(entry["repo"], entry["revision"][:12], entry["license"])
 
@@ -56,6 +65,8 @@ def verify_release(deps, cli):
     lock, = deps.glob("*.lock")
     manifest = json.loads(lock.read_text(encoding="utf-8"))
     for name, entry in manifest["components"].items():
+        if name == "tau_port" and (deps / "src/PROFILE").read_text() == "gateway":
+            continue
         release_version(entry["repo"], deps / "src" / name)
     version = release_version("tauEDGE", deps.parent)
     if cli != f"tauedge {version}":

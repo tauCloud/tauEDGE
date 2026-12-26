@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Loopback backend, billing period and authenticated SOCKS tests. Pass the full tauedge binary."""
+"""Loopback backend, billing period and authenticated SOCKS tests. Pass the standalone tauwave binary."""
 
 import argparse
 import base64
@@ -25,7 +25,7 @@ HOST = "127.0.0.1"
 KEY = secrets.token_hex(24).encode()
 NEW_KEY = secrets.token_hex(24).encode()
 PASSWORD = secrets.token_urlsafe(24)
-PAYLOAD = b"loopback through tauEDGE"
+PAYLOAD = b"loopback through tauWAVE"
 PERIOD = 202612
 POLICY = {
     "revision": 7,
@@ -225,7 +225,7 @@ def exercise(binary, root, target, backend=None, recovering=False):
         def wait_for(test, label):
             deadline = time.monotonic() + 10
             while time.monotonic() < deadline:
-                require(proc.poll() is None, "tauedge exited before " + label)
+                require(proc.poll() is None, "tauwave exited before " + label)
                 with lock:
                     if backend and backend.failure:
                         raise backend.failure
@@ -398,9 +398,11 @@ def check_periods(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tauedge", type=Path)
-    binary = parser.parse_args().tauedge.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="tauedge-backend-") as tmp:
+    parser.add_argument("tauwave", type=Path)
+    binary = parser.parse_args().tauwave.resolve(strict=True)
+    features = subprocess.check_output([binary, "--features"], text=True, timeout=10).strip()
+    require(features == "tauwave wave tide tun", f"expected standalone WAVE, got {features}")
+    with tempfile.TemporaryDirectory(prefix="tauwave-backend-") as tmp:
         root = Path(tmp)
         (root / "token").write_bytes(KEY + b"\n")
         with serving(socketserver.TCPServer((HOST, 0), Echo)) as echo:

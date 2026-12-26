@@ -101,8 +101,10 @@ def check_edge_modules(violations: list[str]) -> None:
 
 def main() -> int:
     violations: list[str] = []
-    for name in ("tau_tun", "tau_port", "tau_wave", "tau_tide/tau_transfer",
-                 "tau_tide/tau_proxy", "tau_tide/tau_vpn"):
+    libraries = ["tau_tun", "tau_wave", "tau_tide/tau_transfer"]
+    if (COMPONENTS / "PROFILE").read_text() == "all":
+        libraries.extend(["tau_port", "tau_tide/tau_proxy", "tau_tide/tau_vpn"])
+    for name in libraries:
         library = COMPONENTS / name
         if not (library / "xmake.lua").is_file():
             violations.append(f"Missing {name}. Run xmake f -c -P deps -y and xmake build -P deps")

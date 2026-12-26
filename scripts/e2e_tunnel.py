@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the tunnel examples with independent tauedge processes and loopback TCP/UDP echo services."""
+"""Exercise the tunnel examples with independent EDGE and PORT processes and loopback TCP/UDP echo services."""
 
 import argparse
 import concurrent.futures
@@ -10,14 +10,18 @@ import shutil
 import signal
 import socket
 import socketserver
-import subprocess
+import sys
 import tempfile
 import threading
 import time
 from pathlib import Path
 
 
-HOST = "127.0.0.1"
+# python -I omits the directory of the script.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from e2e_distribution import HOST, node, programs
+sys.path.pop(0)
+
 EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
@@ -54,11 +58,15 @@ def configure(root, service_port, udp=False, frp=False, mux=False):
             listener = stack.enter_context(socket.socket(socket.AF_INET, kind))
             listener.bind((HOST, 0))
             ports[port] = listener.getsockname()[1]
-        for role in ("client", "server"):
+        for role in ("client", "server", "gateway"):
             name = f"tunnel-{role}.toml"
             example = "frp" if frp else "tunnel-udp" if udp else "tunnel"
-            data = (EXAMPLES / f"{example}-{role}.toml").read_text()
-            if frp:
+            if role == "gateway":
+                fixture = "gateway-tunnel-udp.toml" if udp else "gateway-tunnel.toml"
+            else:
+                fixture = f"{example}-{role}.toml"
+            data = (EXAMPLES / fixture).read_text()
+            if frp and role != "gateway":
                 if mux:
                     data = data.replace('protocol = "frp"', 'protocol = "frp"\ntcp_mux = true')
                 shutil.copyfile(root / "tls/example-tunnel.token", root / f"{role}.token")
@@ -71,23 +79,12 @@ def configure(root, service_port, udp=False, frp=False, mux=False):
 
 
 @contextlib.contextmanager
-def node(binary, root, role):
-    with (root / f"{role}.log").open("wb") as log:
-        proc = subprocess.Popen([binary, "run", "-c", root / f"tunnel-{role}.toml"],
-                                stdout=log, stderr=subprocess.STDOUT)
-        try:
-            yield proc
-        finally:
-            if proc.poll() is None:
-                proc.terminate()
-            try:
-                proc.wait(timeout=10)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
-                raise
-    if proc.returncode:
-        raise RuntimeError(f"{role} exited with {proc.returncode}")
+def launch(args, root, role):
+    with contextlib.ExitStack() as stack:
+        if role == "server":
+            stack.enter_context(node(args.binary, root / "tunnel-gateway.toml"))
+        executable = args.server if role == "server" else args.client
+        yield stack.enter_context(node(executable, root / f"tunnel-{role}.toml"))
 
 
 def transfer_stream(stream, size, prefix=b""):
@@ -131,10 +128,10 @@ def wait_ready(port, peers, prefix=b""):
             time.sleep(0.1)
 
 
-def test(binary, root, service_port):
+def test(args, root, service_port):
     port = configure(root, service_port)
     # Start the dialer first, as it must recover if the server is unavailable at boot.
-    with node(binary, root, "client") as client, node(binary, root, "server") as server:
+    with launch(args, root, "client") as client, launch(args, root, "server") as server:
         # Each dialer reconnects independently. Keep three proven relays open before the concurrent
         # payload phase. Only the one-byte readiness probe can retry, never the actual transfer.
         deadline = time.monotonic() + 20
@@ -164,9 +161,9 @@ def test(binary, root, service_port):
                 task.result()
 
 
-def test_frp_rotation(binary, root, service_port, mux=False):
+def test_frp_rotation(args, root, service_port, mux=False):
     port = configure(root, service_port, frp=True, mux=mux)
-    with node(binary, root, "client") as client, node(binary, root, "server") as server:
+    with launch(args, root, "client") as client, launch(args, root, "server") as server:
         wait_ready(port, (server, client))
         token = secrets.token_hex(32) + "\n"
         with socket.create_connection((HOST, port), timeout=5) as stream:
@@ -192,7 +189,7 @@ def test_frp_rotation(binary, root, service_port, mux=False):
         transfer(port, 262145)
 
 
-def test_registration(binary, root, service_port, registrations):
+def test_registration(args, root, service_port, registrations):
     with socketserver.ThreadingTCPServer((HOST, 0), TaggedEcho) as other:
         with socket.socket() as handoff:
             handoff.bind((HOST, 0))
@@ -213,10 +210,10 @@ def test_registration(binary, root, service_port, registrations):
         thread = threading.Thread(target=other.serve_forever, daemon=True)
         thread.start()
         try:
-            with node(binary, root, "server") as edge, node(binary, root, "client") as first:
-                wait_ready(public, (edge, first))
+            with launch(args, root, "server") as server, launch(args, root, "client") as first:
+                wait_ready(public, (server, first))
                 # A valid service token for "home" must not authorize "other" at the same endpoint.
-                with node(binary, root, "wrong") as wrong:
+                with launch(args, root, "wrong") as wrong:
                     for _ in range(6):
                         time.sleep(0.1)
                         if wrong.poll() is not None:
@@ -241,20 +238,20 @@ def test_registration(binary, root, service_port, registrations):
 
                     check_pinned()
                     for _ in range(registrations):
-                        with node(binary, root, "other") as registered:
-                            wait_ready(local, (edge, first, registered), b"second:")
+                        with launch(args, root, "other") as registered:
+                            wait_ready(local, (server, first, registered), b"second:")
                             check_pinned()
-                            wait_ready(public, (edge, first, registered))
+                            wait_ready(public, (server, first, registered))
                         check_pinned()
-                        wait_ready(public, (edge, first))
+                        wait_ready(public, (server, first))
         finally:
             other.shutdown()
             thread.join()
 
 
-def test_udp(binary, root, service_port):
+def test_udp(args, root, service_port):
     port = configure(root, service_port, udp=True)
-    with node(binary, root, "client") as client, node(binary, root, "server") as server, contextlib.ExitStack() as stack:
+    with launch(args, root, "client") as client, launch(args, root, "server") as server, contextlib.ExitStack() as stack:
         sockets = [stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM)) for _ in range(3)]
         for sock in sockets:
             sock.settimeout(0.4)
@@ -280,13 +277,13 @@ def test_udp(binary, root, service_port):
                     raise RuntimeError("wrong datagram boundary, contents or client mapping")
 
 
-def exercise(binary, server_type, handler, test_case):
+def exercise(args, server_type, handler, test_case):
     with tempfile.TemporaryDirectory() as temp, server_type((HOST, 0), handler) as service:
         root = Path(temp)
         thread = threading.Thread(target=service.serve_forever, daemon=True)
         thread.start()
         try:
-            test_case(binary, root, service.server_address[1])
+            test_case(args, root, service.server_address[1])
         except Exception:
             for log in root.glob("*.log"):
                 print(log.name, log.read_text(errors="replace"))
@@ -298,21 +295,20 @@ def exercise(binary, server_type, handler, test_case):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
     parser.add_argument("--registrations", type=int, default=2, help="shared listener registration cycles")
-    args = parser.parse_args()
+    args = programs(parser)
     if args.registrations < 1:
         parser.error("--registrations must be positive")
-    exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo, test)
+    exercise(args, socketserver.ThreadingTCPServer, Echo, test)
     print("PASS gateway, reverse TCP tunnel, concurrent binary streams, half-close and clean shutdown")
-    exercise(args.binary.resolve(), socketserver.UDPServer, EchoDatagram, test_udp)
+    exercise(args, socketserver.UDPServer, EchoDatagram, test_udp)
     print("PASS reverse UDP tunnel, three independent endpoint mappings and datagram boundaries")
-    exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo,
+    exercise(args, socketserver.ThreadingTCPServer, Echo,
              lambda *case: test_registration(*case, args.registrations))
     print("PASS shared TLS endpoint, per-service authorization and independent client re-registration")
-    exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo, test_frp_rotation)
+    exercise(args, socketserver.ThreadingTCPServer, Echo, test_frp_rotation)
     print("PASS frp live relay revocation, credential rotation and re-registration")
-    exercise(args.binary.resolve(), socketserver.ThreadingTCPServer, Echo,
+    exercise(args, socketserver.ThreadingTCPServer, Echo,
              lambda *case: test_frp_rotation(*case, mux=True))
     print("PASS frp multiplexed relay revocation, credential rotation and re-registration")
 

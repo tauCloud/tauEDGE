@@ -1,15 +1,20 @@
-"""Exercise the combined site and proxy sample using only loopback services."""
+"""Serve HTTPS and forward AnyTLS and Hysteria 2 to a standalone WAVE on loopback."""
+import argparse
 import concurrent.futures
 import contextlib
 import http.server
-import re
 from pathlib import Path
+import runpy
+import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import threading
 import time
+from types import SimpleNamespace
+
+
+test = SimpleNamespace(**runpy.run_path(str(Path(__file__).with_name('e2e_components.py'))))
 
 
 class Origin(http.server.BaseHTTPRequestHandler):
@@ -21,85 +26,129 @@ class Origin(http.server.BaseHTTPRequestHandler):
 
 
 @contextlib.contextmanager
-def node(path, config, port):
-    path.write_text(config)
-    with subprocess.Popen([sys.argv[1], 'run', '-c', path]) as proc:
-        try:
-            for _ in range(200):
-                assert proc.poll() is None
-                try:
-                    socket.create_connection(('127.0.0.1', port), timeout=.5).close()
-                    break
-                except ConnectionRefusedError:
-                    time.sleep(.025)
-            yield
-        finally:
-            proc.terminate()
+def node(binary, config, port):
+    with test.launch(binary, config) as proc:
+        for _ in range(200):
+            if proc.poll() is not None:
+                raise RuntimeError(f'{binary} exited before listening')
             try:
-                assert proc.wait(timeout=5) == 0
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                raise
+                socket.create_connection((test.HOST, port), timeout=.5).close()
+                break
+            except ConnectionRefusedError:
+                time.sleep(.025)
+        else:
+            raise TimeoutError(f'{binary} did not listen on {port}')
+        yield
 
 
-def main(directory, origin):
-    root = Path(__file__).resolve().parents[1] / 'examples'
-    config = (root / 'site-and-gateway.toml').read_text().replace('"tls/', f'"{root}/tls/')
-    with contextlib.ExitStack() as stack:
-        reserve = contextlib.ExitStack()
-        with reserve:
-            ports = []
-            for _ in range(5):
-                s = reserve.enter_context(socket.socket())
-                s.bind(('127.0.0.1', 0))
-                ports.append(s.getsockname()[1])
-            datagram = reserve.enter_context(socket.socket(type=socket.SOCK_DGRAM))
-            datagram.bind(('127.0.0.1', ports[0]))
-        front = ports[0]
-        mapping = dict(zip(('18443', '18444', '18445'), map(str, ports)))
-        config = re.sub(r'(?<=:)1844[345]\b', lambda m: mapping[m[0]], config)
-        config = config.replace('127.0.0.1:8080', f'127.0.0.1:{origin.server_port}')
-        stack.enter_context(node(directory / 'site.toml', config, front))
-        requests = [(['--noproxy', '*', '--cacert', str(root / 'tls/example-ca.pem'),
-                      '--resolve', f'localhost:{front}:127.0.0.1'], f'https://localhost:{front}', '/site')]
-        for protocol, port, password, tls in [
-                # Only the local test certificate lacks the proxy SNI.
-                ('anytls', ports[3], 'change-me-tcp', 'server_name="proxy.example.org"\ninsecure=true'),
-                ('hysteria2', ports[4], 'change-me-udp',
-                 f'server_name="localhost"\ncertificate_path="{root}/tls/example-ca.pem"')]:
-            config = f'''[node]
-id="{protocol}"
-roles=["client"]
+def exercise(edge, wave, directory, origin):
+    for binary, expected in ((edge, 'tauedge gateway'), (wave, 'tauwave wave tide tun')):
+        features = subprocess.check_output([binary, '--features'], text=True, timeout=10).strip()
+        if features != expected:
+            raise RuntimeError(f'expected {expected}, got {features}')
+
+    shutil.copytree(test.TLS, directory / 'tls')
+    front, site, proxy, tcp_client, udp_client = test.ports(5)
+    with socket.socket(type=socket.SOCK_DGRAM) as reserved, socket.socket(type=socket.SOCK_DGRAM) as backend:
+        reserved.bind((test.HOST, front))
+        backend.bind((test.HOST, 0))
+        quic = backend.getsockname()[1]
+
+    # The test certificate covers localhost and 127.0.0.1. The AnyTLS client
+    # sends SNI, while HTTPS connects by IP and uses the default route.
+    gateway = test.fixture(directory, 'gateway', f'''[node]
+id = "gateway"
+services = ["gateway"]
 [[inbound]]
-tag="local"
-type="mixed"
-listen="127.0.0.1:{port}"
+tag = "front"
+type = "tls_passthrough"
+listen = "127.0.0.1:{front}"
+target = "127.0.0.1:{site}"
+routes = [{{host = "localhost", target = "127.0.0.1:{proxy}"}}]
+[[inbound]]
+tag = "site"
+type = "reverse_proxy"
+listen = "127.0.0.1:{site}"
+target = "127.0.0.1:{origin}"
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+alpn = ["h2", "http/1.1"]
+[[inbound]]
+tag = "datagrams"
+type = "udp"
+listen = "127.0.0.1:{front}"
+target = "127.0.0.1:{quic}"
+''')
+    server = test.fixture(directory, 'server', f'''[node]
+id = "proxy-server"
+services = ["proxy"]
+[[inbound]]
+tag = "proxy"
+type = "anytls"
+listen = "127.0.0.1:{proxy}"
+users = [{{name = "alice", password = "change-me-tcp"}}]
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+[[inbound]]
+tag = "quic"
+type = "hysteria2"
+listen = "127.0.0.1:{quic}/udp"
+users = [{{name = "alice", password = "change-me-udp"}}]
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+''')
+    website = (['--noproxy', '*', '--cacert', str(directory / 'tls/example-ca.pem')],
+               f'https://127.0.0.1:{front}', '/site')
+
+    def check(request):
+        args, url, path = request
+        data = subprocess.check_output(['curl', '-4fsS', '--max-time', '10', *args, url + path])
+        if data != path.encode():
+            raise RuntimeError(f'unexpected response for {path}')
+
+    with node(edge, gateway, front):
+        check(website)
+        with node(wave, server, proxy), contextlib.ExitStack() as clients:
+            requests = [website]
+            for protocol, port, password in [
+                    ('anytls', tcp_client, 'change-me-tcp'), ('hysteria2', udp_client, 'change-me-udp')]:
+                config = test.fixture(directory, protocol, f'''[node]
+id = "{protocol}"
+services = ["proxy"]
+[[inbound]]
+tag = "local"
+type = "mixed"
+listen = "127.0.0.1:{port}"
 [[outbound]]
-tag="proxy"
-type="{protocol}"
-server="127.0.0.1:{front}"
-password="{password}"
+tag = "proxy"
+type = "{protocol}"
+server = "127.0.0.1:{front}"
+password = "{password}"
 [outbound.tls]
-{tls}
-'''
-            stack.enter_context(node(directory / (protocol + '.toml'), config, port))
-            requests.append((['--noproxy', '', '-x', f'socks5h://127.0.0.1:{port}'],
-                             f'http://127.0.0.1:{origin.server_port}', '/' + protocol))
-
-        def check(request):
-            args, url, path = request
-            data = subprocess.check_output(['curl', '-4fsS', '--max-time', '10', *args, url + path])
-            assert data == path.encode(), path
-
-        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            list(pool.map(check, requests))
-    print('PASS HTTPS site, AnyTLS and Hysteria 2 on one numeric port')
+server_name = "localhost"
+certificate_path = "tls/example-ca.pem"
+''')
+                clients.enter_context(node(wave, config, port))
+                requests.append((['--noproxy', '', '-x', f'socks5h://127.0.0.1:{port}'],
+                                 f'http://127.0.0.1:{origin}', '/' + protocol))
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                list(pool.map(check, requests))
+        # WAVE can stop independently without interrupting website access.
+        check(website)
+    print('PASS independent EDGE HTTPS, WAVE AnyTLS and Hysteria 2 on one numeric port')
 
 
 if __name__ == '__main__':
-    with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer(('127.0.0.1', 0), Origin) as server:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('tauedge', type=Path)
+    parser.add_argument('tauwave', type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp, http.server.ThreadingHTTPServer((test.HOST, 0), Origin) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
-            main(Path(tmp), server)
+            exercise(args.tauedge.resolve(strict=True), args.tauwave.resolve(strict=True), Path(tmp), server.server_port)
         finally:
             server.shutdown()

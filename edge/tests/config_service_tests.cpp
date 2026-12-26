@@ -83,27 +83,23 @@ services = ["gateway", "gateway", "vpn", "vnet", "tunnel", "other", ""]
     const auto problems = validate(*config);
     CHECK(has_problem(problems, "node.roles[0]"));
     CHECK(has_problem(problems, "node.services[1]", "duplicate"));
-    CHECK_FALSE(has_problem(problems, "node.services[2]"));
-    CHECK_FALSE(has_problem(problems, "node.services[3]"));
-#ifdef TAU_WITH_PORT
-    CHECK_FALSE(has_problem(problems, "node.services[4]"));
-#else
-    CHECK(has_problem(problems, "node.services[4]", "requires tauPORT"));
-#endif
+    for (int index = 2; index <= 4; ++index)
+    {
+        CHECK(has_problem(problems, "node.services[" + std::to_string(index) + "]", "unavailable"));
+    }
     CHECK(has_problem(problems, "node.services[5]", "unknown"));
     CHECK(has_problem(problems, "node.services[6]"));
 }
 
 TEST_CASE("services: empty root arrays retain their scope on export")
 {
-    auto config = parse("[node]\nid = \"empty\"\nservices = [\"proxy\", \"gateway\"]\n");
+    auto config = parse("[node]\nid = \"empty\"\nservices = [\"gateway\"]\n");
     REQUIRE(config);
     SUBCASE("no listeners")
     {
         auto& outbound = config->outbound.emplace().emplace_back();
         outbound.tag = "remote";
-        outbound.type = "http";
-        outbound.server = "localhost:8080";
+        outbound.type = "direct";
     }
     SUBCASE("explicit empty outbounds")
     {
@@ -115,7 +111,7 @@ TEST_CASE("services: empty root arrays retain their scope on export")
         config->outbound.emplace();
     }
     REQUIRE(validate(*config).empty());
-    CHECK(effective_services(*config) == std::vector<std::string>{"proxy", "gateway"});
+    CHECK(effective_services(*config) == std::vector<std::string>{"gateway"});
     auto text = to_toml(*config);
     REQUIRE(text);
     auto again = parse(*text);
@@ -159,11 +155,11 @@ server = "127.0.0.1:1080"
     config->node.roles.clear();
     config->node.services = std::vector<std::string>{"gateway", "tun"};
     problems = validate(*config);
-    CHECK(has_problem(problems, "inbound[2].type", "proxy"));
-    CHECK(has_problem(problems, "inbound[3].type", "proxy"));
-    CHECK(has_problem(problems, "outbound[0].type", "proxy"));
+    CHECK(has_problem(problems, "inbound[2].type", "unavailable"));
+    CHECK(has_problem(problems, "inbound[3].type", "unavailable"));
+    CHECK(has_problem(problems, "outbound[0].type", "unavailable"));
     config->node.services->push_back("proxy");
-    CHECK(validate(*config).empty());
+    CHECK(has_problem(validate(*config), "node.services[2]", "unavailable"));
 }
 
 TEST_CASE("services: direct, block and groups are shared by all services")
@@ -213,12 +209,12 @@ server = "localhost:8080"
     REQUIRE_FALSE(config->node.services);
     CHECK(has_problem(validate(*config), "inbound[0].type", "client"));
     config->node.roles = {"client"};
-    CHECK(validate(*config).empty());
-    CHECK(effective_services(*config) == std::vector<std::string>{"tun", "proxy"});
+    CHECK(has_problem(validate(*config), "inbound[0].type", "unavailable"));
+    CHECK(has_problem(validate(*config), "outbound[0].type", "unavailable"));
     config->node.roles.clear();
     CHECK(has_problem(validate(*config), "node.roles"));
     config->node.services = std::vector<std::string>{"tun", "proxy"};
-    CHECK(validate(*config).empty());
+    CHECK(has_problem(validate(*config), "node.services[0]", "unavailable"));
 }
 
 TEST_CASE("services: forwarding requires a fixed destination and matching listen transport")
@@ -292,7 +288,7 @@ target = "example.org:80"
     };
     const auto config = parse_sources(sources);
     REQUIRE_FALSE(config);
-    CHECK(has_problem(config.error(), "inbound[0].type", "proxy"));
+    CHECK(has_problem(config.error(), "inbound[0].type", "unavailable"));
     CHECK(has_problem(config.error(), "inbound[0].target"));
     for (const auto& problem : config.error())
     {
@@ -300,7 +296,7 @@ target = "example.org:80"
     }
 }
 
-TEST_CASE("services: reject an obvious direct forwarding loop but allow a remote proxy's loopback")
+TEST_CASE("services: reject a direct forwarding loop and unavailable proxy override")
 {
     auto config = parse(gateway);
     REQUIRE(config);
@@ -316,5 +312,5 @@ TEST_CASE("services: reject an obvious direct forwarding loop but allow a remote
     proxy.tag = "remote";
     proxy.type = "socks";
     proxy.server = "192.0.2.1:1080";
-    CHECK(validate(*config).empty());
+    CHECK(has_problem(validate(*config), "outbound[0].type", "unavailable"));
 }

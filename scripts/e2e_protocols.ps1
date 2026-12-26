@@ -1,7 +1,7 @@
 # End-to-end test of the protocol servers and clients on Windows (Linux and macOS: scripts/e2e_protocols.sh). No
 # administrator rights needed.
 #
-#   pwsh scripts/e2e_protocols.ps1 -Tauedge path\to\tauedge.exe
+#   pwsh scripts/e2e_protocols.ps1 -Tauedge path\to\tauwave.exe
 #
 # For each of anytls, vless (over TLS) and hysteria2 it runs two nodes with `tauedge run`:
 #   - a server: the protocol inbound on 127.0.0.1 (a port the system picks, read from the log) with the test
@@ -112,7 +112,7 @@ function Start-Node([string] $Name, [string] $Config)
     for ($i = 0; $i -lt 50 -and -not $process; $i++)
     {
         $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($shell.Id)" |
-            Where-Object { $_.Name -eq 'tauedge.exe' } | Select-Object -First 1
+            Where-Object { $_.Name -eq [IO.Path]::GetFileName($Tauedge) } | Select-Object -First 1
         if ($child)
         {
             $process = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
@@ -155,7 +155,7 @@ function Stop-Node($Node)
     }
     $Node.Process.WaitForExit() # flushes the exit code
     if ($Node.Process.ExitCode -ne 0) { Fail "$($Node.Name) exited with status $($Node.Process.ExitCode) after Ctrl-C" }
-    if (-not (Select-String -Path $Node.Log -Pattern 'tauedge stopped' -Quiet)) { Fail "$($Node.Name) did not log its shutdown" }
+    if (-not (Select-String -Path $Node.Log -Pattern 'tauwave stopped' -Quiet)) { Fail "$($Node.Name) did not log its shutdown" }
 }
 
 # curl through proxy $Proxy to $Url, three attempts; checks the trace answered.

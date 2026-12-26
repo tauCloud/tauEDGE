@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check offline billing-period archive and restore with a real, local-only SOCKS node and the tauedge CLI."""
+"""Check offline billing-period archive and restore with a real, local-only SOCKS node and the tauwave CLI."""
 
 import argparse
 import base64
@@ -323,13 +323,15 @@ def history(binary, root, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tauedge", type=Path)
+    parser.add_argument("tauwave", type=Path)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--history", action="store_true", help="exercise 36 periods and restore in shuffled order")
     mode.add_argument("--small-tmpfs", type=Path, help="private Linux tmpfs mount of at most 1 MiB")
     args = parser.parse_args()
-    binary = args.tauedge.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="tauedge-archive-", dir=args.small_tmpfs) as tmp:
+    binary = args.tauwave.resolve(strict=True)
+    features = subprocess.check_output([binary, "--features"], text=True, timeout=10).strip()
+    require(features == "tauwave wave tide tun", f"expected standalone WAVE, got {features}")
+    with tempfile.TemporaryDirectory(prefix="tauwave-archive-", dir=args.small_tmpfs) as tmp:
         with socketserver.ThreadingTCPServer((test.HOST, 0), test.Echo) as echo:
             echo.daemon_threads = True
             thread = threading.Thread(target=echo.serve_forever, args=(0.05,), daemon=True)

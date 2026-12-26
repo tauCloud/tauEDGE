@@ -123,6 +123,8 @@ struct request_policy
     session_meta session;
     std::string host;
     std::shared_ptr<const pace::crypto::trust_store> trust;
+    std::shared_ptr<const pace::crypto::credentials> upstream_identity;
+    std::uint64_t upstream_generation;
     std::string alt_svc;
     std::optional<std::size_t> upload_limit;
     std::size_t download_limit;
@@ -190,6 +192,12 @@ struct request_policy
 
     pace::task<pace::any_stream> connect(const pace::gateway::upstream_target& upstream)
     {
+        if (upstream_identity
+            && (!upstream.secure || !iequals(upstream.host, session.destination.host)
+                || upstream.port != session.destination.port))
+        {
+            throw std::invalid_argument("reverse_proxy: unexpected peer origin");
+        }
         detail::owned_stream transport(co_await dial(&session_handler::connect_stream));
         if (!upstream.secure)
         {
@@ -197,6 +205,7 @@ struct request_policy
         }
         pace::tls::config tls;
         tls.trust = trust;
+        tls.identity = upstream_identity;
         tls.alpn = {upstream.protocol == pace::gateway::upstream_protocol::http2 ? "h2" : "http/1.1"};
         pace::tls::stream secured(std::move(transport), std::move(tls), pace::tls::role::client);
         co_await secured.handshake(upstream.host);
@@ -227,8 +236,9 @@ struct request_policy
             if (scope)
             {
                 route.reuse_scope = std::format(
-                    "{}:{}:{}:{}",
+                    "{}:{}:{}:{}:{}",
                     session.connection_id,
+                    upstream_generation,
                     scope->generation,
                     origin ? origin->site_version : 0,
                     host
@@ -398,6 +408,11 @@ void http_publisher::publish(reverse_proxy_options options) noexcept
 {
     // PACE keeps worker state for each used service until the listening context stops.
     // Keep unchanged services across reloads. The new generation still gets fresh transports.
+    // A reload can rotate a PEM in place without changing the route generation.
+    if (options_.upstream_identity || options.upstream_identity || options_.trust || options.trust)
+    {
+        ++upstream_generation_;
+    }
     auto retain = [](http_destination& next, const http_destination& prior)
     {
         if (next.proxy && prior.proxy && next.protocol == prior.protocol && next.address == prior.address)
@@ -428,11 +443,11 @@ void http_publisher::publish(reverse_proxy_options options) noexcept
 pace::http::handler http_publisher::requests(const pace::tcp::endpoint& peer)
 {
     const target source{detail::unmap_ipv4(peer.address), peer.port};
-    return [this, source, connection = next_connection_id()](
+    return [this, source, connection = next_connection_id(), client_trust = options_.client_trust](
                pace::http::request request,
                pace::http::body_reader& input,
                pace::http::body_writer& output
-           ) { return dispatch(std::move(request), source, connection, input, output); };
+           ) { return dispatch(std::move(request), source, connection, client_trust, input, output); };
 }
 
 const http_destination* http_publisher::match(std::string_view host, std::string_view path) const
@@ -455,6 +470,7 @@ pace::task<void> http_publisher::dispatch(
     pace::http::request request,
     target source,
     std::uint64_t connection,
+    std::shared_ptr<const pace::crypto::trust_store> client_trust,
     pace::http::body_reader& input,
     pace::http::body_writer& output
 )
@@ -473,6 +489,13 @@ pace::task<void> http_publisher::dispatch(
             co_await output.write(bytes);
         }
     };
+    // An open HTTP/1.1 or HTTP/2 connection cannot inherit a new peer policy.
+    // Require a fresh TLS handshake before serving even a static file or cache hit.
+    if (client_trust != options_.client_trust)
+    {
+        co_await reply(pace::http::text("Peer trust changed, reconnect\n", 403));
+        co_return;
+    }
     if (iequals(request.method, "CONNECT") || !request.connect_protocol.empty())
     {
         co_await reply(pace::http::text("Method Not Allowed\n", 405));
@@ -563,6 +586,8 @@ pace::task<void> http_publisher::dispatch(
          .connection_id = connection},
         std::move(*host),
         options_.trust,
+        options_.upstream_identity,
+        upstream_generation_,
         options_.alt_svc,
         options_.max_request_bytes,
         limit,
@@ -616,6 +641,24 @@ pace::task<void> http_publisher::dispatch(
 
 void prepare(reverse_proxy_options& options)
 {
+    if (options.client_trust && (!options.credentials || options.quic || !options.alt_svc.empty()))
+    {
+        throw std::invalid_argument("reverse_proxy: client authentication requires a dedicated TLS TCP listener");
+    }
+    if (options.upstream_identity)
+    {
+        if (!options.trust || options.quic || !options.alt_svc.empty()
+            || options.routes.size() + options.fallback.has_value() != 1)
+        {
+            throw std::invalid_argument("reverse_proxy: client identity requires one trusted TLS origin");
+        }
+        const auto& peer = options.fallback ? *options.fallback : options.routes.front().destination;
+        if (peer.files || !peer.tunnels.empty()
+            || (peer.protocol != detail::backend_protocol::https && peer.protocol != detail::backend_protocol::h2))
+        {
+            throw std::invalid_argument("reverse_proxy: client identity requires an HTTPS or h2 origin");
+        }
+    }
     if (options.h2c && (options.quic || options.credentials))
     {
         throw std::invalid_argument("reverse_proxy: h2c requires cleartext TCP");

@@ -108,6 +108,11 @@ private:
         }
         pace::tls::config tls;
         tls.identity = options_.credentials;
+        if (options_.client_trust)
+        {
+            tls.trust = options_.client_trust;
+            tls.client_auth = pace::tls::client_authentication::require;
+        }
         tls.alpn = options_.alpn;
         const bool allow_http1 = std::ranges::find(tls.alpn, "http/1.1") != tls.alpn.end();
         auto secured = co_await pace::with_deadline(

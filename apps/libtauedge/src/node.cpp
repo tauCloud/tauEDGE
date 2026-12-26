@@ -152,7 +152,12 @@ result<std::unique_ptr<node>> node::create(std::string_view toml)
         {
             problems.push_back({"node.services", "gateway listeners require the tauedge executable"});
         }
-        if (parsed->tunnel || (services && std::ranges::find(*services, "tunnel") != services->end()))
+        if (
+#ifdef TAU_PORT_CONFIG
+            parsed->tunnel ||
+#endif
+            (services && std::ranges::find(*services, "tunnel") != services->end())
+        )
         {
             problems.push_back({"tunnel", "reverse tunnels require the tauedge executable"});
         }

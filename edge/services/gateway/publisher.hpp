@@ -28,11 +28,13 @@ private:
         pace::http::request request,
         target source,
         std::uint64_t connection,
+        std::shared_ptr<const pace::crypto::trust_store> client_trust,
         pace::http::body_reader& input,
         pace::http::body_writer& output
     );
     std::string tag_;
     session_handler& handler_;
     site_statistics counters_;
+    std::uint64_t upstream_generation_ = 0;
 };
 } // namespace tau::edge::services::gateway

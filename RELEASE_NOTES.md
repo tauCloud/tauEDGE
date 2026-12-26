@@ -1,51 +1,40 @@
-# tauEDGE 0.1.0 Alpha 3
+# tauEDGE 0.1.0 Alpha 4
 
-This testing preview adds authenticated site distribution, cross-node virtual networks and independent deployments. It uses PACE 1.3.4 and the first alpha of the four tauCloud libraries.
+**Breaking deployment change.** The desktop executable serves websites, reverse proxies and TCP/UDP forwarding. It reports `tauedge gateway` with `--features`. Proxy and VPN access now run in [tauWAVE](https://github.com/tauCloud/tauWAVE/releases/tag/v0.1.0-alpha.2), and reverse tunnels in [tauPORT](https://github.com/tauCloud/tauPORT/releases/tag/v0.1.0-alpha.2). The gateway does not start these services or a TUN device. Its build still uses shared WAVE host code, FIN address and routing utilities, and TIDE transport interfaces.
 
-## Changes since Alpha 2
+## Before upgrading
 
-- [Site distribution](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.3/docs/DISTRIBUTION.md) lets a gateway serve local content and forward requests to authenticated origins. The optional directory tracks leases, health, load and region. Explicitly public responses can be cached with per-object invalidation. Authorization runs before cache lookup.
-- [VNet federation](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.3/docs/NETWORKS.md) connects authorized devices on the same account across sites, including distinct IPv4 subnets. Web publication and device access require separate grants.
-- [Deployment profiles](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.3/docs/COMPONENTS.md) support the full CLI, a smaller gateway, and either profile with or without embedded tunnels. EDGE can forward to independent tauPORT and tauWAVE processes while hosting websites.
-- Fixed a Linux stack overflow during sustained configuration reloads. Failed listeners can restart and report their status. XTCP visitors can fall back to STCP when STUN is unavailable.
-- On desktop macOS, the VLESS and AnyTLS listeners request larger TCP send queues. Adaptive download buffers can grow to 192 KiB for VLESS, 256 KiB including framing for AnyTLS and 128 KiB for Hysteria 2. This can increase memory usage on busy nodes. Release builds on this platform also use link-time optimization for PACE.
+Keep the original executable, configuration, leases and ledger until the new services have passed your deployment checks. Split mixed configurations using the [migration guide](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.4/docs/COMPONENTS.md).
 
-## Upgrade and try it
+- [EDGE and WAVE](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.4/docs/WEB.md) can share a TCP endpoint via SNI. Allocate distinct UDP addresses or ports for HTTP/3 and Hysteria 2.
+- [EDGE and PORT](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.4/docs/DISTRIBUTION.md) exchange traffic over local listeners. Route changes are explicit. PORT's in-memory directory, automatic origin selection and per-object invalidation do not cross the process boundary. Keep Alpha 3 if you rely on these features.
+- Direct HTTPS and HTTP/2 origins can require mutual TLS. Use a dedicated client CA per trust group. Ordinary HTTP and raw TCP/UDP forwarding retain the configured transport. A gateway compiled with `--tide=y` can also dial a verified AnyTLS server.
+- The C ABI for WAVE clients remains available in a separate SDK build. Native OS IKEv2 compatibility is still being tested.
 
-Back up configuration and device, lease and usage state before testing. Verify the download against `SHA256SUMS`, then extract the archive. Use `.\tauedge.exe` on Windows.
+## Try the gateway
+
+Verify the ZIP against `SHA256SUMS` and extract it. The loopback example forwards to TCP 8080 and UDP 51820 on this host. Supply your own targets. On Windows use `.\tauedge.exe`.
 
 ```sh
 ./tauedge --version
+./tauedge --features
 ./tauedge check -c examples/gateway.toml
 ./tauedge run -c examples/gateway.toml
 ```
 
-The sample listens on loopback. Supply TCP 8080 and UDP 51820 targets. Check existing deployments with `tauedge check -c` before replacing a running node. Wildcard listeners accept IPv4 and IPv6 by default. Never use example credentials in production.
+The source ZIP includes the gateway source subset and notices. From a Git checkout, run `xmake f -c -P deps -y`, `xmake build -P deps -y` and `python3 -I scripts/check_components.py` before building. The package lock pins Alpha 2 components. The build uses PACE 1.3.4.
 
 ## Loopback downloads
 
-Median aggregate MiB/s on one Apple silicon Mac, using sing-box 1.14.8 as the client.
-The published Alpha 2 binary and local Alpha 3 release build alternated order over four rounds.
-Each cell covers 20 downloads, each 256 MiB for VLESS and AnyTLS or 64 MiB for Hysteria 2.
-Run the script with `--baseline /path/to/alpha2 --rounds 4 --runs 5`. These measurements describe this host and workload. Network throughput can differ.
+[Raw measurements](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.4/docs/benchmarks/alpha4-wave-macos-arm64.txt) compare the Alpha 3 proxy with the standalone WAVE Alpha 2 process on one Apple silicon Mac. The same sing-box 1.14.8 client ran four alternating rounds with five downloads per cell. Median aggregate MiB/s below, with 256 MiB per download for VLESS and AnyTLS and 64 MiB for Hysteria 2. These results describe the proxy on this host.
 
-| Protocol | Connections | Alpha 2 | Alpha 3 | Change |
-| --- | ---: | ---: | ---: | ---: |
-| VLESS | 1 | 2434.5 | 2604.2 | +7.0% |
-| VLESS | 8 | 2569.5 | 2823.8 | +9.9% |
-| AnyTLS | 1 | 2570.8 | 2738.8 | +6.5% |
-| AnyTLS | 8 | 2854.8 | 3366.8 | +17.9% |
-| Hysteria 2 | 1 | 291.0 | 290.5 | -0.2% |
-| Hysteria 2 | 8 | 211.7 | 212.1 | +0.2% |
+| Protocol | Connections | Alpha 3 proxy | WAVE Alpha 2 |
+|---|---:|---:|---:|
+| VLESS | 1 | 2349.8 | 2414.2 |
+| VLESS | 8 | 2641.0 | 2662.6 |
+| AnyTLS | 1 | 2573.4 | 2548.5 |
+| AnyTLS | 8 | 3064.8 | 3081.5 |
+| Hysteria 2 | 1 | 247.1 | 256.4 |
+| Hysteria 2 | 8 | 193.6 | 188.9 |
 
-Hysteria 2 was within 0.2% of Alpha 2 in both cases. It still trailed the sing-box server, which reached 359.0 and 269.3 MiB/s on this host.
-
-[Raw samples](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.3/docs/benchmarks/alpha3-macos-arm64.txt) · [Benchmark script](https://github.com/tauCloud/tauEDGE/blob/v0.1.0-alpha.3/scripts/bench_download.py)
-
-## Source and limitations
-
-Source builds now resolve pinned packages from [tauRepo](https://github.com/tauCloud/tauRepo). Run `xmake f -c -P deps -y`, `xmake build -P deps -y` and `python3 -I scripts/check_components.py` before configuring the root project. The full source bundle includes the component sources and their license notices.
-
-APIs and configuration may still change. Native IKEv2 compatibility testing remains incomplete on Apple platforms and Windows. Android network handover needs further testing. Direct peer connectivity depends on network policy and NAT behavior.
-
-[All changes since Alpha 2](https://github.com/tauCloud/tauEDGE/compare/v0.1.0-alpha.2...v0.1.0-alpha.3)
+[All changes since Alpha 3](https://github.com/tauCloud/tauEDGE/compare/v0.1.0-alpha.3...v0.1.0-alpha.4)

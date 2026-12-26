@@ -79,6 +79,19 @@ services::gateway::reverse_proxy_options make_web_options(const config::inbound_
             options.alpn = *settings.tls->alpn;
         }
     }
+    if (settings.client_ca_file)
+    {
+        pace::tls::config tls;
+        pace::tls::load_verify_file(tls, *settings.client_ca_file);
+        options.client_trust = std::move(tls.trust);
+    }
+    if (settings.upstream_certificate_path || settings.upstream_key_path)
+    {
+        options.upstream_identity = pace::crypto::credentials::from_pem_files(
+            settings.upstream_certificate_path.value(),
+            settings.upstream_key_path.value()
+        );
+    }
     if (settings.upstream_ca_file)
     {
         pace::tls::config tls;

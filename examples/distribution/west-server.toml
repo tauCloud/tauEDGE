@@ -1,0 +1,12 @@
+# Loopback demo only. Replace the sample key, certificate and token before deployment.
+[node]
+id = "west"
+
+[[tunnel]]
+tag = "west-catalog"
+role = "server"
+endpoint = "127.0.0.1:19202"
+local = "127.0.0.1:19201"
+token_file = "west.token"
+certificate_path = "../tls/example.pem"
+key_path = "../tls/example.key"

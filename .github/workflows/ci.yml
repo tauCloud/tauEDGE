@@ -4,6 +4,11 @@ on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also run the macOS and iOS checks on GitHub
+        type: boolean
+        default: false
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -19,7 +24,7 @@ jobs:
           xmake-version: latest
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       - run: python3 -I scripts/check_components.py
       - run: python3 -I scripts/check_layering.py
@@ -29,24 +34,56 @@ jobs:
           "$RUNNER_TEMP/tauedge-openapi/bin/python" -m pip install --only-binary=:all: openapi-spec-validator==0.7.2
           "$RUNNER_TEMP/tauedge-openapi/bin/python" -I scripts/check_openapi.py
 
-  # One job per desktop OS (macOS runners are scarce: extra macOS jobs sat queued until cancelled):
-  # 1. the whole project in debug with its tests;
-  # 2. tau_tun on its own (no dependencies) in release, with the privileged test that creates a real TUN
-  #    device and runs kernel TCP/UDP through the userspace stack;
-  # 3. on macOS, the project for iOS devices and the arm64 simulator.
+  components:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      TOOLCHAIN: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+          actions-cache-folder: .xmake-cache-components
+      - name: Install GCC 14
+        run: sudo apt-get update && sudo apt-get install -y g++-14
+      - name: Test the default source set without optional services
+        run: |
+          xmake f -c -P deps -y
+          xmake build -P deps -y
+          python3 -I scripts/check_components.py
+          python3 -I scripts/check_layering.py
+          test "$(cat deps/src/PROFILE)" = gateway
+          xmake f -c -o build-default -m debug -y $TOOLCHAIN
+          xmake build -a -y
+          xmake test -v
+          edge=$(find build-default -type f -name tauedge -print -quit)
+          test "$("$edge" --features)" = "tauedge gateway"
+          python3 -I -B scripts/e2e_peer_tls.py "$edge"
+      - name: Test the AnyTLS client and standalone WAVE and PORT processes
+        run: |
+          xmake f -c -P deps --components=all -y
+          xmake build -P deps -y
+          python3 -I scripts/check_components.py
+          xmake f -c -o build-tide -m debug --tide=y -y $TOOLCHAIN
+          xmake build -a -y
+          xmake test -v
+          edge=$(find build-default -type f -name tauedge -print -quit)
+          tide=$(find build-tide -type f -name tauedge -print -quit)
+          test "$("$tide" --features)" = "tauedge gateway anytls-outbound"
+          TAU_TIDE_GATEWAY="$PWD/$tide" bash scripts/test_components.sh "$PWD/$edge" $TOOLCHAIN
+
+  # Automatic runs use Linux and Windows. macOS and iOS run locally by default.
   build:
     name: build (${{ matrix.os }})
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
+        os: ${{ fromJSON(inputs.macos && '["ubuntu-24.04","windows-2025","macos-15"]' || '["ubuntu-24.04","windows-2025"]') }}
         include:
           - os: ubuntu-24.04
             toolchain: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
-          - os: macos-15
-            toolchain: ""
-          - os: windows-2025
-            toolchain: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -56,7 +93,7 @@ jobs:
           actions-cache-folder: .xmake-cache
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       - name: Install GCC 14 and kernel WireGuard test tools
         if: runner.os == 'Linux'
@@ -68,27 +105,25 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: ec65241807f12b652de1b6975aa3c47d268fc8c5
+          ref: ad957f973c5350f7bc3377e63a190368951214ab
           path: registry
           persist-credentials: false
-      - name: Install and link tauFIN
+      - name: Install and run the tauFIN consumer
         run: |
           xmake f -P registry/tests/fin -m release -y ${{ matrix.toolchain }}
           xmake build -P registry/tests/fin -y
           xmake run -P registry/tests/fin fin-consumer
-      - name: Configure
-        run: xmake f -m debug -y ${{ matrix.toolchain }}
+      - name: Build independent gateway, proxy and tunnel executables
+        shell: bash
+        run: bash scripts/build_services.sh debug ${{ matrix.toolchain }}
+      - name: Configure WAVE SDK and protocol unit tests
+        run: xmake f -c -m debug --gateway=n -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
       - name: Package install diagnostics
         if: failure()
-        run: xmake f -m debug -y -vD ${{ matrix.toolchain }}
+        run: xmake f -m debug --gateway=n -y -vD ${{ matrix.toolchain }}
       - name: Build
         run: xmake build -a -y
-      - name: Test standalone WAVE and PORT with the gateway
-        if: runner.os == 'Linux'
-        run: |
-          binary=$(find build -type f -name tauedge -print -quit)
-          bash scripts/test_components.sh "$binary" ${{ matrix.toolchain }}
       - name: ICE fallback through coturn (isolated network namespace)
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -97,15 +132,14 @@ jobs:
         if: runner.os == 'Linux'
         timeout-minutes: 2
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py "$binary"
-          sudo bash scripts/e2e_vpn_outbound.sh "$binary"
       - name: Dynamic VNet with independent TLS peers and a native TUN client
         if: runner.os == 'Linux'
         timeout-minutes: 3
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           sudo /usr/bin/python3 -I scripts/e2e_vnet.py "$binary" --tun --expiry
           sudo /usr/bin/python3 -I -B scripts/e2e_vnet_mesh.py "$binary" --tun
@@ -115,28 +149,28 @@ jobs:
         if: runner.os != 'Windows'
         timeout-minutes: 3
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
-          python3 -I scripts/e2e_dual_stack.py "$binary"
-          python3 -I scripts/e2e_site_gateway.py "$binary"
+          python3 -I scripts/e2e_dual_stack.py build-services/bin/tauedge
+          python3 -I scripts/e2e_site_gateway.py build-services/bin/tauedge "$binary"
           python3 -I scripts/e2e_backend.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary" --history
           python3 -I scripts/e2e_management.py "$binary"
-          python3 -I scripts/e2e_tunnel.py "$binary" --registrations 10
-          python3 -I scripts/e2e_distribution.py "$binary"
-      - name: Leased directory and cache invalidation across five nodes
+          python3 -I scripts/e2e_tunnel.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client --registrations 10
+          python3 -I scripts/e2e_distribution.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client
+      - name: Separate PORT leases and explicit gateway route cutover
         if: runner.os != 'Windows'
         timeout-minutes: 2
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
-          python3 -I -B scripts/e2e_directory.py "$binary"
+          python3 -I -B scripts/e2e_directory.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client
       - name: Ledger ENOSPC recovery on an isolated 1 MiB tmpfs
         if: runner.os == 'Linux'
         timeout-minutes: 2
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           volume=$(mktemp -d)
           trap 'rmdir "$volume"' EXIT
@@ -154,7 +188,7 @@ jobs:
         if: runner.os != 'Windows'
         timeout-minutes: 3
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           export TAUEDGE_BIN="$PWD/$binary"
           cd scripts/wireguard-interop
@@ -163,7 +197,7 @@ jobs:
         timeout-minutes: 4
         shell: bash
         run: |
-          binary=$(find build -type f \( -name tauedge -o -name tauedge.exe \) -print -quit)
+          binary=$(find build-services/bin -type f \( -name tauwave -o -name tauwave.exe \) -print -quit)
           test -n "$binary"
           go run scripts/ikev2-interop/main.go "$binary"
       # The TUN inbound engine on a real device at MTU 9000: kernel TCP/UDP echoed by an in-process handler.
@@ -173,33 +207,33 @@ jobs:
           binary=$(find build -type f -name tauedge_core_tests | head -1)
           test -n "$binary"
           sudo TAUEDGE_PRIVILEGED=1 perl -e 'alarm 300; exec @ARGV' "$binary" -tc='*real device*'
-      # `tauedge run` as a TUN client: curl https://1.1.1.1 and a DNS query to a TEST-NET address through the device,
+      # `tauwave run` as a TUN client: curl https://1.1.1.1 and a DNS query to a TEST-NET address through the device,
       # then SIGTERM, which must remove the device and its routes. Only a few /32s enter the device, never the
       # default route. The script prints the node's log and the routes when a check fails.
       - name: TUN client end to end (POSIX)
         if: runner.os != 'Windows'
         timeout-minutes: 5
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           sudo perl -e 'alarm 240; exec @ARGV' bash scripts/e2e_tun.sh "$binary"
-      # `tauedge run` as a local proxy (no root): curl through its mixed inbound with socks5h:// and http://, a
+      # `tauwave run` as a local proxy (no root): curl through its mixed inbound with socks5h:// and http://, a
       # blocked domain, a reload that adds an inbound (file watch and SIGHUP), then SIGTERM.
       - name: Local proxy end to end (POSIX)
         if: runner.os != 'Windows'
         timeout-minutes: 5
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           perl -e 'alarm 240; exec @ARGV' bash scripts/e2e_proxy.sh "$binary"
-      # `tauedge run` as an anytls, vless (TLS) and hysteria2 server and as their client (mixed inbound -> protocol
+      # `tauwave run` as an anytls, vless (TLS) and hysteria2 server and as their client (mixed inbound -> protocol
       # outbound -> protocol inbound -> direct): curl through the client, the server's session log, a REALITY inbound
       # passing a plain TLS client through to its dest, then SIGTERM.
       - name: Protocol servers and clients end to end (POSIX)
         if: runner.os != 'Windows'
         timeout-minutes: 5
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           perl -e 'alarm 270; exec @ARGV' bash scripts/e2e_protocols.sh "$binary"
 
@@ -271,8 +305,8 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
-          if (-not $binary) { throw 'tauedge.exe not found' }
+          $binary = Get-ChildItem -Path build-services/bin -Filter tauwave.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauwave.exe not found' }
           Copy-Item wintun/wintun/bin/amd64/wintun.dll $binary.DirectoryName
           & pwsh -NoProfile -File scripts/e2e_tun.ps1 -Tauedge $binary.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -281,8 +315,8 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
-          if (-not $binary) { throw 'tauedge.exe not found' }
+          $binary = Get-ChildItem -Path build-services/bin -Filter tauwave.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauwave.exe not found' }
           & pwsh -NoProfile -File scripts/e2e_proxy.ps1 -Tauedge $binary.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Protocol servers and clients end to end (Windows)
@@ -290,23 +324,27 @@ jobs:
         timeout-minutes: 5
         shell: pwsh
         run: |
-          $binary = Get-ChildItem -Recurse -Path build -Filter tauedge.exe | Select-Object -First 1
-          if (-not $binary) { throw 'tauedge.exe not found' }
+          $binary = Get-ChildItem -Path build-services/bin -Filter tauwave.exe | Select-Object -First 1
+          if (-not $binary) { throw 'tauwave.exe not found' }
           & pwsh -NoProfile -File scripts/e2e_protocols.ps1 -Tauedge $binary.FullName
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The TUN inbound engine (PACE-driven tau_tun) through a real device, to compare with the bare stack above.
       # Release build in its own directory; later steps configure their own.
-      - name: Build the TUN engine benchmark (release)
+      - name: Build the WAVE TUN engine benchmark (release)
         run: |
-          xmake f -o build-release -m release -y ${{ matrix.toolchain }}
+          xmake f -o build-release -m release --gateway=n -y ${{ matrix.toolchain }}
           xmake build -y tauedge_tun_bench
-      # Reuse the native release objects before the Apple build switches to iOS.
+      # Use a clean default configuration, separate from the integration and TUN builds.
       - name: Verify release CLI
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
         shell: bash
         run: |
+          xmake f -c -P deps -y
+          xmake build -P deps -y
+          test "$(cat deps/src/PROFILE)" = gateway
+          xmake f -c -o build-publish -m release --tests=n -y ${{ matrix.toolchain }}
           xmake build -y tauedge
-          binary=$(find build-release -type f \( -name tauedge -o -name tauedge.exe \) -print -quit)
+          binary=$(find build-publish -type f \( -name tauedge -o -name tauedge.exe \) -print -quit)
           test -n "$binary"
           version=$("$binary" --version | tr -d '\r')
           echo "$version"
@@ -317,7 +355,14 @@ jobs:
             test "$version" = "tauedge ${GITHUB_REF_NAME#v}"
           fi
           "$binary" check -c examples/gateway.toml
-          "$binary" check -c examples/ikev2.toml
+          test "$("$binary" --features | tr -d '\r')" = "tauedge gateway"
+          for sample in client-tun server-anytls ikev2 tunnel-server gateway-anytls; do
+            test -s "examples/$sample.toml"
+            if "$binary" check -c "examples/$sample.toml"; then
+              echo "Unexpected service in release CLI: $sample"
+              exit 1
+            fi
+          done
           mkdir release-cli
           cp "$binary" release-cli/
       - name: Collect release CLI
@@ -354,9 +399,11 @@ jobs:
       - name: iOS build
         if: runner.os == 'macOS'
         run: |
+          xmake f -c -P deps --components=all -y
+          xmake build -P deps -y
           xmake f -P registry/tests/fin -c -m release -p iphoneos -a arm64 --target_minver=16.3 -y
           xmake build -P registry/tests/fin -y
-          xmake f -o build-ios -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y
+          xmake f -c --gateway=n -o build-ios -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y
           xmake build -a -y
           xcrun -sdk iphoneos swiftc -target arm64-apple-ios16.3 -I platform/ios -L build-ios/iphoneos/arm64/release \
             platform/ios/link_check.swift -o build-ios/link_check
@@ -365,15 +412,14 @@ jobs:
         env:
           XMAKE_PKG_INSTALLDIR: ${{ runner.temp }}/xmake-iossim-packages
         run: |
-          xmake f -o build-iossim -p iphoneos -a arm64 --appledev=simulator --target_minver=16.3 -m release --tests=n -y
+          xmake f -c --gateway=n -o build-iossim -p iphoneos -a arm64 --appledev=simulator --target_minver=16.3 -m release --tests=n -y
           xmake build -a -y
           xcrun -sdk iphonesimulator swiftc -target arm64-apple-ios16.3-simulator -I platform/ios -L build-iossim/iphoneos/arm64/release \
             platform/ios/link_check.swift -o build-iossim/link_check
 
       - name: Gateway-only build and loopback tests
-        if: runner.os == 'Linux'
         run: |
-          xmake f -o build-gateway -m debug --gateway_only=y -y ${{ matrix.toolchain }}
+          xmake f -c -o build-gateway -m debug -y ${{ matrix.toolchain }}
           xmake build -a -y
           xmake test -v
       - name: Gateway UDP capacity, reload and idle recovery
@@ -386,13 +432,13 @@ jobs:
           sudo bash scripts/e2e_vpn_outbound.sh "$binary"
           python3 -I scripts/e2e_gateway_capacity.py "$binary" --cycles 2 --reloads 50
 
-  # tauEDGE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
+  # tauWAVE's AnyTLS, VLESS (+REALITY, +Vision) and Hysteria 2 against the reference implementations, both directions
   # where both ends exist (scripts/interop.sh, everything on 127.0.0.1). The binaries are pinned and checked against
   # the SHA-256 digests GitHub reports for the release assets. Port 53 is opened to unprivileged sockets for Xray's
   # udp command, and the Hysteria 2 port hopping cases run over a DNAT'ed range (iptables, sudo).
   interop:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     env:
       SING_BOX_VERSION: 1.14.8
       SING_BOX_SHA256: 6e8f1df4be5a483351e55a2e6ab24e21b7a2c804d2d787a7899c7a969ee9f9b7
@@ -408,14 +454,12 @@ jobs:
           actions-cache-folder: .xmake-cache-interop
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       - name: Install GCC 14 and tools
         run: sudo apt-get update && sudo apt-get install -y g++-14 lsof iptables unzip
-      - name: Build tauedge (release)
-        run: |
-          xmake f -m release --tests=n -y --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
-          xmake build -y tauedge
+      - name: Build independent release executables
+        run: bash scripts/build_services.sh release --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'
@@ -428,7 +472,7 @@ jobs:
       - name: strongSwan initiator (isolated Linux network namespace)
         timeout-minutes: 2
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           sudo bash scripts/e2e_strongswan.sh "$binary" "$RUNNER_TEMP/ike-partner"
       - name: Android platform IKEv2 and ESP on an ephemeral API 35 AVD
@@ -436,7 +480,7 @@ jobs:
         timeout-minutes: 10
         run: |
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=500
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           bash scripts/ikev2-interop/android/run.sh "$binary" "$RUNNER_TEMP/ike-partner"
       - name: Fetch sing-box, Xray and hysteria
         run: |
@@ -461,10 +505,18 @@ jobs:
           interop-bin/hysteria version | grep Version
       - name: Two virtual networks and per-device sing-box subscriptions
         run: |
-          binary=$(find build -type f -name tauedge -print -quit)
+          binary=build-services/bin/tauwave
           export TAUEDGE_BIN="$PWD/$binary"
           export SING_BOX_BIN="$PWD/interop-bin/sing-box"
           go test -C scripts/wireguard-interop -mod=readonly -count=1 -timeout 60s -run '^TestEnrollment$' -v .
+      - name: Keep the separate WAVE benchmark executable
+        if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
+        uses: actions/upload-artifact@v4
+        with:
+          name: tauwave-benchmark-Linux-X64
+          path: build-services/bin/tauwave
+          if-no-files-found: error
+          retention-days: 30
       - name: Find the last successful release build on this branch for comparison
         if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
         env:
@@ -478,18 +530,18 @@ jobs:
                 .head_branch == $branch and .head_sha != $sha and
                 (.head_commit.message // "" | startswith("release:"))) | [.id, .head_sha] | @tsv) // empty')
           read -r previous revision <<< "$candidate"
-          if [[ -n "$previous" ]] && gh run download "$previous" -n tauedge-Linux-X64 -D "$RUNNER_TEMP/previous"; then
-            chmod +x "$RUNNER_TEMP/previous/tauedge"
+          if [[ -n "$previous" ]] && gh run download "$previous" -n tauwave-benchmark-Linux-X64 -D "$RUNNER_TEMP/previous"; then
+            chmod +x "$RUNNER_TEMP/previous/tauwave"
             echo "Comparing with $revision from CI run $previous"
           fi
       - name: Loopback proxy downloads with a fixed sing-box client
         if: github.event_name == 'push' && github.ref_type == 'branch' && startsWith(github.event.head_commit.message, 'release:')
         timeout-minutes: 6
         run: |
-          binary=$(find build -type f -name tauedge -print -quit)
+          binary=build-services/bin/tauwave
           args=()
-          if [[ -x "$RUNNER_TEMP/previous/tauedge" ]]; then
-            args+=(--baseline "$RUNNER_TEMP/previous/tauedge")
+          if [[ -x "$RUNNER_TEMP/previous/tauwave" ]]; then
+            args+=(--baseline "$RUNNER_TEMP/previous/tauwave")
           fi
           python3 -I scripts/bench_download.py "$binary" interop-bin/sing-box "${args[@]}"
       - name: Verify HTTP/1.1, HTTP/2 and HTTP/3 publishing and both frp tunnel roles
@@ -508,9 +560,9 @@ jobs:
             done
           }
           build_interop_tool -C scripts/h3check -mod=readonly -o "$PWD/interop-bin/h3check" .
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
-          TAUEDGE_BIN="$PWD/$binary" go test -C scripts/h3check -mod=readonly -count=1 -timeout 90s -v .
+          TAUEDGE_BIN="$PWD/build-services/bin/tauedge" TAUWAVE_BIN="$PWD/$binary" go test -C scripts/h3check -mod=readonly -count=1 -timeout 90s -v .
           for version in v0.71.0 v0.72.1; do
             # go mod download writes errors to stdout in JSON mode. Report
             # the diagnostic and retry transient failures before checking Sum.
@@ -537,21 +589,21 @@ jobs:
           PY
             )
             build_interop_tool -C "$frp_dir" -mod=readonly -tags noweb -o "$PWD/interop-bin/" ./cmd/frpc ./cmd/frps
-            python3 -I scripts/e2e_frp.py "$binary" interop-bin
+            python3 -I scripts/e2e_frp.py build-services/bin/tauedge interop-bin --server build-services/bin/tauport-server --client build-services/bin/tauport-client
           done
       - name: frp stream capacity, reconnect and silent transport loss
         timeout-minutes: 5
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
-          python3 -I scripts/e2e_frp.py "$binary" interop-bin --private
-          python3 -I scripts/e2e_frp.py "$binary" interop-bin --stress 3
+          python3 -I scripts/e2e_frp.py build-services/bin/tauedge interop-bin --server build-services/bin/tauport-server --client build-services/bin/tauport-client --private
+          python3 -I scripts/e2e_frp.py build-services/bin/tauedge interop-bin --server build-services/bin/tauport-server --client build-services/bin/tauport-client --stress 3
       - name: Interop
         timeout-minutes: 30
         env:
           INTEROP_PORT_HOPPING: "1"
         run: |
-          binary=$(find build -type f -name tauedge | head -1)
+          binary=build-services/bin/tauwave
           test -n "$binary"
           # Xray sends UDP to port 53 with the udp command: let the echo there bind without root.
           sudo sysctl -w net.ipv4.ip_unprivileged_port_start=53
@@ -569,7 +621,7 @@ jobs:
           xmake-version: latest
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       # Clang 19 or later: libstdc++ only offers <expected> to compilers that report C++20 concepts in full.
       - name: Install clang
@@ -609,7 +661,7 @@ jobs:
           actions-cache-folder: .xmake-cache-fuzz
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       - name: Install clang
         run: |
@@ -620,7 +672,7 @@ jobs:
           fi
       - name: Build the fuzzers
         run: |
-          xmake f -o build-fuzz -m debug --toolchain=clang-19 --fuzz=y --tests=n -y
+          xmake f --gateway=n -o build-fuzz -m debug --toolchain=clang-19 --fuzz=y --tests=n -y
           for name in anytls hysteria2 vless; do xmake build -y "tau_proxy_fuzz_$name"; done
       - name: Fuzz each for one minute
         run: |
@@ -650,13 +702,13 @@ jobs:
           xmake-version: latest
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       - name: Check out the independent FIN consumer
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: ec65241807f12b652de1b6975aa3c47d268fc8c5
+          ref: ad957f973c5350f7bc3377e63a190368951214ab
           path: registry
           persist-credentials: false
       - name: Build and test in a FreeBSD VM
@@ -714,7 +766,7 @@ jobs:
           xmake-version: latest
       - name: Resolve pinned tauCloud components
         run: |
-          xmake f -c -P deps -y
+          xmake f -c -P deps --components=all -y
           xmake build -P deps -y
       - uses: nttld/setup-ndk@v1
         id: ndk
@@ -724,16 +776,16 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: ec65241807f12b652de1b6975aa3c47d268fc8c5
+          ref: ad957f973c5350f7bc3377e63a190368951214ab
           path: registry
           persist-credentials: false
-      - name: Install and link tauFIN
+      - name: Install and run the tauFIN consumer
         run: |
           xmake f -P registry/tests/fin -m release -y -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30
           xmake build -P registry/tests/fin -y
       - name: Configure
         run: |
-          xmake f -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30 \
+          xmake f -c --gateway=n -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30 \
             -m release --tests=n -y
       - name: Build
         run: xmake build -a -y

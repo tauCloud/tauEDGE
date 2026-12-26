@@ -109,7 +109,7 @@ stop() { # name, pid: SIGTERM, then the exit status must be 0
     kill "$watchdog" 2>/dev/null
     wait "$watchdog" 2>/dev/null
     [ "$status" = 0 ] || fail "$1 exited with status $status after SIGTERM"
-    grep -q "tauedge stopped" "$work/$1.log" || fail "$1 did not log its shutdown"
+    grep -q "tauwave stopped" "$work/$1.log" || fail "$1 did not log its shutdown"
 }
 
 server_inbound() { # protocol: the server's [[inbound]]

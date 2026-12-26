@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -110,6 +111,116 @@ TEST_CASE("gateway profile: field ownership, certificate and route checks remain
     }
 }
 
+TEST_CASE("gateway profile: peer TLS uses separate trust roots and a single encrypted origin")
+{
+    const source site[] = {{"peers/site.toml", R"(
+[node]
+id = "site"
+services = ["gateway"]
+[[inbound]]
+tag = "peer"
+type = "reverse_proxy"
+listen = "127.0.0.1:8443"
+client_ca_file = "clients.pem"
+upstream_ca_file = "origin.pem"
+upstream_certificate_path = "peer.pem"
+upstream_key_path = "peer.key"
+[inbound.tls]
+certificate_path = "server.pem"
+key_path = "server.key"
+[[inbound.routes]]
+path = "/data"
+target = "h2://origin.example:443"
+)"}};
+    auto config = parse_sources(site);
+    REQUIRE_MESSAGE(config, (config ? "" : config.error().front().message));
+    auto& listener = config->inbound.front();
+    const auto pem = [](const char* file) { return (std::filesystem::path("peers") / file).string(); };
+    CHECK(listener.client_ca_file == pem("clients.pem"));
+    CHECK(listener.upstream_ca_file == pem("origin.pem"));
+    CHECK(listener.upstream_certificate_path == pem("peer.pem"));
+    CHECK(listener.upstream_key_path == pem("peer.key"));
+    const auto rejected = [&](std::string_view key)
+    { return has_problem(validate(*config), std::string("inbound[0].") + std::string(key)); };
+
+    SUBCASE("a peer certificate never authenticates to plain HTTP, h2c or another transport")
+    {
+        for (const auto* address :
+             {"localhost:443", "http://localhost:443", "h2c://localhost:443", "h3://localhost:443"})
+        {
+            listener.routes->front().target = address;
+            CHECK_MESSAGE(rejected("upstream_certificate_path"), address);
+        }
+    }
+    SUBCASE("a second backend or a fallback would also receive the client certificate")
+    {
+        listener.target = "https://backup.example:443";
+        CHECK(rejected("upstream_certificate_path"));
+        listener.routes.reset();
+        CHECK(validate(*config).empty());
+    }
+    SUBCASE("only TLS on a dedicated TCP listener authenticates incoming peers")
+    {
+        listener.tls.reset();
+        CHECK(rejected("client_ca_file"));
+        listener.listen += "/udp";
+        CHECK(rejected("upstream_certificate_path"));
+    }
+    SUBCASE("neither credentials nor trust files are implicit")
+    {
+        listener.upstream_key_path.reset();
+        CHECK(rejected("upstream_key_path"));
+        listener.upstream_key_path = "peer.key";
+        listener.upstream_certificate_path.reset();
+        CHECK(rejected("upstream_certificate_path"));
+        listener.upstream_ca_file.reset();
+        CHECK(rejected("upstream_ca_file"));
+    }
+}
+
+TEST_CASE("gateway profile: HTTP tunnel origins require an embedded PORT registration")
+{
+    const std::string gateway = R"(
+[node]
+id = "edge"
+roles = ["gateway"]
+[[inbound]]
+tag = "web"
+type = "reverse_proxy"
+listen = "127.0.0.1:8080"
+[[inbound.routes]]
+path = "/catalog"
+tunnels = ["catalog"]
+)";
+    const std::string registration = R"(
+[[tunnel]]
+tag = "catalog"
+role = "server"
+endpoint = "127.0.0.1:7443"
+local = "127.0.0.1:8081"
+token_file = "token"
+certificate_path = "cert.pem"
+key_path = "key.pem"
+)";
+    const auto routes = parse(gateway);
+    REQUIRE(routes);
+    const auto combined = parse(gateway + registration);
+    const std::vector<source> fragments{{"main.toml", gateway}, {"conf.d/origin.toml", registration}};
+    const auto merged = parse_sources(fragments);
+#ifdef TAU_WITH_PORT
+    CHECK(has_problem(validate(*routes), "inbound[0].routes[0].tunnels", "distinct"));
+    REQUIRE(combined);
+    CHECK(validate(*combined).empty());
+    CHECK(merged);
+#else
+    CHECK(has_problem(validate(*routes), "inbound[0].routes[0].tunnels", "tauPORT"));
+    CHECK_FALSE(combined);
+    REQUIRE_FALSE(merged);
+    REQUIRE_FALSE(merged.error().empty());
+    CHECK(merged.error().front().file == "conf.d/origin.toml");
+#endif
+}
+
 #if defined(TAUEDGE_GATEWAY_ONLY)
 TEST_CASE("gateway profile: disabled services are rejected even when no listeners request them")
 {
@@ -135,29 +246,6 @@ TEST_CASE("gateway profile: disabled services are rejected even when no listener
     CHECK(has_problem(validate(*config), "ikev2", "gateway-only"));
 }
 
-#ifndef TAU_WITH_PORT
-TEST_CASE("gateway profile: reverse tunnels cannot be activated through explicit or inferred services")
-{
-    auto config = parse(R"(
-[node]
-id = "host"
-services = ["gateway"]
-[[tunnel]]
-tag = "web"
-role = "client"
-endpoint = "192.0.2.1:7443"
-local = "127.0.0.1:8080"
-token_file = "token"
-)");
-    REQUIRE(config);
-    CHECK(has_problem(validate(*config), "tunnel", "gateway-only"));
-    config->node.services.reset();
-    config->node.roles = {"client"};
-    CHECK(effective_services(*config) == std::vector<std::string>{"tunnel"});
-    CHECK(has_problem(validate(*config), "tunnel", "gateway-only"));
-}
-
-#endif
 TEST_CASE("gateway profile: legacy roles and explicit declarations cannot enable other adapters")
 {
     edge_config config;
@@ -188,6 +276,13 @@ TEST_CASE("gateway profile: legacy roles and explicit declarations cannot enable
         for (auto type : {"socks", "http", "anytls", "vless", "hysteria2"})
         {
             outbound.type = type;
+#ifdef TAU_GATEWAY_TIDE
+            if (outbound.type == "anytls")
+            {
+                CHECK_FALSE(has_problem(validate(config), "outbound[0].type", "gateway-only"));
+                continue;
+            }
+#endif
             CHECK_MESSAGE(has_problem(validate(config), "outbound[0].type", "gateway-only"), type);
         }
     }

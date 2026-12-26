@@ -1,26 +1,70 @@
-# 一个源站，两个边缘站点
+# 多节点站点分发
 
-每个边缘节点都可以独立发布网站，同时从指定的源站分发公开内容。[示例](../examples/distribution/)用完整版 tauEDGE 的 Gateway 和原生反向隧道启动三个进程。源站主动连接两个边缘节点，无需公开自己的 HTTP 监听端口。
+## 节点直连
 
-| 节点 | 面向访客的站点 | 节点间 TLS 端点 | 本机服务 |
-| --- | --- | --- | --- |
-| [east](../examples/distribution/east.toml) | 19100 | 监听 19102 | 19101 接入 east-catalog |
-| [west](../examples/distribution/west.toml) | 19200 | 监听 19202 | 19201 接入 west-catalog |
-| [origin](../examples/distribution/origin.toml) | 无 | 拨入 19102 和 19202 | 19000 仅发布 `/shared` |
+两台机器能直接建立 TCP 连接时，默认网关即可使用 PACE 的 TLS。将回源目标写成 `https://域名:端口` 或 `h2://域名:端口`，配置可信根并使用与证书匹配的主机名。仅写 `host:port` 的 HTTP 回源仍是明文。需要双向认证时，可按下面的方式分别配置。示例中的路径相对于各自的配置文件。
 
-访客在 east 请求 `/` 时直接读取 east 的本地文件。请求 `/shared/catalog.txt` 时，east 先执行路由授权，再检查该路由的缓存。未命中时，Gateway 将请求交给回环端口 19101，经已认证的 east-catalog 隧道送到 origin 的 19000。源站只挂载 [shared 目录](../examples/distribution/shared/)。两个边缘节点各自按需缓存，互不依赖。增加第三个节点时，给它单独的服务标签、凭据和站点配置，在源站增加对应的 `[[tunnel]]`。
+源站仅向持有专用客户端 CA 所签证书的节点开放站点。
+
+```toml
+[node]
+id = "origin"
+services = ["gateway"]
+[[inbound]]
+tag = "shared"
+type = "reverse_proxy"
+listen = "10.0.0.2:9443"
+client_ca_file = "edge-clients-ca.pem"
+files = { root = "www" }
+[inbound.tls]
+certificate_path = "origin.pem"
+key_path = "origin.key"
+```
+
+边缘站点接受本机访问，使用独立的客户端证书回源。将 `origin.example` 换成源站证书上的名称，并确保它解析到源站。
+
+```toml
+[node]
+id = "east"
+services = ["gateway"]
+[[inbound]]
+tag = "catalog"
+type = "reverse_proxy"
+listen = "127.0.0.1:19100"
+target = "h2://origin.example:9443"
+upstream_ca_file = "origin-ca.pem"
+upstream_certificate_path = "east.pem"
+upstream_key_path = "east.key"
+```
+
+客户端 CA 定义信任组。需要按节点隔离时，为各组设置独立监听器和专用 CA。双向认证只用于 TCP 上的 TLS，不能在该监听器开启 HTTP/3 或 Alt-Svc。回源客户端身份只允许一个固定的加密目标，可以通过单条路由指定。信任根轮换后重载配置，原先的连接将无法继续访问。用 `python3 -I scripts/e2e_peer_tls.py /path/to/tauedge` 在回环验证。
+
+## 一个源站，两个边缘站点
+
+源站只能主动拨出时，可把 [tauPORT](https://github.com/tauCloud/tauPORT) 与默认的 tauEDGE 分开运行。[三节点示例](../examples/distribution/)有六个进程。每台机器上的两个进程通过回环地址交换 HTTP 请求。跨节点的两条反向连接由源站的同一个 `tauport-client` 主动建立。
+
+| 节点 | tauEDGE | tauPORT |
+| --- | --- | --- |
+| east | [站点](../examples/distribution/east.toml)监听 19100，访问本机 19101 回源 | [服务端](../examples/distribution/east-server.toml)在 19101 接收请求，19102 接收 TLS 连接 |
+| west | [站点](../examples/distribution/west.toml)监听 19200，访问本机 19201 回源 | [服务端](../examples/distribution/west-server.toml)在 19201 接收请求，19202 接收 TLS 连接 |
+| origin | [源站](../examples/distribution/origin.toml)在 19000 发布 `/shared` | [客户端](../examples/distribution/origin-client.toml)连接两个服务端，并把请求送到本机 19000 |
+
+访客在 east 请求 `/` 时直接读取 east 的本地文件。请求 `/shared/catalog.txt` 时，east 先按站点策略授权，再查询本地缓存。未命中时，请求从 19101 经过已认证的 east-catalog 隧道到达 origin 的 19000。源站只挂载 [shared 目录](../examples/distribution/shared/)。增加第三个站点时，为它分配新的服务标签和独立令牌，在源站的客户端配置中添加对应的 `[[tunnel]]`。
 
 ## 在本机运行
 
-示例只绑定 IPv4 回环地址，证书、私钥和令牌均已公开。请在隔离的测试机上操作。在仓库根目录的三个终端中分别启动下列进程。
+准备好 `tauedge`、`tauport-server` 和 `tauport-client`，将它们加入 PATH。可先运行 `tauedge --features` 确认输出为 `tauedge gateway`。示例只绑定 IPv4 回环地址，证书、私钥和令牌均已公开。请在隔离的测试机上操作。从仓库根目录分别在六个终端运行以下命令，每个终端一行。
 
 ```sh
+tauport-server run -c examples/distribution/east-server.toml
+tauport-server run -c examples/distribution/west-server.toml
 tauedge run -c examples/distribution/east.toml
 tauedge run -c examples/distribution/west.toml
 tauedge run -c examples/distribution/origin.toml
+tauport-client run -c examples/distribution/origin-client.toml
 ```
 
-在第四个终端中检查两个本地站点和共享文件。首次启动时，等源站连上后再请求共享文件。
+等源站连上后，在另一个终端检查两个站点。
 
 ```sh
 for port in 19100 19200; do
@@ -30,56 +74,42 @@ for port in 19100 19200; do
 done
 ```
 
-第二次获取共享文件时检查响应头中的 `Age`，同一秒内命中时可以为 0。示例源站返回 `Cache-Control: public, max-age=30`。边缘端把本地保存时间限制为 20 秒，单个对象上限 256 KiB，路由的缓存预算为 8 MiB。
+第二次获取共享文件时检查响应头中的 `Age`，同一秒内命中时可以为 0。示例源站返回 `Cache-Control: public, max-age=30`。每个边缘站点独立缓存，最长保留 20 秒，单个对象上限 256 KiB，路由预算 8 MiB。
 
-停止 origin 后立即重复请求。两个节点的首页仍可用，未过期且未被淘汰的共享文件可继续命中。首次请求其他共享文件或等待缓存过期后再请求，示例中的回源会返回 502。重新启动 origin 即可恢复，无需重启 east 和 west。
-
-也可在 POSIX 环境运行 `python3 -I scripts/e2e_distribution.py /path/to/tauedge`。测试使用临时端口与令牌，验证令牌不匹配、证书域名不匹配、断源后命中及源站重启后再次回源。它还会将临时 west 配置的保存时间缩短到 4 秒，检查两站独立过期、不同 Host 隔离，以及带查询参数、Cookie 或 Authorization 的请求不能复用已缓存的公开响应。
+停止 `tauport-client` 后立即重复请求。两个站点的首页仍可用，未过期的缓存可以继续命中。等缓存过期后再请求共享文件，回源失败会返回 502。重新启动客户端即可恢复。
 
 ## 一个边缘节点接入主备源站
 
-在同一个边缘节点配置两条原生 TCP 服务端隧道，分别命名为 `primary` 和 `secondary`。每条使用独立的回环交接端口和令牌，由对应源站按相同标签注册。把上面示例中的 `[[inbound.routes]]` 替换为以下配置。
+给两个源站各自配置一个服务标签、一个独立令牌和一个回环端口。先直接请求两个回环端口确认内容正确，再把边缘节点的 `[[inbound.routes]]` 中的 `target` 指向主站端口。需要切换时，把它改为备站端口，运行 `tauedge check -c examples/distribution/east.toml`，确认通过后向对应的网关进程发送 SIGHUP，或使用[管理 API](MANAGEMENT.md)重载。恢复原来的目标并再次重载即可回滚。其他网关保持原策略。
 
-```toml
-[[inbound.routes]]
-path = "/shared"
-tunnels = ["primary", "secondary"]
-cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
-```
-
-每次请求按列表顺序选择有已认证空闲工作连接的源站。主站断开或没有空闲连接时可以选用备站，主站恢复后优先使用主站。主备缓存相互隔离。两者都没有可用连接时返回 503，即使之前缓存过文件。需要断源后仍能提供缓存内容时，采用前面的固定 `target` 示例。
-
-空闲连接只能表明隧道就绪，源站应用仍可能出错。选定来源后不会在其他节点重放请求。回环交接只允许本地直连出站。两站应提供一致的内容。运行上面的测试脚本还会检查主备切换、主站重新注册和配置校验。标签必须存在且不能重复，同一条路由不得同时配置 `target` 和 `tunnels`。
+**切换需要显式更新路由。** 独立运行时，网关只知道配置的目标地址。它不能读取 PORT 进程内的可用连接数、源站负载和延迟，也不能通过 `tunnels = [...]` 按注册状态自动选源。端口可连接不代表能成功回源，建议用实际 HTTP 请求检查状态码和响应内容。
 
 ## 节点目录与灰度切换
 
-目录按每条原生 TCP 隧道单独启用。把 east 示例中的 `target = "127.0.0.1:19101"` 改为 `tunnels = ["east-catalog"]`。在 east 的 `[[tunnel]]` 中加下列字段，原有 TLS、令牌和本地端口配置保留。可以在 `[node]` 里设置 `region = "east"`。
+可选的站点目录由 PORT 双方维护。例如，在 `east-server.toml` 的 `[[tunnel]]` 下追加下列字段。
 
 ```toml
-directory = { peer="origin", account="team", site="catalog", lease_seconds=15, priority=10, region="east", bandwidth_mbps=1000, max_inflight=64 }
+directory = { peer="origin", account="team", site="catalog", lease_seconds=15 }
 ```
 
-在 origin 的 `east-catalog` 隧道中加入对应的发布配置。给 west 分发时也要配置对应的隧道和双方授权，并把源站该条隧道的 `peer` 换成 `west`。
+在 `origin-client.toml` 的 `east-catalog` 条目下添加配对的发布信息，注意放在下一个 `[[tunnel]]` 之前。
 
 ```toml
-directory = { peer="east", account="team", site="catalog", lease_seconds=15, revision=1, site_version=1, load_percent=0, objects=[{path="/shared/catalog.txt", version=1}] }
+directory = { peer="east", account="team", site="catalog", lease_seconds=15, revision=1, site_version=1, objects=[{path="/shared/catalog.txt", version=1}] }
 ```
 
-双方用 `tauedge-site/1` 认证，证明绑定两个节点的 `node.id`、账号、站点和隧道标签。启用目录后不与旧协议自动互通。每条路由最多列 16 个候选，必须全部使用相同目录模式。目录模式要求账号与站点也相同。站点授权不隐含 [VNet 设备授权](NETWORKS.md#按在线设备更新路由)，节点不能代其他节点发布。
+两端的 `peer` 分别指向对方 PORT 配置里的 `node.id`。服务标签、账号、站点及令牌也必须匹配。启用后，控制连接定期续租。断开、租约到期或明确撤回时，服务端停止给该发布者分配新请求。发布方每次修改快照都要递增 `revision`，并发送完整版本列表。撤回时设 `withdrawn=true`，恢复时再次递增版本并取消撤回。服务端在进程内保留版本记录，拒绝较旧或有冲突的快照。
 
-- `lease_seconds` 范围 3 到 300 秒，默认 15。边缘端设置上限，源站指定租期并约每三分之一租期续租。断开控制连接、到期或发布 `withdrawn=true` 时撤回该来源并取消工作连接。没有就绪来源时返回 503，缓存也不能绕过撤权。
-- 边缘端先排除未就绪、负载为 100%、达到并发上限或处于失败冷却期的来源。连续 3 次回源失败或 5xx 后暂停 1 秒，继续失败最长暂停 3 秒。按 `priority` 从小到大、是否匹配本地 `node.region`、综合开销依次比较，完全相同时取列表靠前者。开销考虑通告的 `load_percent`、本地在途占比、最近完整回源耗时的移动平均值和配置的 `bandwidth_mbps`。带宽是运维估计值，负载由发布方填写，均不自动测速。
-- 边缘端默认优先级 100，范围 0 到 65535。带宽为 1 到 1000000 Mbps，默认 1000。`max_inflight` 是每个注册的回源并发上限，范围 1 到 4096，默认 64。新请求会先尝试其他可用来源，已发出的请求不会跨来源重试。并发回填时同一缓存键只允许一个写入者，其他请求仍可流式回源。
-- 灰度发布可以先让一个边缘站点优先选用新来源，观察[管理指标](MANAGEMENT.md#站点与源站指标)后逐站推广。两条同优先级隧道分别配置不同区域时，重载其中一个边缘站点的 `node.region` 即可切换或回滚，其他站点保持原策略。DNS 或现有负载均衡器负责访客入口分配。
+**PORT 的目录版本不会自动使 EDGE 的缓存失效。** 需要灰度发布时，先让一个边缘节点切换回源目标，验证内容和[站点指标](MANAGEMENT.md#站点与源站指标)后再逐站切换。对同一地址上更新的公开文件，建议将内容版本写入文件名。每次都要检查发布权限的资源应关闭共享缓存。站点授权与 [VNet 设备授权](NETWORKS.md#按在线设备更新路由)分别管理。
 
-### 发布更新和失效
+## 自动验证
 
-1. 先更新源站文件。修改该源站发往各边缘节点的完整快照，任何变更都要递增 `revision`。例如只更新目录文件时，改成 `revision=2`，将 `/shared/catalog.txt` 的 `version` 改成 2，保留 `site_version=1` 和其他路径的版本。切换整站时递增 `site_version`，可以同时清空 `objects`。版本号均从 1 开始。
-2. 通过配置重载或重启发布进程送出新快照。重连时自动补发，重复的相同快照只续租。边缘端拒绝较低版本、同版本不同内容、站点版本回退及同一站点版本内遗漏或降低已发布的对象版本。撤回和恢复也要各自增加 `revision`。每个源站独立维护版本，多副本部署请同步更新各个发布者。
-3. 路径按请求的规范化路径精确匹配，使用绝对路径，不带查询串和尾斜杠（根路径除外）。百分号编码保留原样，别名需要分别更新，或直接更新站点版本。每个快照最多 128 个路径，单条最多 1024 字节，合计不超过 16384 字节。
-4. 旧缓存键立即不可用，占用空间在淘汰时释放。正在传输的旧响应不能写回新版本。版本记录保存在边缘进程内，连接重建和同一授权的凭据轮换保留记录。移除注册或重启边缘进程后需重新认证并以源站完整快照为准。撤销不可信源站时也应删除边缘端授权或轮换令牌。
+以下测试在 POSIX 环境中运行，使用临时回环端口和令牌。第一项验证双站认证、断源缓存、独立过期和恢复。第二项启动三个网关、三个 PORT 服务端和两个发布端，验证账号与站点隔离、租约到期、版本回退拒绝、手动切换和缓存隔离。
 
-在 POSIX 环境执行 `python3 -I -B scripts/e2e_directory.py /path/to/tauedge`，可在本机用两个源站和三个边缘进程验证身份、租约、并发回源、失效、灰度及网络分区恢复。
+```sh
+python3 -I -B scripts/e2e_distribution.py "$(command -v tauedge)" --server "$(command -v tauport-server)" --client "$(command -v tauport-client)"
+python3 -I -B scripts/e2e_directory.py "$(command -v tauedge)" --server "$(command -v tauport-server)" --client "$(command -v tauport-client)"
+```
 
 ## 分机部署
 

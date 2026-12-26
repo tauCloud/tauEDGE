@@ -1,8 +1,8 @@
--- tauEDGE: edge networking core (proxy protocols, account virtual networks, egress gateway).
+-- tauEDGE: standalone edge gateway with explicitly enabled integration builds.
 -- Layout: deps/src/ pins upstream tauCloud components with their own licenses;
 -- edge/ holds tauEDGE-only logic (tauedge_core); apps/ holds the executables.
 set_project("tauedge")
-local edge_version = "0.1.0-alpha.3"
+local edge_version = "0.1.0-alpha.4"
 set_version(edge_version)
 add_defines('TAU_HOST_VERSION="' .. edge_version .. '"')
 set_xmakever("3.0.0")
@@ -22,11 +22,19 @@ if is_plat("android") then
     add_cxflags("-fPIC")
 end
 
-option("gateway_only", {default = false, showmenu = true, description = "Build only the edge gateway and its tests"})
-option("gateway", {default = true})
-option("tunnels", {default = "default", values = {"default", "enabled", "disabled"}, showmenu = true, description = "Embed tauPORT"})
-local port = get_config("tunnels") or "default"
-local with_port = port == "enabled" or port == true or (port == "default" and not has_config("gateway_only"))
+-- The mobile client SDK consumes the WAVE runtime under its existing C ABI.
+-- It has no gateway or tunnel targets. The desktop CLI is always a gateway.
+option("gateway", {default = true, showmenu = true, description = "Build the gateway CLI, disable for the WAVE client SDK"})
+option("gateway_only")
+    set_default(true)
+    add_deps("gateway")
+    after_check(function (opt)
+        opt:enable(opt:dep("gateway"):enabled())
+    end)
+option_end()
+local gateway_only = get_config("gateway") ~= false
+option("tide", {default = false, showmenu = true, description = "Add an AnyTLS client to the gateway"})
+local with_tide = gateway_only and has_config("tide")
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer targets (clang)"})
 
@@ -41,12 +49,12 @@ add_requires("pace 1.3.4", {configs = {
     tls = true, crypto = "openssl", certificate_compression = "brotli",
     quic = true,
     http2 = true, http3 = true, websocket = true,
-    dns = true, proxy = true, p2p = with_port or not has_config("gateway_only"),
+    dns = true, proxy = true, p2p = not gateway_only,
 }})
 -- Keep release archives independent of a build machine's Homebrew prefix.
 add_requireconfs("pace.brotli", {system = false, override = true, configs = {shared = false}})
 add_requires("glaze v9.1.0")
-if not has_config("gateway_only") then
+if not gateway_only then
     -- The EAP-TLS exporter needs PACE's exact OpenSSL headers and library.
     -- A second top-level require races the private dependency on clean installs.
     local ssl = {override = true, private = false}
@@ -66,23 +74,49 @@ if has_config("tests") then
     add_requires("doctest")
 end
 
+local function missing_components(message)
+    target("missing-components")
+        set_kind("phony")
+        on_load(function () raise(message) end)
+    target_end()
+end
+
 local root = os.projectdir()
 local locks = os.files(path.join(root, "deps/*.lock"))
 if #locks ~= 1 or not os.isfile(path.join(root, "deps/src", path.basename(locks[1]) .. ".ready")) then
-    raise("Missing or stale component packages. Run xmake f -c -P deps -y and xmake build -P deps first.")
+    return missing_components("Missing or stale component packages. Run xmake f -c -P deps -y and xmake build -P deps first.")
 end
-add_includedirs("deps/src/tau_port/include")
+local staged = path.join(root, "deps/src")
+if (with_tide and not os.isfile(path.join(staged, "tau_tide/tau_proxy/src/anytls/client.cpp"))) or
+   (not gateway_only and not os.isfile(path.join(staged, "tau_wave/src/switch.cpp"))) then
+    return missing_components("Optional components require: xmake f -c -P deps --components=all -y && xmake build -P deps -y")
+end
+-- Let Xmake finish option discovery before evaluating dependent targets.
+if get_config("gateway") == nil then
+    return
+end
 includes("deps/src/tau_tide/tau_transfer")
-if has_config("gateway_only") then
+if gateway_only then
     add_defines("TAUEDGE_GATEWAY_ONLY")
     includes("deps/src/tau_tun/net")
+    if with_tide then
+        -- Do not bring in the protocol servers or VPN adapters for one outgoing transport.
+        add_defines("TAU_GATEWAY_TIDE")
+        target("tau_gateway_tide")
+            set_kind("static")
+            local proxy = "deps/src/tau_tide/tau_proxy/"
+            add_files(proxy .. "src/address.cpp", proxy .. "src/anytls/*.cpp")
+            remove_files(proxy .. "src/anytls/server.cpp")
+            add_includedirs(proxy .. "include", {public = true})
+            add_deps("tau_endpoint", "tau_transfer_core", {public = true})
+        target_end()
+    end
 else
     includes("deps/src/tau_tun", "deps/src/tau_tide/tau_proxy", "deps/src/tau_tide/tau_vpn", "deps/src/tau_wave")
 end
-if with_port then
-    includes("deps/src/tau_port")
-end
-includes("deps/src/tau_wave/runtime", "edge", "apps/tauedge")
-if not has_config("gateway_only") then
+includes("deps/src/tau_wave/runtime", "edge")
+if gateway_only then
+    includes("apps/tauedge")
+else
     includes("apps/libtauedge")
 end

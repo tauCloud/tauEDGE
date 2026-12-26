@@ -10,6 +10,7 @@ import socket
 import socketserver
 import statistics
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -126,7 +127,18 @@ def trial(local, origin, concurrency, mib):
 
     with ThreadPoolExecutor(concurrency) as pool:
         tasks = [pool.submit(download) for _ in range(concurrency)]
-        start.wait()
+        def unblock(task):
+            if task.exception() is not None:
+                start.abort()
+        for task in tasks:
+            task.add_done_callback(unblock)
+        try:
+            start.wait()
+        except threading.BrokenBarrierError:
+            for task in tasks:
+                if task.done() and task.exception() and not isinstance(task.exception(), threading.BrokenBarrierError):
+                    task.result()
+            raise
         for task in tasks:
             task.result()
         return mib / (time.perf_counter() - begin)
@@ -134,7 +146,7 @@ def trial(local, origin, concurrency, mib):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tauedge", type=Path)
+    parser.add_argument("tauwave", type=Path)
     parser.add_argument("sing_box", type=Path)
     parser.add_argument("--baseline", type=Path, help="previous release build for comparison")
     parser.add_argument("--runs", type=int, default=5)
@@ -143,7 +155,7 @@ def main():
     args = parser.parse_args()
     if args.runs < 1 or args.rounds < 1:
         parser.error("--runs and --rounds must be positive")
-    servers = [("sing-box", args.sing_box), ("tauedge", args.tauedge)]
+    servers = [("sing-box", args.sing_box), ("tauwave", args.tauwave)]
     if args.baseline:
         servers.insert(1, ("baseline", args.baseline))
     with Source((HOST, 0), Origin) as host:
@@ -160,6 +172,7 @@ def main():
                         while local == port:
                             local = free_port()
                         server, client = configs(proto, port, local, name == "sing-box")
+                        print(f"round {index + 1}: {proto} {name}", file=sys.stderr, flush=True)
                         with run(binary.resolve(), server), run(args.sing_box.resolve(), client):
                             for n in (1, 8):
                                 trial(local, host.server_address[1], n, 8)

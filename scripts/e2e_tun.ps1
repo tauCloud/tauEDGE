@@ -1,7 +1,7 @@
 # End-to-end test of the TUN client on Windows (Linux and macOS: scripts/e2e_tun.sh). Run as administrator, with
-# wintun.dll beside tauedge.exe.
+# wintun.dll beside tauwave.exe.
 #
-#   pwsh scripts/e2e_tun.ps1 -Tauedge path\to\tauedge.exe
+#   pwsh scripts/e2e_tun.ps1 -Tauedge path\to\tauwave.exe
 #
 # Runs `tauedge run` with a TUN inbound that routes only a few prefixes into the device, never the default route:
 #   1.1.1.1/32, 1.0.0.1/32  Cloudflare, which serves HTTPS on those addresses with IP SANs
@@ -156,7 +156,7 @@ $shell = [System.Diagnostics.Process]::Start($start)
 for ($i = 0; $i -lt 50 -and -not $process; $i++)
 {
     $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($shell.Id)" |
-        Where-Object { $_.Name -eq 'tauedge.exe' } | Select-Object -First 1
+        Where-Object { $_.Name -eq [IO.Path]::GetFileName($Tauedge) } | Select-Object -First 1
     if ($child)
     {
         $process = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue

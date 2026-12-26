@@ -180,6 +180,6 @@ wait "$watchdog" 2>/dev/null
 pid=
 echo "exit status $status"
 [ "$status" = 0 ] || fail "the node exited with status $status after SIGTERM"
-grep -q "tauedge stopped" "$log" || fail "the node did not log its shutdown"
+grep -q "tauwave stopped" "$log" || fail "the node did not log its shutdown"
 tail -5 "$log"
 exit

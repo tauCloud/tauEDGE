@@ -1,0 +1,23 @@
+# Loopback demo only. Use independent private credentials per edge in deployment.
+[node]
+id = "origin"
+
+[[tunnel]]
+tag = "east-catalog"
+role = "client"
+endpoint = "127.0.0.1:19102"
+local = "127.0.0.1:19000"
+token_file = "east.token"
+server_name = "localhost"
+ca_file = "../tls/example-ca.pem"
+pool_size = 4
+
+[[tunnel]]
+tag = "west-catalog"
+role = "client"
+endpoint = "127.0.0.1:19202"
+local = "127.0.0.1:19000"
+token_file = "west.token"
+server_name = "localhost"
+ca_file = "../tls/example-ca.pem"
+pool_size = 4

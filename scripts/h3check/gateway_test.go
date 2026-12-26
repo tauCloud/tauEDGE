@@ -26,18 +26,95 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func TestWebGateway(t *testing.T) {
-	testGateway(t, false)
+func startNode(t *testing.T, binary, config string) <-chan error {
+	t.Helper()
+	cmd := exec.Command(binary, "run", "-c", config)
+	cmd.Stderr = os.Stderr
+	cmd.Stdout = os.Stdout
+	must(t, cmd.Start())
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait(); close(done) }()
+	t.Cleanup(func() {
+		if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {
+			t.Errorf("%s stopped before shutdown: %v", binary, err)
+			return
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("%s shutdown: %v", binary, err)
+			}
+		case <-time.After(5 * time.Second):
+			cmd.Process.Kill()
+			<-done
+			t.Errorf("%s shutdown timeout", binary)
+		}
+	})
+	return done
 }
 
-func TestSharedQUIC(t *testing.T) {
-	if os.Getenv("TAUEDGE_GATEWAY_ONLY") != "" {
-		t.Skip("requires proxy service")
+// The HTTP/3 site and the UDP handoff to WAVE use distinct sockets.
+// A failed WAVE login must leave the independent HTTP/3 site available.
+func waveHandoff(t *testing.T, dir, binary, pem, key string, config *strings.Builder) net.PacketConn {
+	t.Helper()
+	backend, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	must(t, err)
+	public, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	must(t, err)
+	path := filepath.Join(dir, "wave.toml")
+	body := fmt.Sprintf(`[node]
+id = "access"
+services = ["proxy"]
+[[inbound]]
+tag = "quic"
+type = "hysteria2"
+listen = "%s/udp"
+users = [{name="test",password="test-password"}]
+[inbound.tls]
+certificate_path = %q
+key_path = %q
+[[outbound]]
+tag = "direct"
+type = "direct"
+`, backend.LocalAddr(), pem, key)
+	must(t, os.WriteFile(path, []byte(body), 0600))
+	fmt.Fprintf(config, `
+[[inbound]]
+tag = "wave-forward"
+type = "udp"
+listen = "%s"
+target = "%s"
+`, public.LocalAddr(), backend.LocalAddr())
+	must(t, backend.Close())
+	startNode(t, binary, path)
+	return public
+}
+
+func testWaveHandoff(t *testing.T, addr string, roots *x509.CertPool) {
+	t.Helper()
+	transport := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "localhost"}}
+	defer transport.Close()
+	client := http.Client{Transport: transport, Timeout: 10 * time.Second}
+	for _, test := range []struct {
+		password string
+		status   int
+	}{{"incorrect", 404}, {"test-password", 233}} {
+		req, err := http.NewRequest("POST", "https://"+addr+"/auth", nil)
+		must(t, err)
+		req.Host = "hysteria"
+		req.Header.Set("Hysteria-Auth", test.password)
+		resp, err := client.Do(req)
+		must(t, err)
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		must(t, err)
+		if resp.ProtoMajor != 3 || resp.StatusCode != test.status || (test.status == 233 && resp.Header.Get("Hysteria-UDP") != "true") {
+			t.Fatalf("WAVE handoff: got %s %s with UDP %q, want HTTP/3 %d", resp.Proto, resp.Status, resp.Header.Get("Hysteria-UDP"), test.status)
+		}
 	}
-	testGateway(t, true)
 }
 
-func testGateway(t *testing.T, shared bool) {
+func TestWebGateway(t *testing.T) {
 	binary := os.Getenv("TAUEDGE_BIN")
 	if binary == "" {
 		t.Skip("set TAUEDGE_BIN to test the Gateway")
@@ -140,26 +217,20 @@ func testGateway(t *testing.T, shared bool) {
 	socket, err := net.ListenPacket("udp4", addr)
 	must(t, err)
 	var config strings.Builder
-	config.WriteString("[node]\nid=\"publish\"\n")
-	if shared {
-		config.WriteString("services=[\"gateway\",\"proxy\"]\n")
-	} else {
-		config.WriteString("services=[\"gateway\"]\n")
+	config.WriteString("[node]\nid=\"publish\"\nservices=[\"gateway\"]\n")
+	var handoff net.PacketConn
+	if wave := os.Getenv("TAUWAVE_BIN"); wave != "" {
+		handoff = waveHandoff(t, dir, wave, pem, key, &config)
 	}
 	for _, network := range []string{"tcp", "udp"} {
 		advertise := ""
-		kind := "reverse_proxy"
-		if shared && network == "udp" {
-			kind = "hysteria2"
-			advertise = "users = [{name=\"test\",password=\"test-password\"}]"
-		}
 		if network == "tcp" {
 			advertise = fmt.Sprintf("http3_port = %d", probe.Addr().(*net.TCPAddr).Port)
 		}
 		fmt.Fprintf(&config, `
 [[inbound]]
 tag = "site-%s"
-type = "%s"
+type = "reverse_proxy"
 listen = "%s/%s"
 files = {root = "www"}
 upstream_ca_file = %q
@@ -188,7 +259,7 @@ target = "h2c://%s"
 [[inbound.routes]]
 path = "/grpc.testing.TestService"
 target = "h2://%s"
-`, network, kind, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr(), plainRPC, secureRPC)
+`, network, addr, network, ca, advertise, pem, key, tcp.Addr(), tcp.Addr(), udp.LocalAddr(), plainRPC, secureRPC)
 	}
 	clear, err := net.Listen("tcp4", "127.0.0.1:0")
 	must(t, err)
@@ -211,30 +282,18 @@ action = "reject"
 	clear.Close()
 	probe.Close()
 	socket.Close()
-	cmd := exec.Command(binary, "run", "-c", filepath.Join(dir, "node.toml"))
-	cmd.Stderr = os.Stderr
-	cmd.Stdout = os.Stdout
-	must(t, cmd.Start())
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait(); close(done) }()
-	defer func() {
-		if cmd.Process.Signal(syscall.SIGTERM) == nil {
-			select {
-			case err := <-done:
-				if err != nil {
-					t.Error(err)
-				}
-			case <-time.After(5 * time.Second):
-				cmd.Process.Kill()
-				t.Error("gateway shutdown timeout")
-			}
-		}
-	}()
-	for range 200 {
+	if handoff != nil {
+		must(t, handoff.Close())
+	}
+	done := startNode(t, binary, filepath.Join(dir, "node.toml"))
+	for deadline := time.Now().Add(10 * time.Second); ; {
 		c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
 		if err == nil {
 			c.Close()
 			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("gateway did not listen on %s: %v", addr, err)
 		}
 		select {
 		case err := <-done:
@@ -337,53 +396,51 @@ action = "reject"
 				}
 				request(t, "GET", path, 403, "", "Host", "blocked.example")
 			}
-			if shared && version == 3 {
-				request(t, "POST", "/auth", 404, "", "Host", "hysteria", "Hysteria-Auth", "incorrect")
+			if handoff != nil && version == 3 {
+				t.Run("wave-handoff", func(t *testing.T) { testWaveHandoff(t, handoff.LocalAddr().String(), roots) })
 				request(t, "GET", "/", 200, "home")
 			}
-			if !shared || version == 3 {
-				for _, prefix := range []string{"one", "two", "three"} {
-					t.Run("stream-"+prefix, func(t *testing.T) {
-						reader, writer := io.Pipe()
-						defer reader.Close()
-						req, err := http.NewRequest("POST", "https://"+addr+"/"+prefix+"/stream", reader)
-						must(t, err)
-						uploads := make(chan error, 1)
-						go func() {
-							_, err := io.WriteString(writer, "start")
-							if err == nil {
-								select {
-								case <-arrived:
-									_, err = io.WriteString(writer, data)
-								case <-time.After(5 * time.Second):
-									err = fmt.Errorf("first upload bytes buffered")
-								}
+			for _, prefix := range []string{"one", "two", "three"} {
+				t.Run("stream-"+prefix, func(t *testing.T) {
+					reader, writer := io.Pipe()
+					defer reader.Close()
+					req, err := http.NewRequest("POST", "https://"+addr+"/"+prefix+"/stream", reader)
+					must(t, err)
+					uploads := make(chan error, 1)
+					go func() {
+						_, err := io.WriteString(writer, "start")
+						if err == nil {
+							select {
+							case <-arrived:
+								_, err = io.WriteString(writer, data)
+							case <-time.After(5 * time.Second):
+								err = fmt.Errorf("first upload bytes buffered")
 							}
-							writer.CloseWithError(err)
-							uploads <- err
-						}()
-						res, err := client.Do(req)
-						must(t, err)
-						defer res.Body.Close()
-						must(t, <-uploads)
-						buf := make([]byte, 5)
-						_, err = io.ReadFull(res.Body, buf)
-						must(t, err)
-						if string(buf) != "start" || res.StatusCode != 200 {
-							t.Fatalf("stream: %s %s", res.Status, buf)
 						}
-						select {
-						case release <- struct{}{}:
-						case <-time.After(5 * time.Second):
-							t.Fatal("response stalled")
-						}
-						b, err := io.ReadAll(res.Body)
-						must(t, err)
-						if string(b) != data {
-							t.Fatalf("received %d bytes, expected %d", len(b), size)
-						}
-					})
-				}
+						writer.CloseWithError(err)
+						uploads <- err
+					}()
+					res, err := client.Do(req)
+					must(t, err)
+					defer res.Body.Close()
+					must(t, <-uploads)
+					buf := make([]byte, 5)
+					_, err = io.ReadFull(res.Body, buf)
+					must(t, err)
+					if string(buf) != "start" || res.StatusCode != 200 {
+						t.Fatalf("stream: %s %s", res.Status, buf)
+					}
+					select {
+					case release <- struct{}{}:
+					case <-time.After(5 * time.Second):
+						t.Fatal("response stalled")
+					}
+					b, err := io.ReadAll(res.Body)
+					must(t, err)
+					if string(b) != data {
+						t.Fatalf("received %d bytes, expected %d", len(b), size)
+					}
+				})
 			}
 			if version != 1 {
 				t.Run("multiplex", func(t *testing.T) {

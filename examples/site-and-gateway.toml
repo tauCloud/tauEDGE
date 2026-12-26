@@ -1,7 +1,7 @@
 # Loopback demo. Replace both the test credentials and the test certificates.
 [node]
 id = "site-gateway"
-services = ["gateway", "proxy"]
+services = ["gateway"]
 
 [[inbound]]
 tag = "front"
@@ -24,29 +24,9 @@ certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
 alpn = ["h2", "http/1.1"]
 
+# Hysteria 2 has its own UDP port. Forward it to the standalone WAVE process.
 [[inbound]]
-tag = "proxy"
-type = "anytls"
-listen = "127.0.0.1:18445"
-users = [{name = "alice", password = "change-me-tcp"}]
-
-[inbound.tls]
-# Use a certificate covering proxy.example.org in a deployment.
-certificate_path = "tls/example.pem"
-key_path = "tls/example.key"
-
-[[inbound]]
-tag = "quic"
-type = "hysteria2"
-listen = "127.0.0.1:18443/udp"
-users = [{name = "alice", password = "change-me-udp"}]
-# Ordinary HTTP/3 requests use the same origin as the HTTPS listener.
-target = "127.0.0.1:8080"
-
-[inbound.tls]
-certificate_path = "tls/example.pem"
-key_path = "tls/example.key"
-
-[[outbound]]
-tag = "direct"
-type = "direct"
+tag = "hysteria"
+type = "udp"
+listen = "127.0.0.1:18446/udp"
+target = "127.0.0.1:18447"

@@ -157,7 +157,7 @@ void check_publishing(
     std::vector<problem>& out,
     const std::string& path,
     const inbound_config& inbound,
-    const std::optional<std::vector<tunnel_config>>& tunnels,
+    [[maybe_unused]] const edge_config& config,
     const auto& check_backend
 )
 {
@@ -220,6 +220,8 @@ void check_publishing(
         const auto field = std::format("{}.routes[{}]", path, i);
         if (route.tunnels)
         {
+#ifdef TAU_WITH_PORT
+            const auto& tunnels = config.tunnel;
             if (sni || route.files || !route.target.empty() || route.tunnels->empty() || route.tunnels->size() > 16)
             {
                 out.push_back({field + ".tunnels", "expected 1 to 16 HTTP origins without target or files"});
@@ -251,6 +253,9 @@ void check_publishing(
                     break;
                 }
             }
+#else
+            out.push_back({field + ".tunnels", "tunnel origins require embedded tauPORT"});
+#endif
         }
         else if (route.files)
         {
@@ -350,7 +355,7 @@ void check_forwarding(
     }
     if (publishing)
     {
-        check_publishing(out, path, inbound, config.tunnel, check_backend);
+        check_publishing(out, path, inbound, config, check_backend);
         return;
     }
     if (!inbound.target && !inbound.upstream)

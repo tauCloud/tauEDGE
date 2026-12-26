@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify multi-site distribution and authenticated origin failover on loopback."""
+"""Verify two EDGE sites and an authenticated origin using separate PORT server and client binaries."""
 
 import argparse
 import contextlib
@@ -53,7 +53,7 @@ def node(binary, config):
     with config.with_suffix(".log").open("ab") as log:
         proc = subprocess.Popen([binary, "run", "-c", config], stdout=log, stderr=subprocess.STDOUT)
         try:
-            yield
+            yield proc
             if proc.poll() is not None:
                 raise RuntimeError(f"{config.name} exited early with {proc.returncode}")
         finally:
@@ -67,6 +67,16 @@ def node(binary, config):
                 raise
         if proc.returncode:
             raise RuntimeError(f"{config.name} exited with {proc.returncode}")
+
+
+def programs(parser):
+    parser.add_argument("binary", type=Path, help="default tauedge gateway")
+    parser.add_argument("--server", type=Path, required=True, help="standalone tauport-server")
+    parser.add_argument("--client", type=Path, required=True, help="standalone tauport-client")
+    args = parser.parse_args()
+    for role in ("binary", "server", "client"):
+        setattr(args, role, getattr(args, role).resolve(strict=True))
+    return args
 
 
 def get(port, path, headers=None):
@@ -102,7 +112,7 @@ def cached(port, expected):
         raise RuntimeError(f"{port} failed to serve a fresh cache hit, HTTP {status}, Age {age}")
 
 
-def exercise(binary, root):
+def exercise(args, root):
     site, ports = configure(root)
     east, west = ports[19100], ports[19200]
     index = (root / "www/index.html").read_bytes()
@@ -111,9 +121,13 @@ def exercise(binary, root):
     (site / "shared/new.txt").write_bytes(updated)
     large = secrets.token_bytes(262145)
     (site / "shared/large.bin").write_bytes(large)
-    origin = site / "origin.toml"
+    origin = site / "origin-client.toml"
     original = origin.read_text()
-    with node(binary, site / "east.toml"), node(binary, site / "west.toml"):
+    with contextlib.ExitStack() as stack:
+        for name in ("east", "west"):
+            stack.enter_context(node(args.server, site / f"{name}-server.toml"))
+        for name in ("east", "west", "origin"):
+            stack.enter_context(node(args.binary, site / f"{name}.toml"))
         for port in (east, west):
             ready(port, "/", index)
             unavailable(port, CATALOG)
@@ -126,14 +140,14 @@ def exercise(binary, root):
             path = f"/shared/auth-{bad}.txt"
             (site / path.lstrip("/")).write_bytes(catalog)
             origin.write_text(original.replace(*change, 1))
-            with node(binary, origin):
+            with node(args.client, origin):
                 ready(good, path, catalog)
                 for _ in range(8):
                     time.sleep(0.1)
                     unavailable(bad, path)
 
         origin.write_text(original)
-        with node(binary, origin):
+        with node(args.client, origin):
             for port in (east, west):
                 ready(port, "/shared/large.bin", large)
                 ready(port, CATALOG, catalog)
@@ -152,115 +166,22 @@ def exercise(binary, root):
         time.sleep(4.1)
         unavailable(west, CATALOG)
         cached(east, catalog)
-        with node(binary, origin):
+        with node(args.client, origin):
             for port in (east, west):
                 ready(port, "/shared/new.txt", updated)
 
 
-def wait_origin(port, expected):
-    # Use an uncached URL while waiting for the edge to notice a disconnection or
-    # new registration. A stale cache entry must never stand in for a live link.
-    deadline = time.monotonic() + 15
-    while True:
-        status, body, _ = get(port, CATALOG + "?probe=1")
-        if expected is None and status == 503:
-            if get(port, CATALOG)[0] != 503:
-                raise RuntimeError("served a cached object without a registered origin")
-            return
-        if expected is not None and (status, body) == (200, expected):
-            if get(port, CATALOG)[:2] != (200, expected):
-                raise RuntimeError("different origins shared one cache entry")
-            cached(port, expected)
-            return
-        if status not in (200, 502, 503) or time.monotonic() >= deadline:
-            raise RuntimeError(f"expected origin {expected!r}, received {status} {body[:80]!r}")
-        time.sleep(0.1)
-
-
-def failover(binary, root):
-    site, ports = configure(root)
-    port = ports[19100]
-    edge = site / "edge.toml"
-    route = 'tunnels = ["primary", "secondary"]'
-    config = f'''[node]
-id = "edge"
-services = ["gateway", "tunnel"]
-[[inbound]]
-tag = "site"
-type = "reverse_proxy"
-listen = "{HOST}:{port}"
-files = {{ root = "../www" }}
-[[inbound.routes]]
-path = "/shared"
-{route}
-cache = {{ max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }}
-'''
-    for label, name, service_port, handoff, endpoint in (
-        ("primary", "east", 19000, 19101, 19102),
-        ("secondary", "west", 19200, 19201, 19202),
-    ):
-        config += f'''[[tunnel]]
-tag = "{label}"
-role = "server"
-endpoint = "{HOST}:{ports[endpoint]}"
-local = "{HOST}:{ports[handoff]}"
-token_file = "{name}.token"
-certificate_path = "../tls/example.pem"
-key_path = "../tls/example.key"
-'''
-        (site / label).mkdir()
-        (site / label / "catalog.txt").write_bytes(label.encode())
-        (site / f"{label}.toml").write_text(f'''[node]
-id = "{label}"
-services = ["gateway", "tunnel"]
-[[inbound]]
-tag = "catalog"
-type = "reverse_proxy"
-listen = "{HOST}:{ports[service_port]}"
-routes = [{{ path = "/shared", files = {{ root = "{label}", cache_control = "public, max-age=30" }} }}]
-[[tunnel]]
-tag = "{label}"
-role = "client"
-endpoint = "{HOST}:{ports[endpoint]}"
-local = "{HOST}:{ports[service_port]}"
-token_file = "{name}.token"
-server_name = "localhost"
-ca_file = "../tls/example-ca.pem"
-pool_size = 4
-''')
-    for invalid in ('tunnels = ["missing"]', 'tunnels = ["primary", "primary"]',
-                    route + '\ntarget = "127.0.0.1:8080"'):
-        edge.write_text(config.replace(route, invalid))
-        check = subprocess.run([binary, "check", "-c", edge], capture_output=True, timeout=10)
-        if check.returncode <= 0:
-            raise RuntimeError(f"expected config rejection for {invalid}, got {check.returncode}")
-    edge.write_text(config)
-    with node(binary, edge):
-        ready(port, "/", (root / "www/index.html").read_bytes())
-        wait_origin(port, None)
-        with node(binary, site / "secondary.toml"):
-            wait_origin(port, b"secondary")
-            for _ in range(2):
-                with node(binary, site / "primary.toml"):
-                    wait_origin(port, b"primary")
-                wait_origin(port, b"secondary")
-        wait_origin(port, None)
-
-
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("binary", type=Path)
-    args = parser.parse_args()
-    for test in (exercise, failover):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            try:
-                test(args.binary.resolve(), root)
-            except Exception:
-                for log in root.glob("distribution/*.log"):
-                    print(log.name, log.read_text(errors="replace"))
-                raise
-    print("PASS two edge sites, authenticated origins, offline cache, failover and recovery")
+    args = programs(argparse.ArgumentParser(description=__doc__))
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        try:
+            exercise(args, root)
+        except Exception:
+            for log in root.glob("distribution/*.log"):
+                print(log.name, log.read_text(errors="replace")[-2000:])
+            raise
+    print("PASS separate EDGE and PORT processes, two sites, authenticated origin, offline cache and recovery")
 
 
 if __name__ == "__main__":

@@ -14,7 +14,10 @@
 #include <utility>
 #include <vector>
 
+#include <edge/core/outbound.hpp>
+#ifndef TAUEDGE_GATEWAY_ONLY
 #include <edge/core/inbound/proxy_inbound.hpp>
+#endif
 
 namespace tau::edge::testing
 {

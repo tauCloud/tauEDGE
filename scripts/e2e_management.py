@@ -28,7 +28,7 @@ READ_ONLY_TOKEN = secrets.token_hex(32).encode()
 NEW_ADMIN = secrets.token_hex(32).encode()
 NEW_READER = secrets.token_hex(32).encode()
 PASSWORD = secrets.token_urlsafe(24).encode()
-PAYLOAD = b"tauEDGE management\x00echo"
+PAYLOAD = b"tauWAVE management\x00echo"
 PHONE = {"account_id": "team", "device_id": "phone"}
 IDENTITY = {**PHONE, "inbound_tag": "local", "user": "alice"}
 
@@ -365,7 +365,7 @@ outbound = "direct"
         exercise(api, proxy, target, config)
         if hasattr(signal, "SIGHUP"):
             rotate_keys(root, proc, api, log)
-        require(proc.poll() is None, "tauedge exited before shutdown")
+        require(proc.poll() is None, "tauwave exited before shutdown")
         proc.terminate()
         code = proc.wait(timeout=10)
         require(code == 0 or os.name == "nt", "nonzero exit after SIGTERM")
@@ -380,7 +380,7 @@ def running(binary, root, config):
         proc = subprocess.Popen([binary, "run", "-c", config.name], cwd=root, stdout=output, stderr=subprocess.STDOUT)
     try:
         def listeners():
-            require(proc.poll() is None, "tauedge exited during startup")
+            require(proc.poll() is None, "tauwave exited during startup")
             data = log.read_bytes()
             check_private(data)
             admin = re.search(rb"management listening on 127\.0\.0\.1 port (\d+)", data)
@@ -489,9 +489,11 @@ def idempotency(binary, root, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tauedge", type=Path)
-    binary = parser.parse_args().tauedge.resolve(strict=True)
-    with tempfile.TemporaryDirectory(prefix="tauedge-management-") as tmp:
+    parser.add_argument("tauwave", type=Path)
+    binary = parser.parse_args().tauwave.resolve(strict=True)
+    features = subprocess.check_output([binary, "--features"], text=True, timeout=10).strip()
+    require(features == "tauwave wave tide tun", f"expected standalone WAVE, got {features}")
+    with tempfile.TemporaryDirectory(prefix="tauwave-management-") as tmp:
         with socketserver.ThreadingTCPServer((HOST, 0), Echo) as echo:
             echo.daemon_threads = True
             worker = threading.Thread(target=echo.serve_forever, args=(0.05,), daemon=True)

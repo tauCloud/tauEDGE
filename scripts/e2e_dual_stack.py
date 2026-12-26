@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Check effective wildcard bindings with TCP and UDP round trips on both loopbacks."""
 
+import argparse
 import re
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from contextlib import ExitStack
@@ -78,12 +78,18 @@ target="127.0.0.1:{sock.getsockname()[1]}"
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("tauedge", type=Path)
+    binary = parser.parse_args().tauedge.resolve(strict=True)
+    features = subprocess.check_output([binary, "--features"], text=True, timeout=10).strip()
+    if features != "tauedge gateway":
+        raise RuntimeError(f"expected standalone gateway, got {features}")
     with tempfile.TemporaryDirectory() as directory:
         for address, family in (("0.0.0.0", 4), ("[::]", 6)):
             for node, local, allowed in [("", "", {4, 6}), ("dual_stack=false", "", {family}),
                                          ("dual_stack=false", "dual_stack=true", {4, 6}),
                                          ("", "dual_stack=false", {family})]:
-                exercise(sys.argv[1], Path(directory) / "node.toml", address, node, local, allowed)
+                exercise(binary, Path(directory) / "node.toml", address, node, local, allowed)
         for address, family in (("127.0.0.1", 4), ("[::1]", 6)):
-            exercise(sys.argv[1], Path(directory) / "node.toml", address, "", "", {family})
+            exercise(binary, Path(directory) / "node.toml", address, "", "", {family})
         print("10 binding policies passed for TCP and UDP")

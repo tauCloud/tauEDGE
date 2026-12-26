@@ -59,6 +59,10 @@ struct reverse_proxy_options
     /// TLS frontend and optional private roots for upstream authentication.
     std::shared_ptr<const pace::crypto::credentials> credentials;
     std::shared_ptr<const pace::crypto::trust_store> trust;
+    /// Require client authentication on this TLS listener. Never use the upstream trust store here.
+    std::shared_ptr<const pace::crypto::trust_store> client_trust;
+    /// Client credentials for one authenticated HTTPS or HTTP/2 origin.
+    std::shared_ptr<const pace::crypto::credentials> upstream_identity;
     std::vector<std::string> alpn{"h2", "http/1.1"};
     bool quic = false;
     bool h2c = false;

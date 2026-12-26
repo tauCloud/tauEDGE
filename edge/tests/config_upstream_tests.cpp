@@ -262,7 +262,7 @@ TEST_CASE("upstreams: TCP probes require TCP listeners and no proxy egress or tu
     REQUIRE(config);
     auto& group = config->upstream->front();
     group.health_interval = "10s";
-    config->node.services = std::vector<std::string>{"gateway", "proxy", "tun"};
+    config->node.services = std::vector<std::string>{"gateway"};
     CHECK(validate(*config).empty());
     SUBCASE("UDP also references the group")
     {
@@ -289,7 +289,7 @@ TEST_CASE("upstreams: TCP probes require TCP listeners and no proxy egress or tu
         CHECK(has_problem(validate(*config), "upstream[0].health_interval", "tun"));
     }
     group.health_interval.reset();
-    CHECK(validate(*config).empty());
+    CHECK_FALSE(has_problem(validate(*config), "upstream[0].health_interval"));
 }
 
 TEST_CASE("dual-stack wildcard detects forwarding to the other loopback family")

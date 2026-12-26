@@ -40,11 +40,13 @@ Windows CI uses the runner's default MSVC toolset. PACE 1.3.4 includes the [opti
 If an existing package repository cannot find PACE 1.3.4, run `xmake repo -u tau-repo -P deps` and configure again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
-Mobile builds (see `.github/workflows/ci.yml`; tests are desktop only):
+The mobile SDK builds the WAVE client runtime without gateway services. Run the host steps before selecting a cross toolchain.
 
 ```sh
-xmake f -p android -a arm64-v8a --ndk=/path/to/ndk --ndk_sdkver=30 -m release --tests=n -y && xmake build -a
-xmake f -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y && xmake build -a
+xmake f -c -P deps --components=all -y
+xmake build -P deps -y
+xmake f -c --gateway=n -p android -a arm64-v8a --ndk=/path/to/ndk --ndk_sdkver=30 -m release --tests=n -y && xmake build -a
+xmake f -c --gateway=n -p iphoneos -a arm64 --target_minver=16.3 -m release --tests=n -y && xmake build -a
 ```
 
 On a macOS host, the Android build of OpenSSL (a PACE dependency) runs the host's `ranlib`, which breaks ELF

@@ -136,7 +136,7 @@ tauPORT 负责 frp v1 帧和控制通道密码操作。`tunnel` 服务负责注�
 
 依赖方向由 [分层检查](../scripts/check_layering.py) 约束。node 组装 config、route、各 service 和 core。service 之间通过 core 契约协作，互不包含。config 和 route 均只依赖 core。协议库不反向引用 edge。
 
-运行时用 `node.services` 声明服务。精简构建 `xmake f -m debug -o build-gateway --gateway_only=y -y` 只编译网关、路由、配置、DNS 与所需的地址和网卡工具。无法通过旧配置推导或声明其他服务启动 Proxy、TUN 或 VPN。完整构建使用 `--gateway_only=n`。
+运行时用 `node.services` 声明服务。Alpha 4 的 tauedge 只负责网关。WAVE、PORT 各自编译运行，网关可按需启用 TIDE 的 AnyTLS 出站。移动端使用 `--gateway=n` 单独构建 WAVE 客户端 SDK。
 
 ---
 
@@ -641,19 +641,19 @@ tauEDGE/
 
 单机同时提供网站和网关。多个边缘节点可连接同一源站，每个边缘站点也可接入多个来源。站点分发与 VNet 互联分别配置，单独撤销。信任一个节点提供网站资源不会授予其访问账号内网、默认出口或管理 API 的权限。保持现有单机配置的默认行为。
 
-**M18** 在 [三节点示例](DISTRIBUTION.md)中，源站主动建立反向工作连接，边缘站点仅接收本地允许的服务标签。每次请求按 Host 和路径选站点，动态路由再按优先级选取当前有认证空闲连接的来源，执行本地授权后才能命中缓存。通过[多节点测试](../scripts/e2e_distribution.py)验收错误凭据、主备切换、恢复和断源行为。使用 PACE 1.3.3 的高层反代、连接池和 response_cache。[PACE #74](https://github.com/TabNahida/PACE/issues/74) 跟进逐请求授权与内置共享缓存的组合支持。
+**M18** [三节点分发](DISTRIBUTION.md)由 PORT 认证并连接源站，EDGE 从本地转发端口回源，按 Host 和路径授权后再查缓存。独立部署时，切换源站需显式更新路由。
 
 **M19** 在 [vnet serve](NETWORKS.md#跨节点互联) 之间配置单跳链接。两侧独立校验节点、账号、地址池和允许的固定设备。拓扑与授权预配置，连接和路由可用性随登录、断线与重连变化。[多节点测试](../scripts/e2e_vnet_mesh.py)覆盖同网段和异网段、跨账号地址复用及拒绝第三方中转。Linux CI 另测原生 TUN 主机路由。
 
-**M20** [站点目录](DISTRIBUTION.md#节点目录与灰度切换)与 [VNet 在线设备目录](NETWORKS.md#按在线设备更新路由)共用授权集合、租期、版本和断链撤回逻辑。站点按节点对、账号、站点、标签双向确认，设备按账号与固定主机授权。目录只允许直接对端通告，旧协议可独立运行。边缘进程在同一授权下拒绝旧版本和冲突快照，重启后重新认证并接收完整快照。无有效路由时站点返回 503，VNet 停止转发。
+**M20** PORT 维护发布者租约和版本，WAVE 维护 [VNet 在线设备目录](NETWORKS.md#按在线设备更新路由)。Alpha 3 的进程内站点目录无法向独立网关自动传递撤销或对象版本。
 
-**M21** [管理指标](MANAGEMENT.md#站点与源站指标)提供命中率、缓存字节、回源耗时、在途请求和切换次数。独立 VNet 服务记录设备与链路状态。DNS 或负载均衡器选择入口，边缘端按健康、优先级、区域、负载、时延和带宽选择来源。站点和对象版本随快照更新。[双源站、三边缘节点测试](../scripts/e2e_directory.py)覆盖并发冷启动、限流、慢源站、缓存上限、撤回、重复与离线失效、分区恢复、区域灰度与回滚。[回源测试](../edge/tests/reverse_proxy_tests.cpp)另测过期回填和重复写入。
+**M21** 独立网关提供站点缓存与请求计数。跨进程的健康、时延、按区域和负载自动选源需要后续接口，见[分发说明](DISTRIBUTION.md)。
 
 ---
 
 ### 14.5 按复用边界拆分仓库
 
-各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-alpha.1.1.lock)。[构建和回退说明](COMPONENTS.md)列出四种组合与独立部署方式。
+各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-alpha.2.lock)。[构建和回退说明](COMPONENTS.md)列出构建组合与独立部署方式。
 
 | 阶段 | 已落地的功能 | 验收入口 |
 |---|---|---|
@@ -661,10 +661,19 @@ tauEDGE/
 | M23 [x] | tauTIDE 提供流、数据报、IP 包契约和代理、VPN 协议。地址文本只需 FIN 的 tau_endpoint | 单独构建 AnyTLS、VLESS 或完整协议集 |
 | M24 [x] | tauPORT 接管原生隧道、frp 控制面、TCP/UDP、STCP、XTCP 与重载 | 独立客户端和服务端，客户端可选择 TIDE 的 AnyTLS 通道 |
 | M25 [x] | tauWAVE 接管代理与 VPN 两端、VNet、设备订阅、租约、账号策略、配额与用量接口。计价、账单与支付留给外部系统 | 独立 tauwave 可启用 PORT，默认关闭 |
-| M26 [x] | EDGE 保留网关、站点分发和客户端 SDK。网关转发到独立 WAVE 或 PORT 时可同时服务网站 | 四种嵌入组合、配置重载、[多进程互通](../scripts/e2e_components.py) |
+| M26 [x] | EDGE 保留网关、站点分发和客户端 SDK。网关转发到独立 WAVE 或 PORT 时可同时服务网站 | 独立构建、配置重载、[多进程互通](../scripts/e2e_components.py) |
 | M27 [x] | tauRepo 固定四份源码，保持 PACE 每日同步。替换子模块，保留历史 CLI、配置与 C ABI | 干净构建、回退旧提交、[源码与许可检查](../scripts/check_components.py) |
 
 WireGuard 对端状态仍属于协议，跨协议路径选择、账号和设备授权归 WAVE。更换组件要同步更新版本锁与适配代码。
+
+### 14.6 Alpha 4 的部署边界和后续验收
+
+- [x] 默认发布网关，分别构建各服务并通过真实连接联调，桌面制品与最小源码集仅提供网关。`--features` 标识已编译能力，未启用的服务在检查配置时被拒绝。
+- [x] 两个网关通过 PACE 做 HTTPS 或 HTTP/2 回源，可启用双向 TLS。测试信任根更换、连接复用和错误证书。
+- [x] 可选的 AnyTLS 出站连接独立 WAVE，不启动代理服务。FIN 拆出地址库，纯 VPN 的 TIDE 不依赖 FIN。
+- [ ] 为 PORT 的租约和撤销、缓存对象版本与健康指标设计带授权的进程间接口。恢复自动选源与逐对象失效后验证旧部署迁移。
+- [ ] 将共享配置与节点运行时从 WAVE 服务源码中进一步分离，缩小最小源码包。将 WAVE 的 TUN 设备适配与服务端需要的包处理分别编译。
+- [ ] 将独立 WAVE 的下载回归和 PORT 断线重连纳入各自持续测试。FIN 验证不同平台的独立安装，TIDE 继续跟踪 QUIC 单流吞吐。
 
 ## 15. 主要风险
 

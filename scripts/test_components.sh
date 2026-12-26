@@ -4,6 +4,10 @@ set -euo pipefail
 edge="${1:?path to the built tauedge CLI required}"
 shift
 python3 -I scripts/check_components.py
+if [[ $(cat deps/src/PROFILE) != all ]]; then
+    echo 'Integration tests require xmake f -c -P deps --components=all -y && xmake build -P deps -y' >&2
+    exit 1
+fi
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 root=$(cd "$root" && pwd)
@@ -33,3 +37,6 @@ cp -R deps/src/tau_wave "$root/tauWAVE"
 )
 python3 -I -B scripts/e2e_components.py --edge "$edge" --server "$root/server" \
     --client "$root/client" --tide-client "$root/linked" --wave "$root/wave"
+if [[ -n "${TAU_TIDE_GATEWAY:-}" ]]; then
+    python3 -I -B scripts/e2e_gateway_tide.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
+fi

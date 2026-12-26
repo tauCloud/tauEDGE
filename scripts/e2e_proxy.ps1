@@ -1,7 +1,7 @@
 # End-to-end test of the local proxy node on Windows (Linux and macOS: scripts/e2e_proxy.sh). No administrator
 # rights needed.
 #
-#   pwsh scripts/e2e_proxy.ps1 -Tauedge path\to\tauedge.exe
+#   pwsh scripts/e2e_proxy.ps1 -Tauedge path\to\tauwave.exe
 #
 # Runs `tauedge run` with a mixed inbound on 127.0.0.1 (a port the system picks, read from the log), a rule sending
 # example.org to `block`, and a [dns] section with 1.1.1.1, then checks that
@@ -167,7 +167,7 @@ $shell = [System.Diagnostics.Process]::Start($start)
 for ($i = 0; $i -lt 50 -and -not $process; $i++)
 {
     $child = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($shell.Id)" |
-        Where-Object { $_.Name -eq 'tauedge.exe' } | Select-Object -First 1
+        Where-Object { $_.Name -eq [IO.Path]::GetFileName($Tauedge) } | Select-Object -First 1
     if ($child)
     {
         $process = Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
@@ -237,6 +237,6 @@ if (-not $process.WaitForExit(20000))
 $process.WaitForExit() # flushes the exit code
 Write-Host "exit status $($process.ExitCode)"
 if ($process.ExitCode -ne 0) { Fail "the node exited with status $($process.ExitCode) after Ctrl-C" }
-if (-not (Select-String -Path $log -Pattern 'tauedge stopped' -Quiet)) { Fail 'the node did not log its shutdown' }
+if (-not (Select-String -Path $log -Pattern 'tauwave stopped' -Quiet)) { Fail 'the node did not log its shutdown' }
 Get-Content $log -Tail 5
 Finish

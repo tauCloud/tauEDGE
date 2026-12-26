@@ -1,6 +1,6 @@
 # 静态网站与 HTTP 反向代理
 
-完整版和精简版 Gateway 都使用 `type = "reverse_proxy"` 发布网站。一个监听器可以同时提供本地文件和后端 API。静态站点无需额外的 HTTP 服务进程。下面是最小明文示例。
+网关使用 `type = "reverse_proxy"` 发布网站。一个监听器可以同时提供本地文件和后端 API。静态站点无需额外的 HTTP 服务进程。下面是最小明文示例。
 
 ```toml
 [node]
@@ -50,28 +50,17 @@ HTTPS 入口的 `http3_port = 443` 让客户端通过 `Alt-Svc` 发现相同主�
 
 TCP 443 仍可在 Gateway 前置 `tls_passthrough` 后按 SNI 区分站点与代理。
 
-## HTTP/3 与 Hysteria 2 共用 UDP
+## 网站与独立代理
 
-完整版可让一个 `hysteria2` 入站同时提供网站。在该入站配置 `files`、`target` 或 `routes` 即可。指定 `node.services` 时同时启用 `proxy` 和 `gateway`。下面是在原有 Hysteria 2 入站上增加静态站和 API 的写法，完整示例见[组合配置](../examples/site-and-gateway.toml)。
+分别启动 [WAVE](../examples/site-wave.toml) 和 [EDGE](../examples/site-and-gateway.toml)，准备好本机 8080 上的站点。示例仅用于回环，部署前更换域名、证书与凭据。
 
-```toml
-[[inbound]]
-tag = "shared"
-type = "hysteria2"
-listen = "0.0.0.0:443/udp"
-users = [{ name = "alice", password = "replace-before-use" }]
-files = { root = "www" }
-routes = [{ path = "/api", target = "h2://localhost:9443" }]
-
-[inbound.tls]
-certificate_path = "tls/site.pem"
-key_path = "tls/site.key"
+```sh
+tauwave run -c examples/site-wave.toml
+# 另一个终端
+tauedge run -c examples/site-and-gateway.toml
 ```
 
-- 两种客户端可使用相同域名、证书和 UDP 端口。此端口只绑定一次，删除原来同地址同端口的 `reverse_proxy` UDP 入站。TCP 入口仍可用 `http3_port` 公告该 UDP 端口。
-- PACE 的 `serve_until_handoff` 先处理 HTTP/3。共享监听器保留 `POST /auth` 用于 Hysteria 2，只有认证成功且响应已确认才交接连接。认证失败返回 404，凭据不发给源站。网站无需 Hysteria 2 账号，站点接口自行鉴权。需要公开 `POST /auth` 时使用独立监听器。
-- 网站使用共享入站的标签，回源按匿名 HTTP 会话匹配规则。变更共享入站配置会重启该监听器。独立 `reverse_proxy` 的站点路由支持原地更新。
-- 标准 HTTP/3 客户端不支持 Salamander 封装。共享网站与 `obfs`、`masquerade` 互斥。需要保留这两项时把网站放在另一 UDP 地址或端口。
+EDGE 在 TCP 18443 按 SNI 分发，`localhost` 交给本站 HTTPS，`proxy.example.org` 交给 WAVE AnyTLS。HTTP/3 使用 UDP 18443。Hysteria 2 使用 UDP 18446，报文由网关转发到 WAVE 的 UDP 18447。Alpha 3 合并进程的 QUIC 会话交接不跨进程，升级时请调整 Hysteria 2 客户端端口或使用不同的 IP。
 
 ## 文件发布规则
 
@@ -106,7 +95,7 @@ TLS 回源验证服务器证书和目标主机名，默认使用系统信任根�
 
 ## 多节点分发和公开资源缓存
 
-每个 `[[inbound.routes]]` 可在 `target`、`files`、`tunnels` 中选一个。完整版的 `tunnels` 接受 1 至 16 个不同的原生 TCP 服务端标签。按列表顺序选择有已认证空闲工作连接的服务，回环交接只允许本机直连出站。不可用时返回 503，选定来源后发生的传输失败不会自动重发到其他节点。参见[主备站点和三节点部署](DISTRIBUTION.md)。
+默认网关的每个 `[[inbound.routes]]` 使用 `files` 发布本地目录，或用 `target` 指定回源地址。通过独立 tauPORT 回源时，将 `target` 设为本机 `tauport-server` 的回环地址和端口。网关不读取 PORT 的内存目录，也不接受 `tunnels = [...]`。未命中缓存且回源不可用时返回 502。部署和切换过程见[多节点站点分发](DISTRIBUTION.md)。
 
 ```toml
 [[inbound.routes]]
@@ -117,8 +106,8 @@ cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
 
 - 默认关闭。HTTP 回源路由设置 `cache.max_bytes` 开启，每条路由最多 256 MiB、1024 项。单个对象默认 256 KiB，最多 4 MiB 且不能大于预算。过期时间默认 60 秒，可设 1 至 86400 秒。并发填充另留一份同等大小的正文预算，超过时仅转发。缓存预算不等于进程内存上限。
 - 只对公开、内容稳定的文件启用。无查询、无正文的普通 GET 可以命中，带 Cookie、Authorization、Range、条件头、自定义头、Cache-Control 或升级请求的流量绕过。只接收完整的 200 响应，要求源站明确返回 `Cache-Control: public, max-age=N`。不接受额外缓存指令、Vary、Set-Cookie、Age、压缩编码、尾部字段或部分内容。沿用源站新鲜期并受本地时限约束，命中时发送 Age。路径建议使用内容版本。
-- 先按当前策略授权，拒绝时不访问缓存。路由无法稳定复用时直接按正常转发流程处理，例如有动态出站选择器或会话限制。缓存仅在同一站点路由、配置代际、出站、服务标签、Host 和请求目标之间共享。未命中时继续流式转发，成功完成后才写入缓存。启用[节点目录](DISTRIBUTION.md#节点目录与灰度切换)后，缓存还按来源的站点和对象版本隔离，支持按路径失效。
-- PACE 1.3.3 的高层反代不能同时设置 `route` 和内置缓存。这里复用 PACE 的 `response_cache`，在自定义路由回调中按授权范围查询。上游进度见 [PACE #74](https://github.com/TabNahida/PACE/issues/74)。
+- 先按当前策略授权，拒绝时不访问缓存。路由无法稳定复用时直接按正常转发流程处理，例如有动态出站选择器或会话限制。缓存仅在同一站点路由、配置代际、出站、服务标签、Host 和请求目标之间共享。未命中时继续流式转发，成功完成后才写入缓存。独立 [PORT 目录](DISTRIBUTION.md#节点目录与灰度切换)的版本变更和撤销不会使已缓存的公开响应失效。需要立即生效的变更可使用带版本的资源路径。
+- 网关通过 PACE 高层反代转发请求，并在每次查询缓存前应用当前的路由和授权策略。
 
 ## 回源连接池
 
