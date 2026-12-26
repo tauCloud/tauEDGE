@@ -446,10 +446,12 @@ TEST_CASE("node: every example configuration is valid")
         if (name.starts_with("frp-") || name.starts_with("tunnel-"))
         {
             REQUIRE_FALSE(loaded);
-            CHECK(std::ranges::any_of(loaded.error(), [](const auto& error)
-            {
-                return error.path == "tunnel" && error.message.contains("tauPORT");
-            }));
+            CHECK(
+                std::ranges::any_of(
+                    loaded.error(),
+                    [](const auto& error) { return error.path == "tunnel" && error.message.contains("tauPORT"); }
+                )
+            );
             continue;
         }
 #endif

@@ -1,4 +1,5 @@
 #include "hysteria2/loopback_support.hpp"
+
 #include <tau/wave/peer_path.hpp>
 
 TEST_CASE("hysteria2 carries TCP and UDP over one ICE mapping with an injected listener")

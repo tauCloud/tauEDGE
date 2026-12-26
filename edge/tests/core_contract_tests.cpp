@@ -1,10 +1,9 @@
-#include <edge/core/outbound.hpp>
-
 #include <pace/net/tcp.hpp>
 
-#include <doctest/doctest.h>
-
 #include <type_traits>
+
+#include <doctest/doctest.h>
+#include <edge/core/outbound.hpp>
 
 // The contract headers are what parallel work builds on: keep them compiling and keep tcp::stream adaptable.
 TEST_CASE("edge/core contract: stream adapts pace::tcp::stream")

@@ -6,9 +6,9 @@
 #include <vector>
 
 #include <doctest/doctest.h>
+#include <edge/config/capabilities.hpp>
 #include <edge/config/config.hpp>
 #include <edge/node/build.hpp>
-#include <edge/config/capabilities.hpp>
 
 static_assert(tau::edge::config::describe_service("tunnel").reverse_open);
 static_assert(tau::edge::config::describe_service("frp").reverse_open);

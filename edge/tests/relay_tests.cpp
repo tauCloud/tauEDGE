@@ -56,9 +56,18 @@ TEST_CASE("relay handler: TCP session through the direct outbound, with half-clo
 TEST_CASE("relay handler: protocol downloads drain a large reply after the request FIN")
 {
     std::string protocol;
-    SUBCASE("AnyTLS") { protocol = "anytls"; }
-    SUBCASE("VLESS") { protocol = "vless"; }
-    SUBCASE("Hysteria 2") { protocol = "hysteria2"; }
+    SUBCASE("AnyTLS")
+    {
+        protocol = "anytls";
+    }
+    SUBCASE("VLESS")
+    {
+        protocol = "vless";
+    }
+    SUBCASE("Hysteria 2")
+    {
+        protocol = "hysteria2";
+    }
     pace::run(
         [&protocol](pace::io_context& io) -> pace::task<void>
         {
