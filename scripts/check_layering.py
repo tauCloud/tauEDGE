@@ -105,7 +105,7 @@ def main() -> int:
                  "tau_tide/tau_proxy", "tau_tide/tau_vpn"):
         library = COMPONENTS / name
         if not (library / "xmake.lua").is_file():
-            violations.append(f"Missing {name}. Run xmake f -P deps -y and xmake build -P deps")
+            violations.append(f"Missing {name}. Run xmake f -c -P deps -y and xmake build -P deps")
             continue
         check_library(library, violations)
     if not (RUNTIME / "edge" / "node" / "node.cpp").is_file():

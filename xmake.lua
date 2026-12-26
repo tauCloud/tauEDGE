@@ -63,7 +63,7 @@ end
 local root = os.projectdir()
 local locks = os.files(path.join(root, "deps/*.lock"))
 if #locks ~= 1 or not os.isfile(path.join(root, "deps/src", path.basename(locks[1]) .. ".ready")) then
-    raise("Missing or stale component packages. Run xmake f -P deps -y and xmake build -P deps first.")
+    raise("Missing or stale component packages. Run xmake f -c -P deps -y and xmake build -P deps first.")
 end
 add_includedirs("deps/src/tau_port/include")
 includes("deps/src/tau_tide/tau_transfer")

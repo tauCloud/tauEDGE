@@ -33,7 +33,7 @@ certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address u
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
 
 ```sh
-xmake f -P deps -y
+xmake f -c -P deps -y
 xmake build -P deps -y
 python3 -I scripts/check_components.py
 xmake f -c -m debug -y
@@ -77,7 +77,7 @@ its original ledger using the matching unused receipt.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Set `node.services`
 to `["gateway", "proxy"]` when using a proxy outbound. Existing `roles` configurations keep working.
 
-The [component lock](deps/0.1.0-split.1.lock) selects source packages from
+The [component lock](deps/0.1.0-split.2.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
 The full build embeds WAVE and PORT. A gateway can also forward to standalone services while serving Web traffic.

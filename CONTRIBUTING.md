@@ -27,7 +27,7 @@ CI runs `python3 -I scripts/check_layering.py` on every change.
 Requires xmake 3.0+ and a C++23 compiler (GCC 14+, Clang 18+/Apple Clang 16+, MSVC 19.4x).
 
 ```sh
-xmake f -P deps -y
+xmake f -c -P deps -y
 xmake build -P deps -y
 python3 -I scripts/check_components.py
 xmake f -c -m debug -y

@@ -19,6 +19,8 @@ target("components")
         local stage = path.join(os.projectdir(), "stage")
         local modules = {tauFIN = "tau_tun", tauTIDE = "tau_tide", tauPORT = "tau_port", tauWAVE = "tau_wave"}
         local version = tostring(project.required_package("taufin"):version())
+        assert(os.isfile(path.join(os.projectdir(), version .. ".lock")),
+               "Package lock changed. Refresh with xmake f -c -P deps -y")
         if os.isfile(path.join(root, ".generated")) and os.isfile(path.join(root, version .. ".ready"))
             and os.isfile(path.join(root, "VERSION")) and io.readfile(path.join(root, "VERSION")) == version then
             for _, name in pairs(modules) do
