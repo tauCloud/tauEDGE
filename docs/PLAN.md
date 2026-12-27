@@ -720,7 +720,7 @@ WAVE ─┘                                  └─ WAVE
 | M36 [x] | 将原 Python mesh 的服务注册、租约、授权、对象分发和跨节点流逐项迁入 C++ | [原生 mesh](MESH.md) 复用三节点撤销、隔离、失联与缓存联测，独立 PORT、WAVE 校验交付。旧状态可离线迁移 |
 | M37 [x] | 中心间快照复制与分批发布，收集安装和运行时应用回执 | [中心联测](../scripts/e2e_cluster.py)覆盖断点恢复、版本冲突、少数派隔离、证书轮换和重启门槛。各服务保留配置校验权 |
 
-[M37 性能复测](benchmarks/gateway-m37.md)记录并发回环、高延迟、限速和 UDP 丢包结果。PACE 1.3.10 已包含上游修复，继续复测高延迟多流上传，见 [PACE #89](https://github.com/TabNahida/PACE/issues/89)。
+[M37 性能复测](benchmarks/gateway-m37.md)记录并发回环、高延迟、限速和 UDP 丢包结果。PACE 1.3.10 已包含上游修复，继续复测高延迟多流上传，另跟踪 [PACE #90](https://github.com/TabNahida/PACE/issues/90)。此前问题见 [PACE #89](https://github.com/TabNahida/PACE/issues/89)。
 
 ### 下一版 Alpha 前的验收
 

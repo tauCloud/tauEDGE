@@ -64,6 +64,16 @@ def counters():
             for q in data if q["kind"] == "netem"}
 
 
+def udp_counters():
+    if not sys.platform.startswith("linux"):
+        return {}
+    lines = [line.split()[1:] for line in Path("/proc/net/snmp").read_text().splitlines()
+             if line.startswith("Udp:")]
+    keys, values = lines
+    return {k: int(v) for k, v in zip(keys, values)
+            if k in ("InErrors", "RcvbufErrors", "SndbufErrors", "NoPorts")}
+
+
 def udp_load(port, count):
     times = {}
     received = {}
@@ -86,7 +96,8 @@ def udp_load(port, count):
                 received.setdefault(seq, 1000 * (time.monotonic() - times[seq]))
     if not received:
         raise RuntimeError("all UDP echoes lost")
-    return dict(sent=count, received=len(received), rtt_ms=metrics(list(received.values())))
+    return dict(sent=len(times), received=len(received), missing=sorted(times.keys() - received.keys()),
+                rtt_ms=metrics(list(received.values())))
 
 
 def measure(args, root, profile, endpoints, case):
@@ -106,6 +117,7 @@ def measure(args, root, profile, endpoints, case):
             with ThreadPoolExecutor(2) as pool:
                 for _ in range(args.runs):
                     for mode, values in [(b"D", down), (b"U", up)]:
+                        before = udp_counters()
                         stream = pool.submit(bulk, tcp, clients, args.mib, mode)
                         datagrams = pool.submit(udp_load, udp, args.datagrams)
                         while True:
@@ -116,9 +128,13 @@ def measure(args, root, profile, endpoints, case):
                             time.sleep(.05)
                         values.append(stream.result())
                         udp_stats = datagrams.result()
-                        if case == "clean" and udp_stats["received"] != args.datagrams:
-                            raise RuntimeError("lost clean loopback datagrams")
-                        emit(profile=profile, case=case, clients=clients, mode=mode.decode(), udp=udp_stats)
+                        errors = {k: v-before[k] for k, v in udp_counters().items()}
+                        emit(profile=profile, case=case, clients=clients, mode=mode.decode(),
+                             udp=udp_stats, kernel_udp_errors=errors)
+                        if udp_stats["sent"] != args.datagrams:
+                            raise RuntimeError("driver missed the UDP send deadline")
+                        if case == "clean" and udp_stats["missing"]:
+                            raise RuntimeError(f"missing clean datagrams {udp_stats['missing']}, kernel {errors}")
             queues = counters() if case != "clean" else {}
             if case != "clean" and (len(queues) != 2 or any(q["packets"] == 0 for q in queues.values())):
                 raise RuntimeError("both netem queues must carry traffic")
