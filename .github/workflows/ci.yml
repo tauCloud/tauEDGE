@@ -54,6 +54,7 @@ jobs:
           python3 -I scripts/check_components.py
           python3 -I scripts/check_layering.py
           test "$(cat deps/src/PROFILE)" = gateway
+          test -z "$(find deps/src -type d -mindepth 1 -print -quit)"
           xmake f -c -o build-default -m debug -y $TOOLCHAIN
           xmake build -a -y
           xmake test -v
@@ -115,6 +116,10 @@ jobs:
           xmake run -P registry/tests/fin fin-consumer
       - name: Build independent gateway, proxy and tunnel executables
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I scripts/build_services.py debug ${{ matrix.toolchain }}
+      - name: Verify EDGE node grants, delegated cache, PORT and WAVE links
+        if: runner.os == 'Linux'
+        timeout-minutes: 3
+        run: /usr/bin/python3 -I -B scripts/e2e_mesh.py build-services/bin
       - name: Configure WAVE SDK and protocol unit tests
         id: configure-sdk
         run: xmake f -c -m debug --gateway=n -y ${{ matrix.toolchain }}

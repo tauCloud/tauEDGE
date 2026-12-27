@@ -31,3 +31,7 @@ single-state.json.tmp-*
 tauedge-*.managed.toml
 tauedge-*.managed.lock
 .tauedge-*.tmp
+
+# Runtime high-water marks, service leases and Python caches.
+mesh.sqlite3*
+__pycache__/

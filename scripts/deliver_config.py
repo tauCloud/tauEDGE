@@ -39,7 +39,7 @@ def exclusive(path):
         yield
 
 
-def deliver(bin_dir, config, service, instance, directory):
+def deliver(bin_dir, config, service, instance, directory, revision_required=None):
     def program(name):
         return bin_dir / (name + (".exe" if os.name == "nt" else ""))
 
@@ -60,6 +60,8 @@ def deliver(bin_dir, config, service, instance, directory):
         source = directory / entry["source"]
         payload = read_private(source, LIMIT)
         revision = entry["revision"]
+        if revision_required is not None and revision != revision_required:
+            raise ValueError("local delivery revision mismatch")
         marker = f"# tauedge-managed-v1 {service} {instance} ".encode()
         candidate = marker + str(revision).encode() + b"\n" + payload
         try:
@@ -110,10 +112,11 @@ if __name__ == "__main__":
     parser.add_argument("--directory", type=Path, required=True, help="private directory of this local instance")
     parser.add_argument("--service", choices=PROGRAMS, required=True)
     parser.add_argument("--instance", required=True)
+    parser.add_argument("--revision", type=int, help="require this exact locally configured revision")
     args = parser.parse_args()
     try:
         path, status = deliver(args.bin_dir.resolve(strict=True), args.config.resolve(strict=True),
-                               args.service, args.instance, args.directory.resolve(strict=True))
+                               args.service, args.instance, args.directory.resolve(strict=True), args.revision)
         print(status, path)
     except (ValueError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"delivery failed: {error}\n")

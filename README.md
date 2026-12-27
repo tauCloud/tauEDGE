@@ -19,7 +19,9 @@ The [three-node example](docs/DISTRIBUTION.md) uses PORT for origins that dial o
 [signed directory updates](docs/DISTRIBUTION.md#签名目录与自动选源) for automatic failover and cache invalidation.
 For private origins, [bind route readers to mTLS keys](docs/NODE_ACCESS.md#只让-east-获取商品目录).
 Each program owns its TOML. Operators can opt into [versioned local configuration delivery](docs/COMPONENTS.md#本机配置交付).
-The [roadmap](docs/PLAN.md#147-节点授权与依赖边界) assigns future inter-node distribution to EDGE.
+The optional [EDGE distribution process](docs/MESH.md) uses Python 3.11+ and mutual TLS. It handles
+leased service discovery, explicitly delegated object reads and node-to-node streams for PORT and WAVE.
+The C++ gateway builds and runs independently of this process and the four component repositories.
 
 **Access services.** [VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
 the same account across nodes, including sites with different IPv4 subnets. With the directory enabled,
@@ -40,9 +42,6 @@ certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address u
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
 
 ```sh
-xmake f -c -P deps -y
-xmake build -P deps -y
-python3 -I scripts/check_components.py
 xmake f -c -m debug -y
 xmake build -a
 xmake test

@@ -3,12 +3,9 @@
 从 Alpha 4 起，官方桌面版和新建构建目录都默认只运行网关。已发布的 Alpha 3 包保持原有组合。
 升级前运行 `tauedge --features` 确认能力，再用 `tauedge check -c 现有配置.toml` 检查配置。若配置要求未编译的服务，启动会失败。可以保留现有节点，把代理或隧道迁移到独立进程，再切换入口。
 
-EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，开发配方 `0.1.0-dev.2` 固定 WAVE 开发提交，保留原有 PORT、FIN 和 TIDE 提交。官方源码压缩包预置网关子集。从 Git 检出时，在项目根目录执行下列命令。前两步在构建主机运行，交叉编译参数从第四步开始传入。
+默认网关可以直接从 Git 检出构建。它只需要通用构建依赖和 PACE。若使用可选协议或移动 SDK，通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，开发配方 `0.1.0-dev.2` 固定 WAVE 开发提交，保留原有 PORT、FIN 和 TIDE 提交。
 
 ```sh
-xmake f -c -P deps -y
-xmake build -P deps -y
-python3 -I scripts/check_components.py
 xmake f -c -m release -o build-gateway -y
 xmake build -a -y
 xmake test
@@ -31,11 +28,9 @@ Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 ED
 
 准备全部组件后，`python3 -I scripts/build_services.py release` 分别执行各项目的独立构建，得到 `build-services/bin/` 下的 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client`。网站分发和多进程测试使用各自的配置，不能把它们拼接成一份配置。
 
-标准构建不获取 PORT。它从 FIN 选取端点与地址工具，从 TIDE 选取传输接口，从 WAVE 选取配置、路由和节点运行时代码。它不编译 TUN 设备、用户态协议栈、代理协议或 VPN 服务端。Linux 仍可选用操作系统已有的 VPN 接口。FIN 的虚拟设备由 WAVE 的 TUN 功能使用，WAVE 的服务端还需要网络包处理和用户态出网能力。
+默认网关的 [gateway/](../gateway/README.md) 包含专用运行时、地址和 CIDR 解析、抽象传输接口及其原始许可。构建不再下载 FIN、TIDE、PORT 或 WAVE。出站网卡绑定使用 PACE，Windows 和 macOS 双栈 UDP 为映射地址补设 IPv4 网卡选项。Linux 可以使用系统已有的 VPN 接口。网关不创建 TUN 设备。
 
-网关使用 FIN 的 `tau_endpoint` 解析 `host:port`、`[IPv6]:port` 与 CIDR 前缀，统一 IPv4 和 IPv6 地址的比较。出站网卡绑定使用 PACE，Windows 和 macOS 双栈 UDP 还会为映射地址补设 IPv4 网卡选项。这些功能与创建 TUN 设备无关。WAVE 的 `runtime` 同时承载配置加载、路由、DNS、重载、管理 API 和会话调度，网关还复用其命令行入口。只运行网关时不需要安装或启动 WAVE。
-
-后续先将主机网络工具与虚拟设备适配拆成独立构建目标，再把共享运行时与代理服务的编译清单分开。是否需要独立仓库取决于实际复用需求。详见[拆分计划](PLAN.md#147-节点授权与依赖边界)。
+[节点分发进程](MESH.md) 独立启动，不影响 C++ 网关依赖。它与服务通过有独立身份的本机适配器协作。默认部署不启动该进程。
 
 独立运行的 WAVE 默认关闭 PORT，独立 PORT 默认关闭 TIDE。两者分别通过 `--tunnels=enabled` 和 `--tide=y` 选择附加能力。网关可把 TCP 或 UDP 转发给同机或其他主机的这些进程。
 
