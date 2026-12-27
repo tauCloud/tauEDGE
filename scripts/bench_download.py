@@ -60,7 +60,7 @@ def run(binary, config):
                 time.sleep(0.4)
                 if proc.poll() is not None:
                     raise RuntimeError(f"{binary} stopped during startup")
-                yield
+                yield proc
             except Exception:
                 log.seek(0)
                 print(log.read().decode(errors="replace")[-1600:])

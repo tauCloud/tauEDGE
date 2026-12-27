@@ -158,7 +158,7 @@ def metrics(values):
 
 
 @contextmanager
-def gateway(args, root, profile, endpoints):
+def gateway(args, root, profile, endpoints, observe=None):
     if profile == "raw":
         yield endpoints
         return
@@ -174,9 +174,11 @@ target = "{HOST}:{dest}"
 '''
         if profile != "direct":
             relay = stack.enter_context(peer(args.wave, root, profile, proxy))
-            stack.enter_context(run(args.wave, relay.server.read_text()))
+            wave = stack.enter_context(run(args.wave, relay.server.read_text()))
             conf += relay.outbound
-        stack.enter_context(run(args.edge, conf))
+        edge = stack.enter_context(run(args.edge, conf))
+        if observe:
+            observe(edge, wave if profile != "direct" else None, proxy)
         yield tcp, udp
 
 
