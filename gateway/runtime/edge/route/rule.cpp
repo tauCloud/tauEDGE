@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 #include <edge/route/rule.hpp>
-#include <tau/tun/address.hpp>
+#include <tau/net/prefix.hpp>
 
 namespace tau::edge::route
 {
@@ -41,25 +41,16 @@ std::string normalize_domain(std::string_view domain)
     return pace::ascii::to_lower(std::string(domain));
 }
 
-tau::tun::ip_address unmap_ipv4(const tau::tun::ip_address& address) noexcept
+pace::net::ip_address unmap_ipv4(const pace::net::ip_address& address) noexcept
 {
-    if (address.version != tau::tun::ip_version::v6)
-    {
-        return address;
-    }
-    const auto& b = address.bytes;
-    if (std::all_of(b.begin(), b.begin() + 10, [](std::uint8_t x) { return x == 0; }) && b[10] == 0xff && b[11] == 0xff)
-    {
-        return tau::tun::ip_address::v4(b[12], b[13], b[14], b[15]);
-    }
-    return address;
+    return address.unmapped();
 }
 
-bool is_private_address(const tau::tun::ip_address& raw) noexcept
+bool is_private_address(const pace::net::ip_address& raw) noexcept
 {
     const auto address = unmap_ipv4(raw);
-    const auto& b = address.bytes;
-    if (address.version == tau::tun::ip_version::v4)
+    const auto& b = address.bytes();
+    if (address.family() == pace::address_family::ipv4)
     {
         return b[0] == 0                                                      // unspecified ("this network")
                || b[0] == 10                                                  // RFC 1918
@@ -160,27 +151,27 @@ bool domain_set::empty() const noexcept
 
 void ip_set::add(std::string_view text)
 {
-    const auto prefix = tau::tun::ip_prefix::parse(text);
+    const auto prefix = tau::net::parse_prefix(text);
     if (!prefix)
     {
         throw std::invalid_argument("bad IP prefix: " + std::string(text));
     }
-    add(prefix->address, prefix->length);
+    add(prefix->address(), prefix->length());
 }
 
-void ip_set::add(const tau::tun::ip_address& raw, unsigned prefix_length)
+void ip_set::add(const pace::net::ip_address& raw, unsigned prefix_length)
 {
     auto address = raw;
-    if (address.version == tau::tun::ip_version::v6)
+    if (address.family() == pace::address_family::ipv6)
     {
         const auto unmapped = unmap_ipv4(address);
-        if (unmapped.version == tau::tun::ip_version::v4)
+        if (unmapped.family() == pace::address_family::ipv4)
         {
             address = unmapped;
             prefix_length = prefix_length >= 96 ? prefix_length - 96 : 0;
         }
     }
-    const unsigned bits = address.version == tau::tun::ip_version::v4 ? 32 : 128;
+    const unsigned bits = address.family() == pace::address_family::ipv4 ? 32 : 128;
     if (prefix_length > bits)
     {
         throw std::invalid_argument("IP prefix length over " + std::to_string(bits));
@@ -191,10 +182,10 @@ void ip_set::add(const tau::tun::ip_address& raw, unsigned prefix_length)
     {
         const unsigned kept = prefix_length > i * 8 ? std::min(8u, prefix_length - i * 8) : 0;
         const auto mask = static_cast<std::uint8_t>(kept == 0 ? 0 : 0xff << (8 - kept));
-        low[i] = static_cast<std::uint8_t>(address.bytes[i] & mask);
+        low[i] = static_cast<std::uint8_t>(address.bytes()[i] & mask);
         high[i] = static_cast<std::uint8_t>(low[i] | static_cast<std::uint8_t>(~mask));
     }
-    auto& ranges = address.version == tau::tun::ip_version::v4 ? v4_ : v6_;
+    auto& ranges = address.family() == pace::address_family::ipv4 ? v4_ : v6_;
     ranges.emplace_back(low, high);
     sorted_ = false;
 }
@@ -221,11 +212,12 @@ void ip_set::optimize()
     sorted_ = true;
 }
 
-bool ip_set::contains(const tau::tun::ip_address& raw) const
+bool ip_set::contains(const pace::net::ip_address& raw) const
 {
     const auto address = unmap_ipv4(raw);
-    const auto& ranges = address.version == tau::tun::ip_version::v4 ? v4_ : v6_;
-    const key& value = address.bytes;
+    const auto& ranges = address.family() == pace::address_family::ipv4 ? v4_ : v6_;
+    key value{};
+    std::ranges::copy(address.bytes(), value.begin());
     if (!sorted_)
     {
         return std::ranges::any_of(

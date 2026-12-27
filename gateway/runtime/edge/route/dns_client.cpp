@@ -119,7 +119,7 @@ std::string endpoint_text(const std::string& host, std::uint16_t port)
 
 bool is_numeric(std::string_view host)
 {
-    return tau::tun::ip_address::parse(host).has_value();
+    return pace::net::ip_address::parse(host).has_value();
 }
 
 // A resolver can release its connection before PACE's HTTP/2 or QUIC tasks finish using the transport.
@@ -497,19 +497,19 @@ struct dns_client::implementation : std::enable_shared_from_this<implementation>
 
     selection select(std::string_view name, std::optional<std::uint16_t> type, const session_meta* session) const
     {
-        std::optional<tau::tun::ip_address> source;
-        std::optional<tau::tun::ip_address> destination;
+        std::optional<pace::net::ip_address> source;
+        std::optional<pace::net::ip_address> destination;
         if (session)
         {
-            source = tau::tun::ip_address::parse(session->source.host);
-            destination = tau::tun::ip_address::parse(session->destination.host);
+            source = pace::net::ip_address::parse(session->source.host);
+            destination = pace::net::ip_address::parse(session->destination.host);
         }
         const match_context context{
             .inbound_tag = session ? std::string_view(session->inbound_tag) : std::string_view{},
             .transport = session ? session->transport : network::udp,
             .domain = name,
-            .destination_addresses = destination ? std::span<const tau::tun::ip_address>(&*destination, 1)
-                                                 : std::span<const tau::tun::ip_address>{},
+            .destination_addresses = destination ? std::span<const pace::net::ip_address>(&*destination, 1)
+                                                 : std::span<const pace::net::ip_address>{},
             .destination_port = session ? session->destination.port : std::uint16_t{53},
             .source_address = source,
             .source_port = session ? session->source.port : std::uint16_t{0},
@@ -963,9 +963,9 @@ std::uint64_t dns_client::upstream_queries() const noexcept
 pace::task<resolved_addresses> dns_client::resolve(std::string host, std::optional<query_strategy> strategy)
 {
     auto self = impl_->begin_query();
-    if (const auto address = tau::tun::ip_address::parse(host))
+    if (const auto address = pace::net::ip_address::parse(host))
     {
-        const bool v6 = address->version == tau::tun::ip_version::v6;
+        const bool v6 = address->family() == pace::address_family::ipv6;
         if ((strategy == query_strategy::ipv4_only && v6) || (strategy == query_strategy::ipv6_only && !v6))
         {
             throw std::system_error(make_error_code(pace::dns::errc::no_data), "dns: " + host);

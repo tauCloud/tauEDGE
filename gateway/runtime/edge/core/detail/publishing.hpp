@@ -1,5 +1,6 @@
 #pragma once
 
+#include <pace/net/address.hpp>
 #include <pace/runtime/ascii.hpp>
 
 #include <charconv>
@@ -8,8 +9,6 @@
 #include <string>
 #include <string_view>
 #include <system_error>
-
-#include <tau/tun/address.hpp>
 
 namespace tau::edge::detail
 {
@@ -60,7 +59,7 @@ enum class backend_protocol
     {
         return std::nullopt;
     }
-    if (const auto ip = tau::tun::ip_address::parse(host))
+    if (const auto ip = pace::net::ip_address::parse(host))
     {
         if (dns_only)
         {

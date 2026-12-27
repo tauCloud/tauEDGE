@@ -6,7 +6,7 @@ any listener outside a private test environment. Native OS IKEv2 client compatib
 
 tauEDGE is a distributed edge gateway and content server. A node can serve its own site, forward TCP and
 UDP traffic and publish selected services from authenticated peers. Use standalone [WAVE](https://github.com/tauCloud/tauWAVE) for proxy and VPN access and [PORT](https://github.com/tauCloud/tauPORT) for reverse tunnels.
-Built with C++23, xmake and [PACE 1.3.7](https://github.com/TabNahida/PACE/releases/tag/v1.3.7).
+Built with C++23, xmake and [PACE 1.3.8](https://github.com/TabNahida/PACE/releases/tag/v1.3.8).
 
 **Independent services.** The desktop downloads and the default source build run the gateway.
 Use `tauedge --features` to inspect a binary. A standard build prints `tauedge gateway`. Use
@@ -21,6 +21,7 @@ For private origins, [bind route readers to mTLS keys](docs/NODE_ACCESS.md#只�
 Each program owns its TOML. Operators can opt into [versioned local configuration delivery](docs/COMPONENTS.md#本机配置交付).
 The optional [EDGE distribution process](docs/MESH.md) uses Python 3.11+ and mutual TLS. It handles
 leased service discovery, explicitly delegated object reads and node-to-node streams for PORT and WAVE.
+On Linux, macOS and FreeBSD, local service adapters can also use [PACE Unix sockets with UID checks](docs/MESH.md#本机-unix-套接字).
 The C++ gateway builds and runs independently of this process and the four component repositories.
 
 **Access services.** [VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
@@ -84,7 +85,7 @@ its original ledger using the matching unused receipt.
 [The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Use the [AnyTLS client example](examples/gateway-anytls.toml) only with `--tide=y`.
 
-The [component lock](deps/0.1.0-dev.2.lock) selects source packages from
+The [component lock](deps/0.1.0-dev.3.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
 A gateway can forward to standalone services while serving Web traffic.

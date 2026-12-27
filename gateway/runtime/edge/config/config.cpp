@@ -10,7 +10,7 @@
 #include <edge/core/dns_hijack.hpp>
 #include <glaze/toml.hpp>
 #include <tau/net/endpoint.hpp>
-#include <tau/tun/address.hpp>
+#include <tau/net/prefix.hpp>
 
 namespace tau::edge::config
 {
@@ -109,13 +109,13 @@ void check_services(std::vector<problem>& out, const std::vector<std::string>& s
 }
 
 /// Parses every entry as an ip_prefix (a bare address is a host prefix) and reports the bad ones.
-std::vector<tau::tun::ip_prefix> check_prefixes(
+std::vector<pace::net::ip_prefix> check_prefixes(
     std::vector<problem>& out,
     const std::string& path,
     const std::optional<std::vector<std::string>>& values
 )
 {
-    std::vector<tau::tun::ip_prefix> result;
+    std::vector<pace::net::ip_prefix> result;
     if (!values)
     {
         return result;
@@ -123,7 +123,7 @@ std::vector<tau::tun::ip_prefix> check_prefixes(
     for (std::size_t i = 0; i < values->size(); ++i)
     {
         const auto& text = (*values)[i];
-        if (auto prefix = tau::tun::ip_prefix::parse(text))
+        if (auto prefix = tau::net::parse_prefix(text))
         {
             result.push_back(*prefix);
         }
@@ -217,7 +217,7 @@ void check_tun_dns(std::vector<problem>& out, const std::string& path, const inb
         }
         for (std::size_t i = 0; i < inbound.dns_server->size(); ++i)
         {
-            if (!tau::tun::ip_address::parse((*inbound.dns_server)[i]))
+            if (!pace::net::ip_address::parse((*inbound.dns_server)[i]))
             {
                 out.push_back(
                     {std::format("{}.dns_server[{}]", path, i),
@@ -243,7 +243,7 @@ void check_tun_inbound(std::vector<problem>& out, const std::string& path, const
     static_cast<void>(check_prefixes(out, path + ".route_exclude_address", inbound.route_exclude_address));
     const bool has_v6 = std::ranges::any_of(
         addresses,
-        [](const tau::tun::ip_prefix& prefix) { return prefix.address.version == tau::tun::ip_version::v6; }
+        [](const pace::net::ip_prefix& prefix) { return prefix.address().family() == pace::address_family::ipv6; }
     );
     if (inbound.mtu)
     {
@@ -637,8 +637,8 @@ std::vector<problem> validate(const edge_config& config)
                 for (std::size_t j = 0; j < peer.exit_routes.size(); ++j)
                 {
                     const auto& text = peer.exit_routes[j];
-                    const auto prefix = tau::tun::ip_prefix::parse(text);
-                    if (!prefix || !prefix->length || !text.contains('/') || *prefix != prefix->network())
+                    const auto prefix = tau::net::parse_prefix(text);
+                    if (!prefix || !prefix->length() || !text.contains('/') || prefix->address() != prefix->network())
                     {
                         out.push_back(
                             {std::format("{}.exit_routes[{}]", path, j), "expected a non-default network CIDR"}
@@ -656,8 +656,8 @@ std::vector<problem> validate(const edge_config& config)
             }
             for (const auto& text : peer.node_routes)
             {
-                const auto prefix = tau::tun::ip_prefix::parse(text);
-                if (!prefix || !text.contains('/') || *prefix != prefix->network())
+                const auto prefix = tau::net::parse_prefix(text);
+                if (!prefix || !text.contains('/') || prefix->address() != prefix->network())
                 {
                     out.push_back({path + ".node_routes", "expected a network CIDR"});
                 }
@@ -670,9 +670,9 @@ std::vector<problem> validate(const edge_config& config)
             for (std::size_t j = 0; j < peer.subnets.size(); ++j)
             {
                 const auto& text = peer.subnets[j];
-                const auto prefix = tau::tun::ip_prefix::parse(text);
-                if (!prefix || !prefix->length || prefix->length == prefix->address.size() * 8
-                    || *prefix != prefix->network() || text.contains("/0"))
+                const auto prefix = tau::net::parse_prefix(text);
+                if (!prefix || !prefix->length() || prefix->length() == prefix->address().bytes().size() * 8
+                    || prefix->address() != prefix->network() || text.contains("/0"))
                 {
                     out.push_back(
                         {std::format("{}.subnets[{}]", path, j), "expected a network CIDR without host bits"}

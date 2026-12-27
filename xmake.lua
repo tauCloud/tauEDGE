@@ -43,7 +43,7 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 local checkout = os.getenv("TAUCLOUD_LOCAL")
 add_repositories(checkout and ("tau-local " .. path.join(checkout, "tauRepo"))
                           or "tau-repo https://github.com/tauCloud/tauRepo.git")
-add_requires("pace 1.3.7", {configs = {
+add_requires("pace 1.3.8", {configs = {
     -- Optimize across QUIC transport and runtime boundaries on desktop macOS.
     lto = is_plat("macosx") and is_mode("release") or nil,
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.

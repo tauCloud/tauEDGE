@@ -1,278 +1,89 @@
+#include <pace/net/address.hpp>
+
 #include <algorithm>
-#include <charconv>
-#include <format>
+#include <array>
 #include <stdexcept>
 
 #include <tau/net/endpoint.hpp>
 
+#ifdef _WIN32
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#endif
+
 namespace tau::net
 {
-namespace
+// PACE 1.3.8 accepts text input only. DNS RDATA and the optional TIDE wire codec
+// already have network-order octets, so these two callers need a binary formatter.
+std::string format_address(std::span<const std::byte> bytes)
 {
-std::expected<ipv4_address, std::string> parse_ipv4(std::string_view text)
-{
-    ipv4_address result;
-    std::size_t index = 0;
-    const char* cursor = text.data();
-    const char* end = text.data() + text.size();
-    while (index < 4)
+    if (bytes.size() != 4 && bytes.size() != 16)
     {
-        unsigned value = 0;
-        const auto [next, error] = std::from_chars(cursor, end, value);
-        if (error != std::errc{} || value > 255 || next - cursor > 3 || (next - cursor > 1 && *cursor == '0'))
-        {
-            return std::unexpected("invalid IPv4 address");
-        }
-        result.bytes[index++] = static_cast<std::uint8_t>(value);
-        cursor = next;
-        if (index < 4)
-        {
-            if (cursor == end || *cursor != '.')
-            {
-                return std::unexpected("invalid IPv4 address");
-            }
-            ++cursor;
-        }
+        throw std::invalid_argument("invalid IP address width");
     }
-    if (cursor != end)
+    std::array<char, INET6_ADDRSTRLEN> text{};
+    if (!::inet_ntop(bytes.size() == 4 ? AF_INET : AF_INET6, bytes.data(), text.data(), text.size()))
     {
-        return std::unexpected("invalid IPv4 address");
+        throw std::runtime_error("cannot format IP address");
     }
-    return result;
+    return text.data();
 }
-
-std::expected<ipv6_address, std::string> parse_ipv6(std::string_view text)
-{
-    // Groups before and after an optional "::"; an embedded IPv4 tail counts as two groups.
-    std::array<std::uint16_t, 8> head{}, tail{};
-    std::size_t head_count = 0, tail_count = 0;
-    bool compressed = false;
-    std::size_t position = 0;
-    if (text.starts_with("::"))
-    {
-        compressed = true;
-        position = 2;
-    }
-    while (position < text.size())
-    {
-        auto& groups = compressed ? tail : head;
-        auto& count = compressed ? tail_count : head_count;
-        const auto separator = text.find(':', position);
-        const auto piece =
-            text.substr(position, separator == std::string_view::npos ? std::string_view::npos : separator - position);
-        if (piece.find('.') != std::string_view::npos)
-        {
-            if (separator != std::string_view::npos || count + 2 > 8)
-            {
-                return std::unexpected("invalid IPv6 address");
-            }
-            const auto v4 = parse_ipv4(piece);
-            if (!v4)
-            {
-                return std::unexpected("invalid IPv6 address");
-            }
-            groups[count++] = static_cast<std::uint16_t>(v4->bytes[0] << 8 | v4->bytes[1]);
-            groups[count++] = static_cast<std::uint16_t>(v4->bytes[2] << 8 | v4->bytes[3]);
-            position = text.size();
-            break;
-        }
-        unsigned value = 0;
-        const auto [next, error] = std::from_chars(piece.data(), piece.data() + piece.size(), value, 16);
-        if (piece.empty() || piece.size() > 4 || error != std::errc{} || next != piece.data() + piece.size()
-            || count == 8)
-        {
-            return std::unexpected("invalid IPv6 address");
-        }
-        groups[count++] = static_cast<std::uint16_t>(value);
-        if (separator == std::string_view::npos)
-        {
-            position = text.size();
-            break;
-        }
-        position = separator + 1;
-        if (position < text.size() && text[position] == ':')
-        {
-            if (compressed)
-            {
-                return std::unexpected("invalid IPv6 address");
-            }
-            compressed = true;
-            ++position;
-        }
-        else if (position == text.size())
-        {
-            return std::unexpected("invalid IPv6 address");
-        }
-    }
-    const auto total = head_count + tail_count;
-    if ((compressed && total > 7) || (!compressed && total != 8))
-    {
-        return std::unexpected("invalid IPv6 address");
-    }
-    std::array<std::uint16_t, 8> groups{};
-    std::copy_n(head.begin(), head_count, groups.begin());
-    std::copy_n(tail.begin(), tail_count, groups.end() - static_cast<std::ptrdiff_t>(tail_count));
-    ipv6_address result;
-    for (std::size_t i = 0; i < 8; ++i)
-    {
-        result.bytes[2 * i] = static_cast<std::uint8_t>(groups[i] >> 8);
-        result.bytes[2 * i + 1] = static_cast<std::uint8_t>(groups[i]);
-    }
-    return result;
-}
-
-host parse_host(std::string_view text)
-{
-    if (auto v4 = parse_ipv4(text))
-    {
-        return *v4;
-    }
-    if (auto v6 = parse_ipv6(text))
-    {
-        return *v6;
-    }
-    return std::string(text);
-}
-
-std::string format_ipv6(const ipv6_address& address)
-{
-    std::array<std::uint16_t, 8> groups{};
-    for (std::size_t i = 0; i < 8; ++i)
-    {
-        groups[i] = static_cast<std::uint16_t>(address.bytes[2 * i] << 8 | address.bytes[2 * i + 1]);
-    }
-    // RFC 5952 section 5: IPv4-mapped addresses keep the dotted IPv4 tail.
-    if (std::all_of(address.bytes.begin(), address.bytes.begin() + 10, [](std::uint8_t b) { return b == 0; })
-        && address.bytes[10] == 0xff && address.bytes[11] == 0xff)
-    {
-        return std::format(
-            "::ffff:{}.{}.{}.{}",
-            address.bytes[12],
-            address.bytes[13],
-            address.bytes[14],
-            address.bytes[15]
-        );
-    }
-    // RFC 5952: compress the longest run (length >= 2) of zero groups, the first one on ties.
-    std::size_t best_start = 8, best_length = 0;
-    for (std::size_t i = 0; i < 8;)
-    {
-        if (groups[i] != 0)
-        {
-            ++i;
-            continue;
-        }
-        std::size_t j = i;
-        while (j < 8 && groups[j] == 0)
-        {
-            ++j;
-        }
-        if (j - i > best_length && j - i >= 2)
-        {
-            best_start = i;
-            best_length = j - i;
-        }
-        i = j;
-    }
-    std::string out;
-    for (std::size_t i = 0; i < 8; ++i)
-    {
-        if (i == best_start)
-        {
-            out += "::";
-            i += best_length - 1;
-            continue;
-        }
-        if (!out.empty() && !out.ends_with(':'))
-        {
-            out += ':';
-        }
-        out += std::format("{:x}", groups[i]);
-    }
-    return out;
-}
-} // namespace
 
 std::string format_host(const host& value)
 {
     if (const auto* v4 = std::get_if<ipv4_address>(&value))
     {
-        return std::format("{}.{}.{}.{}", v4->bytes[0], v4->bytes[1], v4->bytes[2], v4->bytes[3]);
+        return format_address(std::as_bytes(std::span(v4->bytes)));
     }
     if (const auto* v6 = std::get_if<ipv6_address>(&value))
     {
-        return format_ipv6(*v6);
+        return format_address(std::as_bytes(std::span(v6->bytes)));
     }
     return std::get<std::string>(value);
 }
 
 std::string destination::to_string() const
 {
-    if (std::holds_alternative<ipv6_address>(host))
-    {
-        return std::format("[{}]:{}", format_host(host), port);
-    }
-    return std::format("{}:{}", format_host(host), port);
+    return pace::net::host_port{format_host(host), port}.to_string();
 }
 
 std::expected<destination, std::string> parse_destination(std::string_view text)
 {
-    if (text.empty())
+    // Bare literals and names are valid when the caller supplies a separate port.
+    std::string name;
+    std::uint16_t port = 0;
+    if (auto endpoint = pace::net::host_port::parse(text, pace::net::port_policy::allow_zero))
     {
-        return std::unexpected("empty destination");
+        name = std::move(endpoint->host);
+        port = endpoint->port;
     }
-    std::string_view host_text = text;
-    std::string_view port_text;
-    if (text.front() == '[')
+    else if (pace::net::ip_address::parse(text))
     {
-        const auto close = text.find(']');
-        if (close == std::string_view::npos)
-        {
-            return std::unexpected("missing ']' in IPv6 destination");
-        }
-        host_text = text.substr(1, close - 1);
-        const auto rest = text.substr(close + 1);
-        if (!rest.empty())
-        {
-            if (rest.front() != ':')
-            {
-                return std::unexpected("unexpected text after ']'");
-            }
-            port_text = rest.substr(1);
-            if (port_text.empty())
-            {
-                return std::unexpected("empty port");
-            }
-        }
-        if (!parse_ipv6(host_text))
-        {
-            return std::unexpected("invalid IPv6 address");
-        }
+        name = text;
     }
-    else if (const auto colon = text.rfind(':'); colon != std::string_view::npos && text.find(':') == colon)
+    else
     {
-        host_text = text.substr(0, colon);
-        port_text = text.substr(colon + 1);
-        if (port_text.empty())
+        auto bare = pace::net::host_port::parse(std::string(text) + ":1");
+        if (!bare)
         {
-            return std::unexpected("empty port");
+            return std::unexpected("invalid host or port");
         }
+        name = std::move(bare->host);
     }
-    if (host_text.empty())
+    if (auto ip = pace::net::ip_address::parse(name))
     {
-        return std::unexpected("empty host");
-    }
-    destination result{parse_host(host_text), 0};
-    if (!port_text.empty())
-    {
-        unsigned port = 0;
-        const auto [next, error] = std::from_chars(port_text.data(), port_text.data() + port_text.size(), port);
-        if (error != std::errc{} || next != port_text.data() + port_text.size() || port > 65535)
+        if (ip->family() == pace::address_family::ipv4)
         {
-            return std::unexpected("invalid port");
+            ipv4_address addr;
+            std::ranges::copy(ip->bytes(), addr.bytes.begin());
+            return destination{addr, port};
         }
-        result.port = static_cast<std::uint16_t>(port);
+        ipv6_address addr;
+        std::ranges::copy(ip->bytes(), addr.bytes.begin());
+        return destination{addr, port};
     }
-    return result;
+    return destination{std::move(name), port};
 }
 } // namespace tau::net

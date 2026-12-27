@@ -1,5 +1,7 @@
 #pragma once
 
+#include <pace/net/address.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -15,7 +17,6 @@
 #include <vector>
 
 #include <edge/core/session.hpp>
-#include <tau/tun/address.hpp>
 
 namespace tau::edge::route
 {
@@ -115,9 +116,9 @@ struct match_context
     std::string_view domain{};
     /// The destination addresses: the session's numeric destination, or what the domain resolved to. Address
     /// fields match when any of them matches.
-    std::span<const tau::tun::ip_address> destination_addresses{};
+    std::span<const pace::net::ip_address> destination_addresses{};
     std::uint16_t destination_port = 0;
-    std::optional<tau::tun::ip_address> source_address{};
+    std::optional<pace::net::ip_address> source_address{};
     std::uint16_t source_port = 0;
     std::string_view user{};
     std::string_view account_id{};
@@ -170,11 +171,11 @@ class ip_set
 public:
     /// "a.b.c.d/n", "v6/n" or a bare address. Throws std::invalid_argument for anything else.
     void add(std::string_view prefix);
-    void add(const tau::tun::ip_address& address, unsigned prefix_length);
+    void add(const pace::net::ip_address& address, unsigned prefix_length);
     /// Sorts and merges the ranges; call once after the last add(). contains() works before it too, by a scan.
     void optimize();
     /// IPv4-mapped IPv6 addresses (::ffff:a.b.c.d) match as IPv4.
-    [[nodiscard]] bool contains(const tau::tun::ip_address& address) const;
+    [[nodiscard]] bool contains(const pace::net::ip_address& address) const;
     [[nodiscard]] bool empty() const noexcept;
 
 private:
@@ -201,9 +202,9 @@ private:
 };
 
 /// Loopback, RFC 1918 / fc00::/7, link-local, multicast or unspecified (Go's net/netip notion of non-public).
-[[nodiscard]] bool is_private_address(const tau::tun::ip_address& address) noexcept;
+[[nodiscard]] bool is_private_address(const pace::net::ip_address& address) noexcept;
 /// ::ffff:a.b.c.d as a.b.c.d; anything else unchanged.
-[[nodiscard]] tau::tun::ip_address unmap_ipv4(const tau::tun::ip_address& address) noexcept;
+[[nodiscard]] pace::net::ip_address unmap_ipv4(const pace::net::ip_address& address) noexcept;
 /// Lowercase ASCII, without a trailing dot.
 [[nodiscard]] std::string normalize_domain(std::string_view domain);
 

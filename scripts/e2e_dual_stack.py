@@ -2,6 +2,7 @@
 """Check effective wildcard bindings with TCP and UDP round trips on both loopbacks."""
 
 import argparse
+import sys
 import re
 import socket
 import subprocess
@@ -11,7 +12,7 @@ from contextlib import ExitStack
 from pathlib import Path
 
 
-def exercise(binary, config, host, node, override, families):
+def exercise(binary, config, host, node, override, families, interface=None):
     with ExitStack() as stack:
         origins = {}
         content = '[node]\nid="dual"\nservices=["gateway"]\n' + node + '\n'
@@ -29,6 +30,8 @@ listen="{host}:0"
 target="127.0.0.1:{sock.getsockname()[1]}"
 {override}
 '''
+        if interface:
+            content += f'\n[[outbound]]\ntag="direct"\ntype="direct"\nbind_interface="{interface}"\n'
         config.write_text(content)
         log = config.with_suffix(".log")
         process = subprocess.Popen([binary, "run", "-c", config], stdout=stack.enter_context(log.open("wb")),
@@ -93,3 +96,6 @@ if __name__ == "__main__":
         for address, family in (("127.0.0.1", 4), ("[::1]", 6)):
             exercise(binary, Path(directory) / "node.toml", address, "", "", {family})
         print("10 binding policies passed for TCP and UDP")
+        if sys.platform == "darwin":
+            exercise(binary, Path(directory) / "node.toml", "[::]", "", "", {4, 6}, interface="lo0")
+            print("PASS PACE dual-stack UDP interface binding via lo0")

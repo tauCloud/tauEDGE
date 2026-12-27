@@ -1,4 +1,5 @@
 #include <pace/dns/resolver.hpp>
+#include <pace/net/address.hpp>
 #include <pace/net/stream_io.hpp>
 #include <pace/runtime/operation.hpp>
 #include <pace/runtime/task_group.hpp>
@@ -17,7 +18,6 @@
 #include <edge/core/dns_hijack.hpp>
 #include <edge/core/dns_message.hpp>
 #include <edge/core/log.hpp>
-#include <tau/tun/address.hpp>
 
 namespace tau::edge
 {
@@ -62,8 +62,8 @@ bool same_endpoint(const target& a, const target& b)
     {
         return false;
     }
-    const auto left = tau::tun::ip_address::parse(a.host);
-    const auto right = tau::tun::ip_address::parse(b.host);
+    const auto left = pace::net::ip_address::parse(a.host);
+    const auto right = pace::net::ip_address::parse(b.host);
     return left && right ? *left == *right : a.host == b.host;
 }
 
@@ -215,7 +215,7 @@ target parse_dns_upstream(std::string_view text)
         port = text.substr(colon + 1);
     }
     // More than one ':' without brackets is a bare IPv6 address.
-    if (!tau::tun::ip_address::parse(host))
+    if (!pace::net::ip_address::parse(host))
     {
         throw std::invalid_argument("DNS upstream: not a numeric address: " + std::string(text));
     }

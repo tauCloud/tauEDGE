@@ -6,6 +6,10 @@
 
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
+#include <edge/core/dns_message.hpp>
+#include <edge/route/rule.hpp>
+#include <tau/net/normalize.hpp>
+#include <tau/net/prefix.hpp>
 
 namespace
 {
@@ -289,3 +293,50 @@ TEST_CASE("gateway profile: legacy roles and explicit declarations cannot enable
 }
 #endif
 } // namespace
+
+TEST_CASE("standalone address codecs preserve port policy and host routes")
+{
+    using pace::net::ip_address;
+    auto listen = tau::net::parse_listen("[2001:0db8::1]:0/udp");
+    REQUIRE(listen);
+    CHECK(listen->port == 0);
+    CHECK(listen->host == "2001:db8::1");
+    CHECK(listen->transport == tau::net::transport::udp);
+    CHECK_FALSE(tau::net::parse_listen("example.org:80"));
+    CHECK_FALSE(tau::net::parse_listen("2001:db8::1:0"));
+    CHECK_FALSE(tau::net::parse_listen("[::1]:65536"));
+    CHECK_FALSE(tau::net::parse_destination("192.0.2.999:80"));
+    CHECK_FALSE(tau::net::parse_destination("name:"));
+    auto address = tau::net::parse_destination("[::1]");
+    REQUIRE(address);
+    CHECK(address->to_string() == "[::1]:0");
+    auto domain = tau::net::parse_destination("edge.example");
+    REQUIRE(domain);
+    CHECK(domain->is_domain());
+    CHECK(domain->port == 0);
+    CHECK(tau::net::same_host("::FFFF:c000:201", "192.0.2.1"));
+    CHECK(tau::net::unmap_ipv4("0:0:0:0:0:ffff:c000:201") == "192.0.2.1");
+    CHECK(tau::net::unmap_ipv4("::ffff:example.org") == "::ffff:example.org");
+    CHECK(tau::net::is_unspecified_host("::ffff:0.0.0.0"));
+    auto prefix = tau::net::parse_prefix("192.0.2.7/24");
+    REQUIRE(prefix);
+    CHECK(prefix->address().to_string() == "192.0.2.7");
+    CHECK(prefix->network().to_string() == "192.0.2.0");
+    tau::edge::route::ip_set routes;
+    routes.add("192.0.2.7");
+    routes.add("::ffff:198.51.100.123/120");
+    routes.add("2001:db8::7/65");
+    CHECK(routes.contains(*ip_address::parse("::ffff:192.0.2.7")));
+    routes.optimize();
+    CHECK_FALSE(routes.contains(*ip_address::parse("192.0.2.8")));
+    CHECK(routes.contains(*ip_address::parse("198.51.100.255")));
+    CHECK_FALSE(routes.contains(*ip_address::parse("198.51.101.0")));
+    CHECK(routes.contains(*ip_address::parse("2001:db8::42")));
+    CHECK_FALSE(routes.contains(*ip_address::parse("2001:db8:0:0:8000::")));
+    for (auto text : {"192.0.2.1", "2001:db8::7"})
+    {
+        auto wire = tau::edge::dns_wire::address_rdata(text);
+        REQUIRE(wire);
+        CHECK(tau::net::format_address(*wire) == text);
+    }
+}

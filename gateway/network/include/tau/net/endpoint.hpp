@@ -58,6 +58,8 @@ struct destination
 /// Parse "host:port", "[v6]:port" or a bare literal host without a port (port 0).
 [[nodiscard]] std::expected<destination, std::string> parse_destination(std::string_view text);
 
+[[nodiscard]] std::string format_address(std::span<const std::byte> bytes);
+
 /// Format a host without a port; IPv6 is printed in RFC 5952 canonical form without brackets.
 [[nodiscard]] std::string format_host(const host& value);
 } // namespace tau::net

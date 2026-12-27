@@ -4,6 +4,8 @@
 #include <pace/crypto/primitives.hpp>
 #endif
 
+#include <pace/net/address.hpp>
+
 #include <algorithm>
 #include <array>
 #include <exception>
@@ -13,7 +15,6 @@
 #include <edge/core/dns_message.hpp>
 #include <edge/route/rule.hpp>
 #include <edge/route/sniff.hpp>
-#include <tau/tun/address.hpp>
 
 namespace tau::edge::route
 {
@@ -42,7 +43,7 @@ std::string_view as_text(std::span<const std::byte> bytes)
 /// Sets `result.domain` to `host` unless it is an IP literal.
 void set_domain(sniff_result& result, std::string_view host)
 {
-    if (!host.empty() && !tau::tun::ip_address::parse(host))
+    if (!host.empty() && !pace::net::ip_address::parse(host))
     {
         result.domain = normalize_domain(host);
     }

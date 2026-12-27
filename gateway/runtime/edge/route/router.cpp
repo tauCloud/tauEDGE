@@ -300,8 +300,8 @@ route_decision router::match(const match_context& context) const
 pace::task<route_decision> router::decide(session_meta& session, const sniff_result& sniffed, bool override_destination)
 {
     std::string domain;
-    std::vector<tau::tun::ip_address> addresses;
-    if (const auto address = tau::tun::ip_address::parse(session.destination.host))
+    std::vector<pace::net::ip_address> addresses;
+    if (const auto address = pace::net::ip_address::parse(session.destination.host))
     {
         addresses.push_back(*address);
     }
@@ -324,7 +324,7 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
         .domain = domain,
         .destination_addresses = addresses,
         .destination_port = session.destination.port,
-        .source_address = tau::tun::ip_address::parse(session.source.host),
+        .source_address = pace::net::ip_address::parse(session.source.host),
         .source_port = session.source.port,
         .user = session.user,
         .account_id = session.account_id,
@@ -345,7 +345,7 @@ pace::task<route_decision> router::decide(session_meta& session, const sniff_res
             const auto found = co_await names_->resolve(lookup, options_.resolve_strategy);
             for (const auto& text : found.addresses)
             {
-                if (const auto address = tau::tun::ip_address::parse(text))
+                if (const auto address = pace::net::ip_address::parse(text))
                 {
                     addresses.push_back(*address);
                 }

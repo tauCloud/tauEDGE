@@ -1,3 +1,4 @@
+#include <pace/net/address.hpp>
 #include <pace/runtime/ascii.hpp>
 
 #include <algorithm>
@@ -5,7 +6,7 @@
 #include <utility>
 
 #include <edge/core/dns_message.hpp>
-#include <tau/tun/address.hpp>
+#include <tau/net/endpoint.hpp>
 
 namespace tau::edge::dns_wire
 {
@@ -104,14 +105,7 @@ std::optional<std::string> read_name(std::span<const std::byte> message, std::si
     }
 }
 
-std::string format_address(std::span<const std::byte> data)
-{
-    if (data.size() == 4)
-    {
-        return tau::tun::ip_address::v4(data.first<4>()).to_string();
-    }
-    return tau::tun::ip_address::v6(data.first<16>()).to_string();
-}
+using tau::net::format_address;
 } // namespace
 
 std::string normalize_name(std::string_view name)
@@ -203,13 +197,13 @@ std::vector<std::byte> make_query(std::uint16_t id, std::string_view name, std::
 
 std::optional<std::vector<std::byte>> address_rdata(std::string_view text)
 {
-    const auto address = tau::tun::ip_address::parse(text);
+    const auto address = pace::net::ip_address::parse(text);
     if (!address)
     {
         return std::nullopt;
     }
     std::vector<std::byte> out;
-    for (const auto octet : address->view())
+    for (const auto octet : address->bytes())
     {
         out.push_back(static_cast<std::byte>(octet));
     }

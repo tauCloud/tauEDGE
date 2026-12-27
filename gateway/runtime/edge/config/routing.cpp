@@ -1,6 +1,8 @@
 // validate() for the proxy sections: mixed/socks/http inbound fields, the outbounds' fields with their references and
 // cycles, [route] and [dns]. Additional VLESS and Hysteria 2 checks live in protocols.cpp.
 
+#include <pace/net/address.hpp>
+
 #include <cstddef>
 #include <format>
 #include <functional>
@@ -15,7 +17,6 @@
 #include <edge/config/config.hpp>
 #include <edge/config/detail/checks.hpp>
 #include <edge/core/detail/route_tables.hpp>
-#include <tau/tun/address.hpp>
 
 namespace tau::edge::config::detail
 {
@@ -911,7 +912,7 @@ void check_dns(std::vector<problem>& out, const edge_config& config)
                 server.bootstrap,
                 [](const std::string& value) -> std::optional<std::string>
                 {
-                    if (tau::tun::ip_address::parse(value))
+                    if (pace::net::ip_address::parse(value))
                     {
                         return std::nullopt;
                     }

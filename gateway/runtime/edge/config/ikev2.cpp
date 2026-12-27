@@ -1,3 +1,5 @@
+#include <pace/net/address.hpp>
+
 #include <chrono>
 #include <format>
 #include <map>
@@ -6,7 +8,6 @@
 #include <utility>
 
 #include <edge/config/detail/checks.hpp>
-#include <tau/tun/address.hpp>
 
 namespace tau::edge::config::detail
 {
@@ -138,7 +139,7 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
     }
     std::map<key, const ikev2_peer*> devices;
     std::set<std::string_view> identities, paths;
-    std::set<std::pair<std::string_view, tun::ip_address>> addresses;
+    std::set<std::pair<std::string_view, std::string>> addresses;
     for (std::size_t i = 0; i < settings.peers.size(); ++i)
     {
         const auto& peer = settings.peers[i];
@@ -181,8 +182,8 @@ void check_ikev2(std::vector<problem>& out, const ikev2_config& settings)
         {
             out.push_back({path + ".psk_file", "expected a separate PSK file for each device"});
         }
-        const auto ip = tun::ip_address::parse(peer.address);
-        if (!ip || !addresses.emplace(peer.account_id, *ip).second)
+        const auto ip = pace::net::ip_address::parse(peer.address);
+        if (!ip || !addresses.emplace(peer.account_id, ip->to_string()).second)
         {
             out.push_back({path + ".address", "expected a unique numeric host address within the account"});
         }

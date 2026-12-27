@@ -1,3 +1,5 @@
+#include <pace/net/address.hpp>
+
 #include <format>
 
 #include <tau/net/listen.hpp>
@@ -24,20 +26,17 @@ std::expected<listen_address, std::string> parse_listen(std::string_view text)
         }
         text = text.substr(0, slash);
     }
-    auto parsed = tau::net::parse_destination(text);
+    const auto parsed = pace::net::host_port::parse(text, pace::net::port_policy::allow_zero);
     if (!parsed)
     {
-        return std::unexpected(parsed.error());
+        return std::unexpected("listen address needs a host and port (0 picks a free one)");
     }
-    if (parsed->is_domain())
+    const auto address = pace::net::ip_address::parse(parsed->host);
+    if (!address)
     {
         return std::unexpected("listen host must be an IP address");
     }
-    if (parsed->port == 0 && !text.ends_with(":0"))
-    {
-        return std::unexpected("listen address needs a port (0 picks a free one)");
-    }
-    result.host = tau::net::format_host(parsed->host);
+    result.host = address->to_string();
     result.port = parsed->port;
     return result;
 }
