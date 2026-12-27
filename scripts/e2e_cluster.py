@@ -1,5 +1,7 @@
 """Native cluster delivery with disposable mTLS identities and real independent processes."""
 import argparse
+import json
+import hashlib
 from contextlib import ExitStack
 from pathlib import Path
 import socket
@@ -107,6 +109,91 @@ def reached(public, expected):
         return False
 
 
+def status(binary, path, node="west"):
+    return next(x for x in map(json.loads, check(binary, path, "status").splitlines()) if x["node"] == node)
+
+
+def rollout(binary, root):
+    branch, target = fixture(root, 1)
+    cert(root, "rotated")
+    cert(root, "east")
+    center = root / "a.toml"
+    center.write_text(center.read_text().replace('source = "a.snapshot"', """source = "a.snapshot"
+replicate = true
+alternate_certificate = "rotated.pem"
+[[publish]]
+node = "east"
+certificate = "east.pem"
+source = "east.snapshot"
+batch = 1
+replicate = true"""))
+    east = root / "east.toml"
+    east.write_text(branch.read_text().replace("west", "east"))
+    (root / "east.snapshot").write_text(snapshot(1).replace("west", "east"))
+    src = root / "a.snapshot"
+    public, = ports(1)
+    src.write_text(snapshot(1).replace(":18080", f":{public}"))
+    with ExitStack() as stack:
+        start(stack, binary, "serve", center)
+        wait(lambda: successful(binary, branch))
+        assert status(binary, center)["installed"] and not status(binary, center)["applied"]
+        check(binary, east, error="no active center")
+        branch.write_text(branch.read_text().replace("west.pem", "rotated.pem").replace("west.key", "rotated.key"))
+        with launch(binary, target):
+            wait(lambda: successful(binary, branch) and status(binary, center)["applied"])
+            assert check(binary, east).startswith("installed 1")
+            # A later batch must not overtake a delayed update of the canary.
+            (root / "east.snapshot").write_text(snapshot(2).replace("west", "east"))
+            check(binary, east, error="no active center")
+            # Valid on disk, but changing dual_stack requires restart.
+            src.write_text(src.read_text().replace("west 1", "west 2").replace("[node]", "[node]\ndual_stack = false"))
+            assert check(binary, branch).startswith("installed 2")
+            time.sleep(1)
+            check(binary, branch)
+            state = status(binary, center)
+            assert state["installed"] and state["revision"] == 2 and not state["applied"], state
+            check(binary, east, error="no active center")
+    print("PASS batched rollout, overlapping certificate rotation and installed vs applied receipts")
+
+
+def replication(binary, root):
+    branch, target = fixture(root, 3)
+    with ExitStack() as stack:
+        servers = {}
+        for node in "abc":
+            conf = root / f"{node}.toml"
+            conf.write_text(conf.read_text().replace("[[publish]]", "[[publish]]\nreplicate = true"))
+            servers[node] = start(stack, binary, "serve", conf)
+        wait(lambda: any("active " + n in (root / f"{n}.log").read_text() for n in servers), 22)
+        leader = next(n for n in servers if "active " + n in (root / f"{n}.log").read_text())
+        follower = next(n for n in servers if n != leader)
+        src = root / f"{leader}.snapshot"
+        text = snapshot(1) + "#" + "x" * 240000
+        src.write_text(text)
+        partial = root / f"{follower}.snapshot.partial"
+        wait(partial.exists)
+        stop(servers[follower])
+        assert partial.read_bytes().startswith(hashlib.sha256(text.encode()).hexdigest().encode())
+        wait(lambda: successful(binary, branch))
+        assert target.read_text() == text
+        servers[follower] = start(stack, binary, "serve", root / f"{follower}.toml")
+        copy = root / f"{follower}.snapshot.replica"
+        wait(lambda: copy.exists() and not partial.exists())
+        assert copy.read_text() == text
+        src.write_text(snapshot(1, 1234))
+        check(binary, branch, error="no active center")
+        assert target.read_text() == text
+        stop(servers.pop(leader))
+        wait(lambda: successful(binary, branch), 23)
+        assert check(binary, branch).startswith("current 1")
+        stop(servers.pop(follower))
+        survivor = next(iter(servers))
+        (root / f"{survivor}.snapshot").write_text(snapshot(2))
+        check(binary, branch, error="no active center")
+        assert target.read_text() == text
+    print("PASS resumable replication, conflict, takeover without operator source and minority isolation")
+
+
 def live(binary, root):
     branch, target = fixture(root, 1)
     with ExitStack() as stack:
@@ -123,8 +210,10 @@ def live(binary, root):
         wait(target.exists)
         with launch(binary, target):
             wait(lambda: reached(public, first))
+            wait(lambda: status(binary, root / "a.toml")["applied"])
             source.write_text(snapshot(2, second).replace(":18080", f":{public}"))
             wait(lambda: reached(public, second))
+            wait(lambda: status(binary, root / "a.toml")["applied"])
     print("PASS native watch reloaded a running gateway and switched its origin")
 
 
@@ -257,6 +346,9 @@ if __name__ == "__main__":
                 relay(args, root)
             else:
                 native(args.edge, root)
+                for case in (replication, rollout):
+                    with tempfile.TemporaryDirectory() as other:
+                        case(args.edge, Path(other))
                 with tempfile.TemporaryDirectory() as other:
                     live(args.edge, Path(other))
         except Exception:

@@ -10,6 +10,7 @@
 #include <edge/config/config.hpp>
 #include <edge/core/detail/local_file.hpp>
 #include <edge/node/node.hpp>
+#include <glaze/json.hpp>
 #include <glaze/toml.hpp>
 
 namespace tau::cluster
@@ -68,11 +69,21 @@ settings load(const fs::path& path)
     if (ids.contains(s.node))
     {
         require(s.output.empty() && !s.bind.empty() && !s.publish.empty(), "center requires bind and publish only");
+        std::set<std::string> paths;
+        require(s.publish.size() <= 256, "too many publications");
         for (auto& p : s.publish)
         {
             require(identifier(p.node) && ids.insert(p.node).second, "invalid or duplicate publication");
             resolve(p.certificate);
+            if (!p.alternate_certificate.empty())
+            {
+                resolve(p.alternate_certificate);
+            }
             resolve(p.source);
+            for (auto suffix : {"", ".receipt", ".replica", ".partial"})
+            {
+                require(paths.insert(p.source + suffix).second, "overlapping publication paths");
+            }
         }
     }
     else
@@ -169,5 +180,114 @@ bool install(const settings& s, const std::string& text)
     validate(s, text);
     files::publish(s.output, text, "cluster", current ? files::publish_mode::replace : files::publish_mode::create);
     return true;
+}
+
+static bool present(const std::string& path)
+{
+    return fs::exists(fs::symlink_status(path));
+}
+
+// Never overwrite operator input. A promoted replica can continue serving without a source.
+std::string published(const settings& s, const publication& p, bool leader)
+{
+    if (!p.replicate)
+    {
+        return read_file(p.source);
+    }
+    auto path = p.source + ".replica";
+    std::string current;
+    snapshot prev{};
+    if (present(path))
+    {
+        current = read_file(path);
+        prev = inspect(s, p.node, current);
+    }
+    if (leader && present(p.source))
+    {
+        auto text = read_file(p.source);
+        auto next = inspect(s, p.node, text);
+        require(next.revision != prev.revision || next.digest == prev.digest, "conflicting replica");
+        if (next.revision > prev.revision)
+        {
+            files::publish(path, text, "cluster");
+            return text;
+        }
+    }
+    return current;
+}
+
+std::string partial(const publication& p)
+{
+    auto path = p.source + ".partial";
+    if (!present(path))
+    {
+        return {};
+    }
+    return local_file(path, local_file::mode::reader, "cluster").read(max_config + 64);
+}
+
+void append_chunk(
+    const settings& s,
+    const publication& p,
+    std::string prefix,
+    std::string_view data,
+    std::string hash,
+    std::size_t total
+)
+{
+    require(hash.size() == 64 && total <= max_config && !data.empty() && data.size() <= 65536, "invalid chunk");
+    if (!prefix.starts_with(hash))
+    {
+        prefix = hash;
+    }
+    prefix += data;
+    require(prefix.size() <= total + 64, "invalid partial size");
+    if (prefix.size() != total + 64)
+    {
+        files::publish(p.source + ".partial", prefix, "cluster");
+        return;
+    }
+    auto text = prefix.substr(64);
+    auto next = inspect(s, p.node, text);
+    require(next.digest == hash, "bad replica digest");
+    auto prior = published(s, p, false);
+    if (!prior.empty())
+    {
+        auto prev = inspect(s, p.node, prior);
+        require(
+            next.revision > prev.revision || (next.revision == prev.revision && hash == prev.digest),
+            "replica rollback or conflict"
+        );
+    }
+    files::publish(p.source + ".replica", text, "cluster");
+    fs::remove(p.source + ".partial");
+}
+
+// A report is historical evidence from the pinned branch, scoped to these exact bytes.
+receipt progress(const settings&, const publication& p, const snapshot& snapshot, bool installed, bool applied)
+{
+    auto path = p.source + ".receipt";
+    receipt state{p.node, snapshot.digest, snapshot.revision};
+    if (present(path))
+    {
+        receipt old;
+        auto raw = read_file(path);
+        require(!glz::read_json(old, raw) && old.node == p.node, "invalid receipt");
+        if (old.hash == snapshot.digest && old.revision == snapshot.revision)
+        {
+            state = old;
+        }
+        else if (old.revision >= snapshot.revision)
+        {
+            return state;
+        }
+    }
+    if (installed && (!state.installed || (applied && !state.applied)))
+    {
+        state.installed = true;
+        state.applied = applied;
+        files::publish(path, glz::write_json(state).value(), "cluster");
+    }
+    return state;
 }
 } // namespace tau::cluster

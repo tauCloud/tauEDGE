@@ -8,7 +8,9 @@
 #include <tuple>
 #include <utility>
 
+#include <edge/backend/signature.hpp>
 #include <edge/config/diff.hpp>
+#include <edge/core/detail/local_file.hpp>
 #include <edge/core/detail/owned_stream.hpp>
 #include <edge/core/detail/session_text.hpp>
 #include <edge/core/log.hpp>
@@ -24,6 +26,47 @@ namespace tau::edge::node
 {
 namespace
 {
+
+// Reparse the bytes being acknowledged, never hash a later edit just because a
+// previous generation applied. File-only revision bumps can have an empty diff.
+static void acknowledge(config::config_source* source, const config::edge_config& running)
+{
+    if (!source || !source->file().string().ends_with(".managed.toml"))
+    {
+        return;
+    }
+    try
+    {
+        using namespace detail::files;
+        auto path = source->file();
+        if (config::config_files(path).size() != 1)
+        {
+            return;
+        }
+        config::source input{path.string(), local_file(path, local_file::mode::reader, "managed").read(256 * 1024)};
+        if (!input.text.starts_with("# tauedge "))
+        {
+            return;
+        }
+        auto parsed = config::parse_sources(std::span(&input, 1));
+        if (!parsed || *parsed != running || parsed->backend || parsed->management || parsed->delivery)
+        {
+            return;
+        }
+        auto hash = backend::hex(pace::crypto::digest(pace::crypto::hash::sha256, pace::as_bytes(input.text)));
+        path += ".applied";
+        if (std::filesystem::exists(std::filesystem::symlink_status(path))
+            && local_file(path, local_file::mode::reader, "managed").read(64) == hash)
+        {
+            return;
+        }
+        publish(path, hash, "managed");
+    }
+    catch (const std::exception& e)
+    {
+        log::warn("managed receipt unavailable: {}", e.what());
+    }
+}
 
 const config::inbound_config* find_inbound(const config::edge_config& config, std::string_view tag)
 {
@@ -742,6 +785,7 @@ pace::task<void> edge_node::run(pace::runtime& workers, config::config_source* s
                             }
                         }
                         activate_upstreams(upstreams_, std::move(prepared), group);
+                        acknowledge(source, generation->configuration());
                         (void)workers;
                         generation.reset();
                         if (control_)
@@ -1229,7 +1273,11 @@ pace::task<void> edge_node::follow(config::config_source& source)
         }
         if (event->config && event->revision >= first_revision)
         {
-            (void)co_await apply_revision(std::move(event->config), event->revision);
+            auto result = co_await apply_revision(std::move(event->config), event->revision);
+            if (result.applied && group_)
+            {
+                acknowledge(&source, current()->configuration());
+            }
         }
     }
 }

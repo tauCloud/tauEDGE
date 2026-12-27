@@ -40,6 +40,18 @@ struct message
     std::string membership, owner, hash;
     bool active = false;
     std::uint32_t size = 0;
+    std::string subject{}, partial{}, authority{};
+    std::uint32_t offset = 0, total = 0;
+    std::uint64_t revision = 0;
+};
+
+// Keep heartbeats and branch offers readable by pre-replication centers.
+// Only explicit replica RPCs carry extension fields.
+struct basic_message
+{
+    std::string membership, owner, hash;
+    bool active;
+    std::uint32_t size;
 };
 
 struct reply
@@ -51,7 +63,10 @@ struct reply
 static pace::task<void> send(pace::tls::stream& channel, message meta, std::string_view text = {})
 {
     meta.size = static_cast<std::uint32_t>(text.size());
-    auto json = glz::write_json(meta).value();
+    auto json =
+        meta.subject.empty() && !meta.total
+            ? glz::write_json(basic_message{meta.membership, meta.owner, meta.hash, meta.active, meta.size}).value()
+            : glz::write_json(meta).value();
     require(json.size() <= 1024, "oversized header");
     std::array prefix{std::byte(json.size() >> 8), std::byte(json.size() & 255)};
     co_await channel.write_all(prefix);
@@ -83,6 +98,7 @@ class service
     pace::tls::config tls;
     std::map<key, std::string> identities;
     std::string membership, instance;
+    std::map<std::string, std::string> authorities;
     std::size_t self = 0;
     std::vector<instant> seen;
     std::string vote;
@@ -134,7 +150,10 @@ class service
         require(peer(channel) == c.id, "unexpected center key");
         co_await send(channel, request);
         auto response = co_await receive(channel, membership);
-        require(!response.size || (s.bind.empty() && response.active), "unexpected payload");
+        require(
+            !response.size || (!request.subject.empty() || (s.bind.empty() && response.active)),
+            "unexpected payload"
+        );
         std::string body(response.size, '\0');
         if (response.size)
         {
@@ -161,17 +180,127 @@ class service
         return {membership, {}, {}, false, 0};
     }
 
+    bool leading() const
+    {
+        return s.centers.size() == 1 || (clock::now() < until && vote == instance);
+    }
+
+    reply chunk(const message& request)
+    {
+        auto it = std::ranges::find(s.publish, request.subject, &publication::node);
+        require(
+            it != s.publish.end() && it->replicate && request.authority == authorities.at(it->node),
+            "unknown replica"
+        );
+        bool active = leading();
+        // A new leader can recover a committed snapshot from a surviving voter.
+        // A follower only ever returns durable replicas, never its local source.
+        auto text = published(s, *it, active);
+        auto meta = inspect(s, it->node, text);
+        message out{membership, vote, meta.digest, active, 0};
+        out.total = static_cast<std::uint32_t>(text.size());
+        if (request.hash == meta.digest || request.revision >= meta.revision)
+        {
+            return {out, {}};
+        }
+        out.offset =
+            request.offset < text.size() && request.partial == digest(meta.digest + text.substr(0, request.offset))
+                ? request.offset
+                : 0;
+        return {out, text.substr(out.offset, 65536)};
+    }
+
+    pace::task<void> copy(const center& c, const publication& p)
+    {
+        auto term = vote;
+        auto leader = leading();
+        if (!leader && (!term.starts_with(c.id + "/") || clock::now() >= expires))
+        {
+            co_return;
+        }
+        auto current = published(s, p, leader);
+        auto prefix = partial(p);
+        message req{membership, {}, digest(current), false, 0};
+        req.subject = p.node;
+        if (!current.empty())
+        {
+            req.revision = inspect(s, p.node, current).revision;
+        }
+        req.authority = authorities.at(p.node);
+        if (prefix.size() > 64)
+        {
+            req.partial = digest(prefix);
+            req.offset = static_cast<std::uint32_t>(prefix.size() - 64);
+        }
+        auto result = co_await pace::with_deadline(pace::deadline::after(1400ms), exchange(c, req));
+        auto& meta = result.meta;
+        if (result.text.empty())
+        {
+            co_return;
+        }
+        require(
+            vote == term && (leader ? leading() : meta.active && meta.owner == term && clock::now() < expires),
+            "expired replica"
+        );
+        require(!meta.offset || (meta.offset == req.offset && prefix.starts_with(meta.hash)), "bad offset");
+        if (!meta.offset)
+        {
+            prefix.clear();
+        }
+        append_chunk(s, p, std::move(prefix), result.text, meta.hash, meta.total);
+    }
+
+    pace::task<void> replicate()
+    {
+        for (;;)
+        {
+            for (auto& p : s.publish)
+            {
+                if (p.replicate)
+                {
+                    for (auto& c : s.centers)
+                    {
+                        if (c.id != s.node)
+                        {
+                            try
+                            {
+                                co_await copy(c, p);
+                            }
+                            catch (const std::exception&)
+                            { /* Retry from durable offset independently of voting. */
+                            }
+                        }
+                    }
+                }
+            }
+            co_await pace::sleep_for(350ms);
+        }
+    }
+
     reply offer(const publication& p, const message& request)
     {
-        auto text = read_file(p.source);
-        auto snapshot = inspect(s, p.node, text);
         const auto now = clock::now();
         if (s.centers.size() != 1 && (vote.empty() || now + pull_window >= expires))
         {
             return {{membership, {}, {}, false, 0}, {}};
         }
-        bool active = s.centers.size() == 1 || (now < until && vote == instance);
-        if (!active || request.hash == snapshot.digest)
+        bool active = leading();
+        auto text = published(s, p, active);
+        auto snapshot = inspect(s, p.node, text);
+        bool installed = request.hash == snapshot.digest;
+        (void)progress(s, p, snapshot, installed, request.owner == "applied");
+        for (auto& prior : s.publish)
+        {
+            if (prior.batch < p.batch)
+            {
+                auto earlier = inspect(s, prior.node, published(s, prior, active));
+                require(
+                    earlier.revision >= snapshot.revision && progress(s, prior, earlier).applied,
+                    "earlier batch pending"
+                );
+            }
+        }
+        if (!active || installed)
         {
             text.clear();
         }
@@ -190,7 +319,15 @@ class service
         if (found != s.centers.end())
         {
             require(id != s.node, "duplicate voter");
-            co_await send(channel, heartbeat(found - s.centers.begin(), request));
+            if (request.subject.empty())
+            {
+                co_await send(channel, heartbeat(found - s.centers.begin(), request));
+            }
+            else
+            {
+                auto result = chunk(request);
+                co_await send(channel, result.meta, result.text);
+            }
         }
         else
         {
@@ -279,6 +416,10 @@ class service
         {
             expires = clock::now() + vote_duration;
             (void)group.spawn(election());
+            if (std::ranges::any_of(s.publish, &publication::replicate))
+            {
+                (void)group.spawn(replicate());
+            }
         }
         else
         {
@@ -322,7 +463,11 @@ public:
         membership = digest(membership);
         for (auto& p : s.publish)
         {
-            add(p.node, p.certificate);
+            authorities[p.node] = edge::backend::hex(add(p.node, p.certificate));
+            if (!p.alternate_certificate.empty())
+            {
+                add(p.node, p.alternate_certificate);
+            }
         }
         if (s.bind.empty())
         {
@@ -403,11 +548,34 @@ public:
     {
         for (const auto& p : s.publish)
         {
-            (void)inspect(s, p.node, read_file(p.source));
+            if (!p.replicate || fs::exists(fs::symlink_status(p.source)))
+            {
+                (void)inspect(s, p.node, read_file(p.source));
+            }
+            auto replica = published(s, p, false);
+            if (!replica.empty())
+            {
+                (void)inspect(s, p.node, replica);
+            }
         }
         if (s.bind.empty() && fs::exists(fs::symlink_status(s.output)))
         {
             (void)inspect(s, s.node, read_file(s.output));
+        }
+    }
+
+    void status() const
+    {
+        require(!s.bind.empty(), "status requires center");
+        for (auto& p : s.publish)
+        {
+            auto text = published(s, p, false);
+            receipt state{p.node, {}};
+            if (!text.empty())
+            {
+                state = progress(s, p, inspect(s, p.node, text));
+            }
+            std::println("{}", glz::write_json(state).value());
         }
     }
 
@@ -428,6 +596,14 @@ public:
         }
         auto start = clock::now();
         message request{membership, {}, digest(current), false, 0};
+        if (!current.empty() && fs::exists(fs::symlink_status(s.output + ".applied")))
+        {
+            // Only a branch uses the otherwise empty owner field for a receipt.
+            if (read_file(s.output + ".applied") == request.hash)
+            {
+                request.owner = "applied";
+            }
+        }
         auto responses = co_await round(std::move(request));
         for (std::size_t i = 0; i < responses.size(); ++i)
         {
@@ -451,6 +627,11 @@ public:
             auto next = inspect(s, s.node, text);
             require(meta.hash == next.digest && clock::now() < start + pull_window, "expired or invalid offer");
             bool updated = install(s, text);
+            if (updated)
+            {
+                message receipt{membership, {}, next.digest, false, 0};
+                (void)co_await round(std::move(receipt));
+            }
             if (updated || report_current)
             {
                 std::println("{} {} {}", updated ? "installed" : "current", next.revision, s.centers[i].id);
@@ -500,6 +681,10 @@ int tau_cluster_main(int argc, char** argv)
             {
                 pace::run(instance.watch());
             }
+            else if (action == "status")
+            {
+                instance.status();
+            }
             else if (action == "check")
             {
                 instance.check();
@@ -510,7 +695,7 @@ int tau_cluster_main(int argc, char** argv)
             }
             return 0;
         }
-        std::println(stderr, "usage: tauedge cluster check|serve|sync|watch -c cluster.toml");
+        std::println(stderr, "usage: tauedge cluster check|serve|sync|watch|status -c cluster.toml");
         return 2;
     }
     catch (const std::exception& error)

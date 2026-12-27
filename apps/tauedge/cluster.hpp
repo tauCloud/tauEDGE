@@ -21,7 +21,9 @@ struct center
 
 struct publication
 {
-    std::string node, certificate, source;
+    std::string node, certificate, source, alternate_certificate;
+    bool replicate = false;
+    std::uint32_t batch = 0;
 };
 
 struct transport
@@ -49,5 +51,24 @@ std::string read_file(const fs::path& path);
 std::string digest(std::string_view text);
 settings load(const fs::path& path);
 snapshot inspect(const settings& config, const std::string& node, const std::string& text);
+
+struct receipt
+{
+    std::string node, hash;
+    std::uint64_t revision = 0;
+    bool installed = false, applied = false;
+};
+
+std::string published(const settings&, const publication&, bool leader);
+std::string partial(const publication&);
+void append_chunk(
+    const settings&,
+    const publication&,
+    std::string prefix,
+    std::string_view data,
+    std::string hash,
+    std::size_t total
+);
+receipt progress(const settings&, const publication&, const snapshot&, bool installed = false, bool applied = false);
 bool install(const settings& config, const std::string& text);
 } // namespace tau::cluster
