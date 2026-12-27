@@ -110,11 +110,13 @@ def main(root, stack):
 
     def configure(n):
         home = root / n
-        home.mkdir()
+        home.mkdir(mode=0o700)
         conf = home / "node.toml"
         for f in ("ca.pem", n + ".pem", n + ".key"):
             shutil.copyfile(root / f, home / f)
         config = credentials(n) + f'node="{n}"\nrevision=1\nlisten="127.0.0.1"\nport={nodes[n]}\n'
+        if n == "b":
+            config += f'[local]\nsocket="ctl"\nprogram={json.dumps(str(BIN / "tauedge"))}\n'
         for peer in nodes.keys() - {n}:
             config += f'[[peer]]\nid="{peer}"\nhost="{HOST}"\nport={nodes[peer]}\npins=["{identity[peer]}"]\n'
         for kind in kinds:
@@ -122,8 +124,15 @@ def main(root, stack):
                 continue
             actor = kind+n
             resource = f'tenant="alice"\nkind="{kind}"\nresource="catalog"\n'
-            agent(actor, n)
-            config += f'[[service]]\nid="{actor}"\npins=["{identity[actor]}"]\n' + resource
+            config += f'[[service]]\nid="{actor}"\n' + resource
+            if n == "b":
+                config += f'uid={os.getuid()}\n'
+                adapter = f'socket="b/ctl"\nprogram={json.dumps(str(BIN / "tauedge"))}\n'
+                (root / "siteb.toml").write_text(adapter + f'server_uid={os.getuid()}\n')
+                (root / "wrong.toml").write_text(adapter + f'server_uid={os.getuid()+1}\n')
+            else:
+                agent(actor, n)
+                config += f'pins=["{identity[actor]}"]\n'
             if n == "b":
                 config += 'file="../backup"\n'
             elif n == "a":
@@ -168,7 +177,15 @@ def main(root, stack):
             files[n].write_text(bad)
             assert subprocess.run([*MESH, "check", "-c", files[n]], capture_output=True).returncode
         files[n].write_text(original)
+    original = files["b"].read_text()
+    for ambiguous in (original.replace('uid=', f'pins=["{identity["siteb"]}"]\nuid='),
+                      original.replace('[local]', '[unused]')):
+        files["b"].write_text(ambiguous)
+        assert subprocess.run([*MESH, "check", "-c", files["b"]], capture_output=True).returncode
+    files["b"].write_text(original)
     running = {n: start(stack, conf) for n, conf in files.items()}
+    ctl(root, "wrong", "status", success=False)
+    assert not ctl(root, "siteb", "status")["active"]
     for actor in ("other", "rotated"):
         agent(actor, "a")
         ctl(root, actor, "status", success=False)
@@ -281,6 +298,19 @@ def main(root, stack):
     stop(running["a"])
     files["a"].write_text(original)
     start(stack, files["a"], False)
+    stop(running["b"])
+    assert not (root / "b/ctl").exists()
+    original_b = files["b"].read_text()
+    files["b"].write_text(original_b.replace("revision=1", "revision=2")
+                          .replace(f'uid={os.getuid()}', f'uid={os.getuid()+1}'))
+    files["b"].with_suffix(".log").write_text("")
+    other_uid = start(stack, files["b"])
+    ctl(root, "siteb", "status", success=False)
+    stop(other_uid)
+    (root / "b/ctl").write_text("owned")
+    start(stack, files["b"], False)
+    assert (root / "b/ctl").read_text() == "owned"
+    print("PASS PACE local control, mutual UID checks, socket cleanup and pre-existing path preservation")
     stop(running["c"])
     with socket.socket() as check:
         assert check.connect_ex((HOST, ingress["vnet"])) != 0
@@ -288,7 +318,7 @@ def main(root, stack):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
         try:
             main(Path(tmp), stack)
         except BaseException:

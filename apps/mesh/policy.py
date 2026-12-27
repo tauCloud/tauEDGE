@@ -2,6 +2,7 @@
 import hashlib
 import ipaddress
 import json
+import os
 import re
 import sqlite3
 import ssl
@@ -63,13 +64,33 @@ def contexts(root, settings, server=False):
     return ctx
 
 
+def uid(value):
+    require(type(value) is int and 0 <= value < 2**32 - 1, "invalid local uid")
+    return value
+
+
+def channel(root, config):
+    require(os.name == "posix", "local streams unavailable")
+    program = (root / config["program"]).resolve(strict=True)
+    socket = root / config["socket"]
+    require(program.is_file() and os.access(program, os.X_OK), "missing tauedge program")
+    require(socket.name not in ("", ".", "..") and socket.is_absolute(), "invalid local socket")
+    require(not socket.parent.stat().st_mode & 0o022, "local directory must not be writable by other users")
+    return program, socket
+
+
 class Policy:
     def __init__(self, filename):
         self.root = filename.parent
         raw = filename.read_bytes()
         require(len(raw) <= 1024**2)
         cfg = tomllib.loads(raw.decode())
-        fields(cfg, "node revision listen port cert key ca", "peer service grant")
+        fields(cfg, "node revision listen port cert key ca", "peer service grant local")
+        self.local = None
+        self.uids = {}
+        if "local" in cfg:
+            fields(cfg["local"], "program socket")
+            self.local = channel(self.root, cfg["local"])
         self.name = label(cfg["node"])
         self.revision = number(cfg["revision"])
         self.listen = (str(ipaddress.ip_address(cfg["listen"])), number(cfg["port"], 65536))
@@ -87,16 +108,21 @@ class Policy:
             for entry in entries:
                 name = label(entry["id"])
                 require(name not in {*self.peers, *self.services, self.name}, "duplicate principal")
-                for pin in pins(entry):
-                    require(pin != local_pin and pin not in self.identities, "shared identity")
-                    self.identities[pin] = (role, name)
+                if role == "service" and "uid" in entry:
+                    owner = uid(entry["uid"])
+                    require(self.local and "pins" not in entry and owner not in self.uids, "ambiguous local identity")
+                    self.uids[owner] = name
+                else:
+                    for pin in pins(entry):
+                        require(pin != local_pin and pin not in self.identities, "shared identity")
+                        self.identities[pin] = (role, name)
                 if role == "peer":
                     fields(entry, "id pins host port")
                     require(type(entry["host"]) is str and 0 < len(entry["host"]) <= 253)
                     number(entry["port"], 65536)
                     self.peers[name] = entry
                     continue
-                fields(entry, "id pins tenant kind resource", "file target bind routes delivery")
+                fields(entry, "id tenant kind resource", "uid pins file target bind routes delivery")
                 key = scope(entry)
                 require(key[1] in ("site", "port", "exit", "vnet"))
                 self.services[name] = entry
@@ -119,6 +145,7 @@ class Policy:
                         require(key[1] != "site" and all(isinstance(v, str) and v for v in d.values()))
                         require(d["program"] in (("port-server", "port-client") if key[1] == "port" else ("wave",)))
                         label(d["instance"])
+        require(not self.local or self.uids, "no local principals")
         for service in self.services.values():
             require(service.get("target") not in seen_ports, "recursive local target")
         routes = cfg.get("grant", [])

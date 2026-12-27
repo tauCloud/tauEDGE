@@ -12,6 +12,7 @@ import tomllib
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from broker import Broker
+from local import adapter
 from policy import Policy, contexts, fields, number, pins
 from transport import rpc
 sys.path.pop(0)
@@ -33,14 +34,28 @@ async def main():
         Policy(path)
         return
     if args.command == "serve":
-        await Broker(path).run()
+        if os.name == "posix":
+            task = asyncio.current_task()
+            asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
+        try:
+            await Broker(path).run()
+        except asyncio.CancelledError:
+            pass
         return
     client = tomllib.loads(path.read_text(encoding="utf-8"))
-    fields(client, "cert key ca pins port")
-    list(pins(client))
-    number(client["port"], 65536)
-    client["host"] = "127.0.0.1"
-    context = contexts(path.parent, client)
+    if "socket" in client:
+        exchange = adapter(path.parent, client)
+    else:
+        fields(client, "cert key ca pins port")
+        list(pins(client))
+        number(client["port"], 65536)
+        client["host"] = "127.0.0.1"
+        context = contexts(path.parent, client)
+
+        async def exchange(request):
+            result, _, _ = await rpc(context, client, request)
+            return result
+
     if args.command == "maintain":
         if os.name != "posix" or not args.pid or args.pid < 1:
             parser.error("maintain needs a positive local --pid on POSIX")
@@ -48,7 +63,7 @@ async def main():
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGINT, signal.SIGTERM):
             loop.add_signal_handler(sig, stopped.set)
-        status, _, _ = await rpc(context, client, dict(action="status"))
+        status = await exchange(dict(action="status"))
         if status["active"]:
             sys.exit("another lease is active")
         version = status["version"]
@@ -61,7 +76,7 @@ async def main():
                     break
                 version += 1
                 owned = False
-                await rpc(context, client, dict(action="publish", version=version, until=int(time.time()) + 30))
+                await exchange(dict(action="publish", version=version, until=int(time.time()) + 30))
                 owned = True
                 for _ in range(10):
                     try:
@@ -75,12 +90,12 @@ async def main():
                             break
         finally:
             if owned:
-                await rpc(context, client, dict(action="withdraw", version=version + 1))
+                await exchange(dict(action="withdraw", version=version + 1))
         return
     if args.pid is not None:
         parser.error("--pid is only valid for maintain")
     request = {k: v for k, v in vars(args).items() if v is not None and k not in ("config", "command")}
-    result, _, _ = await rpc(context, client, dict(request, action=args.command))
+    result = await exchange(dict(request, action=args.command))
     print(json.dumps(result))
 
 

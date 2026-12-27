@@ -8,7 +8,7 @@ WAVE link   → EDGE west → mTLS → EDGE east → WAVE VNet
 Web gateway → EDGE west → mTLS → EDGE hub → mTLS → EDGE east → object
 ```
 
-PORT 和 WAVE 各自管理配置、服务身份与设备。服务适配器用自己的 TLS 客户端证书向本机 EDGE 发布或申请租约，分发进程持有节点间凭据。PORT 与 WAVE 无需解析对端 EDGE 配置。由运维显式启动这些进程。不要在相应客户端配置能绕过 EDGE 的直连后备地址。
+PORT 和 WAVE 各自管理配置、服务身份与设备。服务适配器用自己的 TLS 客户端证书或 [Unix 套接字上的系统身份](#本机-unix-套接字)向本机 EDGE 发布或申请租约，分发进程持有节点间凭据。PORT 与 WAVE 无需解析对端 EDGE 配置。由运维显式启动这些进程。不要在相应客户端配置能绕过 EDGE 的直连后备地址。
 
 ## 一条 PORT 链路
 
@@ -115,6 +115,28 @@ python3 -I -B apps/mesh monitor -c west/adapter.toml --route home
 ```
 
 `status` 查询本机租约和版本。手工管理时用 `publish --version N --until EPOCH`、`withdraw --version N`。同一版本只接受相同内容，不能用重复消息延长租约。不要同时使用手工和自动续租。`monitor --route home --since STAMP` 只返回该授权下的状态，未变更时返回 `unchanged` 和期限。`discover` 并发查询本实例获准监控的来源，返回当前在线的路由和期限。可带 `--since STAMP`，收到更新后用新列表替换旧列表，空列表表示全部下线。健康租约反映适配器的声明，业务可用性仍以实际连接结果为准。
+
+## 本机 Unix 套接字
+
+在 Linux、macOS 或 FreeBSD 上，可选用 PACE 1.3.8 的 `pace::local` 控制通道。本机服务使用系统 UID 作为身份。跨节点连接仍须配置双向 TLS。Windows 或同一个系统账号下需要不同服务身份时，使用前面的独立证书配置。
+
+以 west 为例，在节点配置中添加下表，递增节点 `revision`，并将原有 `[[service]]` 中的 `pins` 替换成 `uid = 501`。把示例值改成适配器进程的实际 UID，不能同时保留 `pins`。一个 UID 只能对应一个服务，拥有该 UID 的所有本机进程均具有相同权限。其他服务仍可独立选用证书。
+
+```toml
+[local]
+program = "/usr/local/bin/tauedge"
+socket = "/var/run/tauedge/west.sock"
+```
+
+本机适配器的 TOML 改用以下三个字段。这里的 `server_uid` 指运行分发进程的账号。客户端在发送请求前检查服务端 UID，服务端使用内核返回的 UID 选择对应服务。两端共享原有的租约、版本、授权和审计规则。
+
+```toml
+program = "/usr/local/bin/tauedge"
+socket = "/var/run/tauedge/west.sock"
+server_uid = 501
+```
+
+预先建立由服务账号持有、权限为 0700 的私有目录。示例假定适配器和分发进程由同一专用账号运行。套接字默认仅属主可使用。若需不同账号访问，管理员还要单独授予目录遍历和套接字访问权限。保持路径短，预留未占用的名字。分发进程启动本机的 `tauedge mesh-listen`，适配器使用 `tauedge mesh-call`。退出时监听器清理自己创建的路径，已有文件不会被覆盖。身份不匹配、平台不支持或端点不可用时拒绝操作，不自动切换成 TCP。业务数据入口和节点间流量均不经过这个控制通道。
 
 ## 信任、授权和撤销
 

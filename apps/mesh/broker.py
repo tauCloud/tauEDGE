@@ -8,6 +8,7 @@ from pathlib import Path
 import sys
 import time
 
+import local
 from policy import Policy, Store, digest, fields, label, number, require, scope
 from transport import MAX_OBJECT, TIMEOUT, close, identity, receive, relay, rpc, send
 
@@ -22,6 +23,15 @@ class Broker:
         self.active = 0
         self.generation = dict.fromkeys(self.policy.services, 0)
         self.writing = set()
+
+    def audit_keys(self, request):
+        # Only log known operations and local IDs, never raw input from a control channel.
+        action, route = request.get("action"), request.get("route")
+        if action not in ("publish", "withdraw", "status", "discover", "monitor", "write", "read", "connect", "invalidate"):
+            action = "-"
+        if not isinstance(route, str) or route not in self.policy.grants:
+            route = "-"
+        return action, route
 
     def audit(self, decision, actor="-", action="-", route="-", reason="-"):
         grant = self.policy.grants.get(route, {})
@@ -210,10 +220,7 @@ class Broker:
         try:
             role, actor = self.policy.identities[identity(writer)]
             req = await receive(reader)
-            if req.get("action") in ("publish", "withdraw", "status", "discover", "monitor", "write", "read", "connect", "invalidate"):
-                action = req["action"]
-            if isinstance(req.get("route"), str) and req["route"] in self.policy.grants:
-                route = req["route"]
+            action, route = self.audit_keys(req)
             if role == "service":
                 require(ipaddress.ip_address(writer.get_extra_info("peername")[0]).is_loopback)
                 result = await self.control(actor, req)
@@ -306,9 +313,14 @@ class Broker:
                 if "bind" in service:
                     servers.append(await stack.enter_async_context(await asyncio.start_server(
                         self.handler(name), "127.0.0.1", service["bind"], start_serving=False, limit=8192)))
+            if self.policy.local:
+                control = await stack.enter_async_context(local.listener(*self.policy.local))
             self.state = Store(self.database, self.policy)
             stack.callback(self.state.db.close)
             for listener in servers:
                 await listener.start_serving()
             self.audit("ready")
-            await asyncio.Future()
+            if self.policy.local:
+                await local.serve(self, control)
+            else:
+                await asyncio.Future()
