@@ -96,13 +96,20 @@ class service
 {
     settings s;
     pace::tls::config tls;
+
+    struct member
+    {
+        std::string id, membership_pin, primary, alternate;
+    };
+
+    std::vector<member> members;
     std::map<key, std::string> identities;
     std::string membership, instance;
     std::map<std::string, std::string> authorities;
     std::size_t self = 0;
     std::vector<instant> seen;
     std::string vote;
-    instant expires{}, until{};
+    instant expires{}, until{}, incumbent_seen_until{};
     unsigned connections = 0;
     std::unique_ptr<edge::outbound> relay;
 
@@ -112,10 +119,6 @@ class service
         require(!chain.empty(), "missing certificate");
         auto pin = pace::crypto::spki_sha256(chain.front());
         require(identities.emplace(pin, id).second, "duplicate peer key");
-        if (id == s.node)
-        {
-            require(pin == pace::crypto::spki_sha256(tls.identity->chain().front()), "wrong center key");
-        }
         return pin;
     }
 
@@ -170,7 +173,15 @@ class service
         auto prefix = s.centers[index].id + "/";
         require(request.owner.starts_with(prefix) && request.owner.size() == prefix.size() + 32, "invalid candidate");
         seen[index] = now + 3s;
-        bool preferred = std::none_of(seen.begin(), seen.begin() + index, [now](instant t) { return t > now; });
+        // A restarted high-priority voter can otherwise renew a minority
+        // self-vote forever and never follow the elected leader's replicas.
+        // Suppress fresh candidacies, but never shorten an outstanding vote.
+        if (request.active)
+        {
+            incumbent_seen_until = now + 3s;
+        }
+        bool preferred = now >= incumbent_seen_until
+                         && std::none_of(seen.begin(), seen.begin() + index, [now](instant t) { return t > now; });
         if ((preferred || request.active) && (now >= expires || vote == request.owner))
         {
             vote = request.owner;
@@ -454,9 +465,23 @@ public:
         for (std::size_t i = 0; i < s.centers.size(); ++i)
         {
             const auto& c = s.centers[i];
-            membership += "\n" + c.id + " " + edge::backend::hex(add(c.id, c.certificate));
+            // Only the explicitly registered keys authenticate a voter. The
+            // original fingerprint keeps the election namespace stable across
+            // a rolling key change, without trusting a retired certificate.
+            auto primary = edge::backend::hex(add(c.id, c.certificate));
+            auto alternate = c.alternate_certificate.empty() ? std::string{}
+                                                             : edge::backend::hex(add(c.id, c.alternate_certificate));
+            auto anchor = c.membership_pin.empty() ? primary : c.membership_pin;
+            require(
+                std::ranges::none_of(members, [&](const auto& m) { return m.membership_pin == anchor; }),
+                "duplicate membership pin"
+            );
+            members.push_back({c.id, anchor, primary, alternate});
+            membership += "\n" + c.id + " " + anchor;
             if (c.id == s.node)
             {
+                auto local = edge::backend::hex(pace::crypto::spki_sha256(tls.identity->chain().front()));
+                require(local == primary || local == alternate, "wrong center key");
                 self = i;
             }
         }
@@ -564,9 +589,34 @@ public:
         }
     }
 
+    void list_members() const
+    {
+        for (auto& m : members)
+        {
+            std::println("{}", glz::write_json(m).value());
+        }
+    }
+
     void status() const
     {
-        require(!s.bind.empty(), "status requires center");
+        if (s.bind.empty())
+        {
+            receipt state{s.node, {}};
+            if (fs::exists(fs::symlink_status(s.output)))
+            {
+                auto value = inspect(s, s.node, read_file(s.output));
+                state = {
+                    s.node,
+                    value.digest,
+                    value.revision,
+                    true,
+                    fs::exists(fs::symlink_status(s.output + ".applied"))
+                        && read_file(s.output + ".applied") == value.digest
+                };
+            }
+            std::println("{}", glz::write_json(state).value());
+            return;
+        }
         for (auto& p : s.publish)
         {
             auto text = published(s, p, false);
@@ -681,6 +731,10 @@ int tau_cluster_main(int argc, char** argv)
             {
                 pace::run(instance.watch());
             }
+            else if (action == "members")
+            {
+                instance.list_members();
+            }
             else if (action == "status")
             {
                 instance.status();
@@ -695,7 +749,7 @@ int tau_cluster_main(int argc, char** argv)
             }
             return 0;
         }
-        std::println(stderr, "usage: tauedge cluster check|serve|sync|watch|status -c cluster.toml");
+        std::println(stderr, "usage: tauedge cluster check|serve|sync|watch|status|members -c cluster.toml");
         return 2;
     }
     catch (const std::exception& error)

@@ -36,7 +36,7 @@ namespace node = tau::edge::node;
 constexpr std::string_view usage =
     R"(usage:
   )" TAU_COMMAND R"( run -c <file>            run a node
-  )" TAU_COMMAND R"( cluster check|serve|sync|watch|status -c <cluster.toml>
+  )" TAU_COMMAND R"( cluster check|serve|sync|watch|status|members -c <cluster.toml>
   )" TAU_COMMAND R"( mesh check|serve -c <mesh.toml>
   )" TAU_COMMAND R"( mesh maintain -c <adapter.toml> --pid N
   )" TAU_COMMAND R"( mesh status|discover|monitor|publish|withdraw|write|invalidate -c <adapter.toml>

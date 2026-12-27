@@ -15,7 +15,7 @@ constexpr std::size_t max_config = 256 * 1024;
 
 struct center
 {
-    std::string id, host, server_name, certificate;
+    std::string id, host, server_name, certificate, alternate_certificate, membership_pin;
     std::uint16_t port = 0;
 };
 

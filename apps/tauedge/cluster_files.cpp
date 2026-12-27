@@ -65,6 +65,16 @@ settings load(const fs::path& path)
             "invalid or duplicate center"
         );
         resolve(c.certificate);
+        if (!c.alternate_certificate.empty())
+        {
+            resolve(c.alternate_certificate);
+        }
+        require(
+            c.membership_pin.empty()
+                || (c.membership_pin.size() == 64
+                    && c.membership_pin.find_first_not_of("0123456789abcdef") == std::string::npos),
+            "invalid membership pin"
+        );
     }
     if (ids.contains(s.node))
     {
