@@ -24,7 +24,8 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 INCLUDE = re.compile(r'^\s*#\s*include\s*[<"]([^>"]+)[>"]', re.MULTILINE)
 COMPONENTS = ROOT / "deps" / "src"
-RUNTIME = COMPONENTS / "tau_wave" / "runtime"
+RUNTIME = ROOT / "gateway" / "runtime"
+OPTIONAL = COMPONENTS / "tau_wave" / "runtime"
 SOURCES = ("*.hpp", "*.cpp", "*.h", "*.ipp", "*.inc")
 
 
@@ -72,7 +73,7 @@ EDGE_ALLOWED = {
     "node": ("backend", "config", "route", "services", "core"),
     **{
         f"services/{service.name}": ("core",)
-        for base in (ROOT, RUNTIME)
+        for base in (ROOT, RUNTIME, OPTIONAL)
         for service in sorted((base / "edge" / "services").glob("*"))
         if service.is_dir()
     },
@@ -81,7 +82,7 @@ EDGE_ALLOWED = {
 
 def check_edge_modules(violations: list[str]) -> None:
     for module, allowed in EDGE_ALLOWED.items():
-        directories = (ROOT / "edge" / module, RUNTIME / "edge" / module)
+        directories = (ROOT / "edge" / module, RUNTIME / "edge" / module, OPTIONAL / "edge" / module)
         permitted = tuple(f"edge/{name}/" for name in (module, *allowed))
         for file in (item for folder in directories for item in sources(folder)):
             for header in INCLUDE.findall(file.read_text(encoding="utf-8")):
@@ -101,9 +102,9 @@ def check_edge_modules(violations: list[str]) -> None:
 
 def main() -> int:
     violations: list[str] = []
-    libraries = ["tau_tun", "tau_wave", "tau_tide/tau_transfer"]
-    if (COMPONENTS / "PROFILE").read_text() == "all":
-        libraries.extend(["tau_port", "tau_tide/tau_proxy", "tau_tide/tau_vpn"])
+    libraries = []
+    if (COMPONENTS / "PROFILE").is_file() and (COMPONENTS / "PROFILE").read_text() == "all":
+        libraries.extend(["tau_tun", "tau_wave", "tau_tide/tau_transfer", "tau_port", "tau_tide/tau_proxy", "tau_tide/tau_vpn"])
     for name in libraries:
         library = COMPONENTS / name
         if not (library / "xmake.lua").is_file():
@@ -111,7 +112,7 @@ def main() -> int:
             continue
         check_library(library, violations)
     if not (RUNTIME / "edge" / "node" / "node.cpp").is_file():
-        violations.append("WAVE runtime sources missing")
+        violations.append("Gateway runtime sources missing")
     check_edge_modules(violations)
     for violation in violations:
         print(violation)

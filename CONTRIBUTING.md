@@ -14,6 +14,7 @@ package set here with integration tests. See [package updates](docs/COMPONENTS.m
 
 | Path | What lives there | May depend on |
 |---|---|---|
+| `gateway/` | Standalone host, contracts and address codecs | PACE, glaze and optional TIDE client |
 | `deps/src/tau_<name>/` | Generated package sources | Change these in the upstream repository |
 | `deps/src/tau_wave/runtime/edge` | Shared host, proxy and VPN services | FIN, TIDE and optional PORT |
 | `edge/` | Gateway, site routing, composition and integration tests | Core contracts, PACE and glaze |
@@ -27,9 +28,6 @@ CI runs `python3 -I scripts/check_layering.py` on every change.
 Requires xmake 3.0+ and a C++23 compiler (GCC 14+, Clang 18+/Apple Clang 16+, MSVC 19.4x).
 
 ```sh
-xmake f -c -P deps -y
-xmake build -P deps -y
-python3 -I scripts/check_components.py
 xmake f -c -m debug -y
 xmake build -a
 xmake test

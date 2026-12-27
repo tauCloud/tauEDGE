@@ -8,8 +8,7 @@
       "notices": [
         "LICENSE"
       ],
-      "sha256": "c42a813aea39a7112f9e023487ecdae4a5b5f99c77d53eb1f9c4cd08e739732e",
-      "gateway_sha256": "616c642e3a7ed610a35449363a3ec96dad34455d41c20e4ebecf926445cbeea9"
+      "sha256": "c42a813aea39a7112f9e023487ecdae4a5b5f99c77d53eb1f9c4cd08e739732e"
     },
     "tau_tide": {
       "repo": "tauTIDE",
@@ -20,8 +19,7 @@
         "LICENSING.md",
         "PORT-LINKING-LICENSE.md"
       ],
-      "sha256": "6377a736c3d8848efa8030329f4300d2be2397667ad7e2e19d7961bcb749fc9d",
-      "gateway_sha256": "c28498462f1b4ffcb40d206d943ba34746d8afd7a46cf81db6d2717f677a598d"
+      "sha256": "6377a736c3d8848efa8030329f4300d2be2397667ad7e2e19d7961bcb749fc9d"
     },
     "tau_port": {
       "repo": "tauPORT",
@@ -41,8 +39,7 @@
         "LICENSE",
         "LICENSING.md"
       ],
-      "sha256": "d606dd46496f07cf81d1bdc7e643fff79b547268786ac42d1b8a2df0f12ccfd0",
-      "gateway_sha256": "4c426ed82c3f2e3d73b713c641bdab56f37829a5563f68b0bf45f8e701a4e9e8"
+      "sha256": "d606dd46496f07cf81d1bdc7e643fff79b547268786ac42d1b8a2df0f12ccfd0"
     }
   }
 }

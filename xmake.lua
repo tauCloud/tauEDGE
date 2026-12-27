@@ -83,24 +83,19 @@ local function missing_components(message)
     target_end()
 end
 
-local root = os.projectdir()
-local locks = os.files(path.join(root, "deps/*.lock"))
-if #locks ~= 1 or not os.isfile(path.join(root, "deps/src", path.basename(locks[1]) .. ".ready")) then
-    return missing_components("Missing or stale component packages. Run xmake f -c -P deps -y and xmake build -P deps first.")
-end
-local staged = path.join(root, "deps/src")
-if (with_tide and not os.isfile(path.join(staged, "tau_tide/tau_proxy/src/anytls/client.cpp"))) or
-   (not gateway_only and not os.isfile(path.join(staged, "tau_wave/src/switch.cpp"))) then
-    return missing_components("Optional components require: xmake f -c -P deps --components=all -y && xmake build -P deps -y")
-end
--- Let Xmake finish option discovery before evaluating dependent targets.
 if get_config("gateway") == nil then
     return
 end
-includes("deps/src/tau_tide/tau_transfer")
+if with_tide or not gateway_only then
+    local root = os.projectdir()
+    local locks = os.files(path.join(root, "deps/*.lock"))
+    local staged = path.join(root, "deps/src")
+    if #locks ~= 1 or not os.isfile(path.join(staged, path.basename(locks[1]) .. ".all.ready")) then
+        return missing_components("Optional components require: xmake f -c -P deps --components=all -y && xmake build -P deps -y")
+    end
+end
 if gateway_only then
     add_defines("TAUEDGE_GATEWAY_ONLY")
-    includes("deps/src/tau_tun/net/endpoint.lua")
     if with_tide then
         -- Do not bring in the protocol servers or VPN adapters for one outgoing transport.
         add_defines("TAU_GATEWAY_TIDE")
@@ -113,10 +108,12 @@ if gateway_only then
             add_deps("tau_endpoint", "tau_transfer_core", {public = true})
         target_end()
     end
+    includes("gateway")
 else
-    includes("deps/src/tau_tun", "deps/src/tau_tide/tau_proxy", "deps/src/tau_tide/tau_vpn", "deps/src/tau_wave")
+    includes("deps/src/tau_tide/tau_transfer", "deps/src/tau_tun", "deps/src/tau_tide/tau_proxy",
+             "deps/src/tau_tide/tau_vpn", "deps/src/tau_wave", "deps/src/tau_wave/runtime")
 end
-includes("deps/src/tau_wave/runtime", "edge")
+includes("edge")
 if gateway_only then
     includes("apps/tauedge")
 else

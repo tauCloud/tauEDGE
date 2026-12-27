@@ -16,11 +16,11 @@ if #locks ~= 1 then
     return
 end
 local revision = path.basename(locks[1])
-add_requires("taufin " .. revision, {configs = {source_only = true}})
-add_requires("tautide " .. revision, "tauwave " .. revision)
 option("components", {default = "gateway", values = {"gateway", "all"}, showmenu = true,
                       description = "Stage the gateway or all optional services and SDKs"})
 if get_config("components") == "all" then
+    add_requires("taufin " .. revision, {configs = {source_only = true}})
+    add_requires("tautide " .. revision, "tauwave " .. revision)
     add_requires("tauport " .. revision)
 end
 
@@ -33,12 +33,13 @@ target("components")
         local stage = path.join(os.projectdir(), "stage")
         import("core.project.config")
         local profile = config.get("components")
-        local modules = {tauFIN = "tau_tun", tauTIDE = "tau_tide", tauWAVE = "tau_wave"}
-        if profile == "all" then modules.tauPORT = "tau_port" end
-        local version = tostring(project.required_package("taufin"):version())
-        assert(os.isfile(path.join(os.projectdir(), version .. ".lock")),
-               "Package lock changed. Refresh with xmake f -c -P deps -y")
-        if os.isfile(path.join(root, ".generated")) and os.isfile(path.join(root, version .. ".ready"))
+        local modules = {}
+        if profile == "all" then
+            modules = {tauFIN = "tau_tun", tauTIDE = "tau_tide", tauWAVE = "tau_wave", tauPORT = "tau_port"}
+        end
+        local lock = os.files(path.join(os.projectdir(), "*.lock"))[1]
+        local version = path.basename(lock)
+        if os.isfile(path.join(root, ".generated")) and os.isfile(path.join(root, version .. "." .. profile .. ".ready"))
             and os.isfile(path.join(root, "PROFILE")) and io.readfile(path.join(root, "PROFILE")) == profile
             and os.isfile(path.join(root, "VERSION")) and io.readfile(path.join(root, "VERSION")) == version then
             for _, name in pairs(modules) do
@@ -52,25 +53,6 @@ target("components")
         end
         os.mkdir(stage)
         io.writefile(path.join(stage, ".generated"), version)
-        -- Keep source releases of the default gateway free of device, stack, tunnel,
-        -- proxy and VPN implementations. Include the original license and build metadata.
-        local gateway = {
-            tauFIN = {"net/endpoint.lua", "net/endpoint.cpp", "net/listen.cpp", "net/normalize.cpp",
-                      "include/tau/net", "include/tau/tun/address.hpp", "src/address.cpp", "src/prefix.cpp", "src/prefix_mask.hpp"},
-            tauTIDE = {"tau_transfer", "LICENSING.md", "PORT-LINKING-LICENSE.md"},
-            tauWAVE = {"LICENSING.md", "app/main.cpp", "app/command.hpp", "runtime/xmake.lua",
-                       "runtime/edge/backend", "runtime/edge/route", "runtime/edge/config/*.hpp",
-                       "runtime/edge/config/detail", "runtime/edge/core/*.hpp", "runtime/edge/core/*.cpp",
-                       "runtime/edge/core/detail", "runtime/edge/core/inbound/tcp_inbound.*"}
-        }
-        for _, module in ipairs({"config/config", "config/inbound", "config/diff", "config/ikev2", "config/reload",
-                                 "config/routing", "config/sources", "node/build", "node/control", "node/credentials",
-                                 "node/listeners", "node/management", "node/node", "node/pipeline",
-                                 "core/outbound/block", "core/outbound/direct", "core/outbound/registry",
-                                 "core/outbound/selector", "core/outbound/urltest", "core/outbound/proxy_io",
-                                 "core/outbound/tls", "core/outbound/vpn"}) do
-            table.insert(gateway.tauWAVE, "runtime/edge/" .. module .. ".*")
-        end
         for component, name in pairs(modules) do
             local pkg = project.required_package(component:lower())
             assert(tostring(pkg:version()) == version)
@@ -78,23 +60,11 @@ target("components")
             assert(os.isfile(path.join(src, "LICENSE")))
             assert(os.isfile(path.join(src, "xmake.lua")))
             local dest = path.join(stage, name)
-            if profile == "all" then
-                os.cp(src, dest)
-            else
-                local files = gateway[component]
-                for _, file in ipairs({"xmake.lua", "LICENSE", "RELEASE_NOTES.md", "README.md"}) do
-                    table.insert(files, file)
-                end
-                for _, file in ipairs(files) do
-                    local parent = path.directory(path.join(dest, file))
-                    os.mkdir(parent)
-                    os.cp(path.join(src, file), parent)
-                end
-            end
+            os.cp(src, dest)
         end
         io.writefile(path.join(stage, "PROFILE"), profile)
         io.writefile(path.join(stage, "VERSION"), version)
-        io.writefile(path.join(stage, version .. ".ready"), version)
+        io.writefile(path.join(stage, version .. "." .. profile .. ".ready"), version)
         local previous = path.join(os.projectdir(), "previous")
         if os.isdir(root) then
             assert(os.isfile(path.join(root, ".generated")), "unmanaged component directory")
