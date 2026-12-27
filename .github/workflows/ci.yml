@@ -46,7 +46,7 @@ jobs:
           xmake-version: latest
           actions-cache-folder: .xmake-cache-components
       - name: Install GCC 14
-        run: sudo apt-get update && sudo apt-get install -y g++-14
+        run: sudo apt-get update && sudo apt-get install -y g++-14 iproute2 ethtool
       - name: Test the default source set without optional services
         run: |
           xmake f -c -P deps -y
@@ -62,6 +62,13 @@ jobs:
           test "$("$edge" --features)" = "tauedge gateway"
           python3 -I -B scripts/e2e_peer_tls.py "$edge"
           python3 -I -B scripts/e2e_cluster.py --edge "$edge"
+      - name: Test center crashes, rejoining, key rotation and a full temporary volume
+        timeout-minutes: 4
+        shell: bash
+        run: |
+          edge=$(find build-default -type f -name tauedge -print -quit)
+          sudo unshare --mount --propagation private python3 -I -B scripts/e2e_recovery.py --edge "$edge" --tmpfs
+          python3 -I -B scripts/soak_cluster.py --edge "$edge" | tee "$RUNNER_TEMP/cluster.jsonl"
       - name: Test the TIDE clients and standalone WAVE and PORT processes
         run: |
           xmake f -c -P deps --components=all -y
@@ -73,7 +80,17 @@ jobs:
           edge=$(find build-default -type f -name tauedge -print -quit)
           tide=$(find build-tide -type f -name tauedge -print -quit)
           test "$("$tide" --features)" = "tauedge gateway anytls-outbound vless-tls-outbound vision reality-client hysteria2-outbound"
+          export TAU_NETEM_RESULT="$RUNNER_TEMP/netem.jsonl"
           TAU_TIDE_GATEWAY="$PWD/$tide" bash scripts/test_components.sh "$PWD/$edge" $TOOLCHAIN
+
+      - name: Keep smoke samples separate from release benchmarks
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-debug-link-and-cluster-smoke
+          path: |
+            ${{ runner.temp }}/cluster.jsonl
+            ${{ runner.temp }}/netem.jsonl
 
   # Automatic runs use Linux and Windows. macOS and iOS run locally by default.
   build:

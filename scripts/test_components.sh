@@ -39,5 +39,11 @@ python3 -I -B scripts/e2e_components.py --edge "$edge" --server "$root/server" \
     --client "$root/client" --tide-client "$root/linked" --wave "$root/wave"
 if [[ -n "${TAU_TIDE_GATEWAY:-}" ]]; then
     python3 -I -B scripts/e2e_cluster.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
+    python3 -I -B scripts/e2e_deploy.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY"
     python3 -I -B scripts/e2e_gateway_tide.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
+    if [[ -n "${TAU_NETEM_RESULT:-}" ]]; then
+        sudo python3 -I -B scripts/bench_netem.py --edge "$TAU_TIDE_GATEWAY" --wave "$root/wave" \
+            --profiles anytls hysteria2 --cases clean delay weak loss reorder --clients 4 --runs 1 --mib 1 \
+            --datagrams 32 | tee "$TAU_NETEM_RESULT"
+    fi
 fi
