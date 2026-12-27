@@ -61,7 +61,8 @@ jobs:
           edge=$(find build-default -type f -name tauedge -print -quit)
           test "$("$edge" --features)" = "tauedge gateway"
           python3 -I -B scripts/e2e_peer_tls.py "$edge"
-      - name: Test the AnyTLS client and standalone WAVE and PORT processes
+          python3 -I -B scripts/e2e_cluster.py --edge "$edge"
+      - name: Test the TIDE clients and standalone WAVE and PORT processes
         run: |
           xmake f -c -P deps --components=all -y
           xmake build -P deps -y
@@ -71,7 +72,7 @@ jobs:
           xmake test -v
           edge=$(find build-default -type f -name tauedge -print -quit)
           tide=$(find build-tide -type f -name tauedge -print -quit)
-          test "$("$tide" --features)" = "tauedge gateway anytls-outbound"
+          test "$("$tide" --features)" = "tauedge gateway anytls-outbound vless-tls-outbound"
           TAU_TIDE_GATEWAY="$PWD/$tide" bash scripts/test_components.sh "$PWD/$edge" $TOOLCHAIN
 
   # Automatic runs use Linux and Windows. macOS and iOS run locally by default.

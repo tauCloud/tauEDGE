@@ -281,7 +281,7 @@ TEST_CASE("gateway profile: legacy roles and explicit declarations cannot enable
         {
             outbound.type = type;
 #ifdef TAU_GATEWAY_TIDE
-            if (outbound.type == "anytls")
+            if (outbound.type == "anytls" || outbound.type == "vless")
             {
                 CHECK_FALSE(has_problem(validate(config), "outbound[0].type", "gateway-only"));
                 continue;

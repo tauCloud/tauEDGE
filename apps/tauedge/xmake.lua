@@ -6,6 +6,7 @@ target("tauedge")
     local examples = {"gateway", "gateway-pool", "gateway-web", "gateway-site", "gateway-tunnel", "gateway-tunnel-udp", "site-and-gateway"}
     if has_config("tide") then
         table.insert(examples, "gateway-anytls")
+        table.insert(examples, "gateway-vless")
     end
     for _, example in ipairs(examples) do
         add_tests("check_" .. example:gsub("-", "_"), {runargs = {"check", "-c", path.join(os.projectdir(), "examples", example .. ".toml")}})

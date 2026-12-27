@@ -19,6 +19,11 @@ The [three-node example](docs/DISTRIBUTION.md) uses PORT for origins that dial o
 [signed directory updates](docs/DISTRIBUTION.md#签名目录与自动选源) for automatic failover and cache invalidation.
 For private origins, [bind route readers to mTLS keys](docs/NODE_ACCESS.md#只让-east-获取商品目录).
 Each program owns its TOML. Operators can opt into [versioned local configuration delivery](docs/COMPONENTS.md#本机配置交付).
+The native [configuration center](docs/CLUSTER.md) distributes versioned gateway files over mutual TLS.
+Run `tauedge cluster serve` on one, three or five centers and `tauedge cluster watch` on each branch.
+Supply the same snapshots to the centers. Branches require a matching majority before installing an update.
+These commands use the default C++ binary and need no Python runtime.
+
 The optional [EDGE distribution process](docs/MESH.md) uses Python 3.11+ and mutual TLS. It handles
 leased service discovery, explicitly delegated object reads and node-to-node streams for PORT and WAVE.
 On Linux, macOS and FreeBSD, local service adapters can also use [PACE Unix sockets with UID checks](docs/MESH.md#本机-unix-套接字).
@@ -58,7 +63,7 @@ The management API remains loopback only. Dual binding requires both families to
 the node default or a VPN listener requires a restart.
 
 For optional components, run `xmake f -c -P deps --components=all -y` and `xmake build -P deps -y` first.
-Configure the root with `xmake f -c -m release --tide=y -y` for the [outbound AnyTLS client](examples/gateway-anytls.toml).
+Configure the root with `xmake f -c -m release --tide=y -y` for the [AnyTLS](examples/gateway-anytls.toml) and [VLESS over TLS](examples/gateway-vless.toml) clients.
 Run `python3 -I scripts/build_services.py release` to build each service separately for local testing.
 The component table below describes the full source set.
 See [upstream groups and probes](examples/gateway-pool.toml) and

@@ -50,6 +50,15 @@ pace::task<std::unique_ptr<stream>> start_tls(
 {
     auto config = make_client_tls_config(options);
     std::string peer_name = options.server_name.empty() ? std::move(server_address) : options.server_name;
+    return start_tls(std::move(transport), std::move(config), std::move(peer_name));
+}
+
+pace::task<std::unique_ptr<stream>> start_tls(
+    std::unique_ptr<stream> transport,
+    pace::tls::config config,
+    std::string peer_name
+)
+{
     // PACE's TLS runs over any pace::byte_stream (PACE#25); owned_stream makes the type-erased stream one.
     pace::tls::stream secured(owned_stream(std::move(transport)), std::move(config), {}, pace::tls::role::client);
     co_await secured.handshake(std::move(peer_name));

@@ -41,6 +41,13 @@ namespace detail
 /// Configure peer verification and ALPN consistently for TLS over every outbound transport.
 [[nodiscard]] pace::tls::config make_client_tls_config(const outbound_tls_options& options);
 
+/// Reuse a validated trust store across connections.
+pace::task<std::unique_ptr<stream>> start_tls(
+    std::unique_ptr<stream> transport,
+    pace::tls::config config,
+    std::string peer_name
+);
+
 /// Runs a TLS client handshake over `transport` (any stream, such as one from a detour outbound) and returns the
 /// encrypted stream. `server_address` is the fallback for an empty server_name. Throws std::system_error on a failed
 /// handshake (protocol_error for TLS failures), std::invalid_argument for invalid options, and std::system_error for

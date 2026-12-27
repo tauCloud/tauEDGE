@@ -1,0 +1,113 @@
+# 原生配置中心
+
+开发版的 `tauedge cluster` 用 C++ 和 PACE 实现。普通网关、中心和分节点可以使用同一个默认构建的可执行文件。无需 Python、TIDE、WAVE 或 PORT。中心和同步代理作为独立进程启动，普通 `tauedge run` 不会加入集群。
+
+分节点主动连接各中心，适合只允许出站的环境。只有当选的主中心可以发回文件内容。备用中心参加心跳和投票，向分节点确认主中心身份及配置摘要。这里下发的是完整的 EDGE 网关配置。PORT、WAVE 仍各自管理配置，服务发现和跨节点转发见[分发进程](MESH.md)。
+
+## 单中心
+
+给每个进程身份签发独立密钥和证书。中心证书的 DNS SAN 要匹配 `server_name`，多中心的证书同时支持 TLS 服务端和客户端认证。分节点证书支持客户端认证。各端安装可信 CA 和对端的公开叶证书，私钥只留在所属节点。相对路径按集群配置所在目录解析。
+
+中心的 `center.toml` 示例使用回环地址。跨机器部署要同步调整监听和拨号地址。
+
+```toml
+cluster = "demo"
+node = "a"
+bind = "127.0.0.1"
+ca = "ca.pem"
+certificate = "a.pem"
+key = "a.key"
+
+[[centers]]
+id = "a"
+host = "127.0.0.1"
+port = 9443
+server_name = "a.example.net"
+certificate = "a.pem"
+
+[[publish]]
+node = "west"
+certificate = "west.pem"
+source = "west.snapshot"
+```
+
+中心的 `west.snapshot` 是带版本注释的普通 TOML。首行依次写集群、节点、正整数版本号。更新时先写临时文件，再在同一目录原子替换。每次变更都递增版本，包括回滚旧内容。单个文件上限 256 KiB。
+
+```toml
+# tauedge demo west 1
+[node]
+id = "west"
+services = ["gateway"]
+
+[[inbound]]
+tag = "web"
+type = "tcp"
+listen = "127.0.0.1:18080"
+target = "127.0.0.1:8080"
+```
+
+分节点的 `branch.toml` 为输出指定本地专用目录。提前创建目录，只允许服务用户写入，保持目录下无 `conf.d` 配置片段。
+
+```toml
+cluster = "demo"
+node = "west"
+ca = "ca.pem"
+certificate = "west.pem"
+key = "west.key"
+output = "managed/west.managed.toml"
+
+[[centers]]
+id = "a"
+host = "127.0.0.1"
+port = 9443
+server_name = "a.example.net"
+certificate = "a.pem"
+```
+
+在中心执行
+
+```sh
+tauedge cluster check -c center.toml
+tauedge cluster serve -c center.toml
+```
+
+在分节点执行首次同步，随后分别运行同步代理与网关
+
+```sh
+tauedge cluster check -c branch.toml
+tauedge cluster sync -c branch.toml
+tauedge cluster watch -c branch.toml
+# 另一个进程，在 branch.toml 所在目录运行
+tauedge run -c managed/west.managed.toml
+```
+
+`check` 检查本地集群设置、身份材料和已有快照的版本头。分节点在安装新版本前使用本机构建的网关配置解析器和平台检查。拒绝 `management`、`backend`、`delivery`、错误节点、降级、同版本不同内容和覆盖非托管文件。版本和配置共同落盘。保留该文件，删除它会同时丢失本地版本记录。中心拥有网关配置的管理权限，包括设置监听、路由和文件引用，只应信任有对应权限的运维方。请用独立低权限用户运行网关。
+
+`watch` 每轮完成后等待 3 秒，未变化时只交换摘要。同步失败保留原文件。`installed` 表示已经写入，运行时是否接受更新要看网关日志。支持热更新的回源等设置由现有文件监听器应用，需要重启的变更仍由运维处理。
+
+## 多中心和故障处理
+
+- 所有参与者配置同一集群名和相同顺序的 3 或 5 个 `[[centers]]`，每个中心含自身。每个身份只运行一个实例。不要复制持有同一私钥的活动虚拟机。成员列表与密钥固定，变更成员需要停止旧集群并统一部署。两个中心无法同时满足失联后自动接管和多数票约束。
+- 在每个中心分别配置 `[[publish]]` 和相同的分节点公钥。用现有部署工具将同一版本、逐字节相同的快照放到各中心。当前没有自动复制日志。先部署备用中心再更新主中心可以缩短变更窗口。若主中心与多数票的摘要不匹配，分节点暂停安装。
+- 连接使用双向 TLS 和专属 ALPN `tau-config/1`。CA 校验之外，使用证书公钥绑定中心和分节点。中心按认证结果选择文件，分节点不能提交路径或代领其他节点的文件。
+- 多中心启动后先等待完整的 6 秒投票租期，期间仍发送心跳。每轮结束 500 毫秒后再发起一轮。顺序决定初选优先级。每个投票者同时只认可一个节点及其进程随机标识。主中心从发起投票前开始计时，获得含自身在内的多数票后最多持有 4 秒授权。正常续租时，恢复的高优先级节点不会抢占。单中心没有选举等待。
+- 分节点并行询问各中心，要求 2 秒内拿到一致的多数票和主中心响应。备用中心只确认剩余有效期超过 2 秒的票。少数派不能单独更新分节点。遇到 `no active center with matching majority`，检查中心日志、节点公钥、成员顺序、快照内容、证书名称和网络延迟。
+- 该模型适用于固定成员、可信中心和稳定单调时钟。未覆盖恶意中心、虚拟机回滚或时钟长时间停顿。跨机部署前应演练断网、证书轮换和重启。
+
+## 选用 TIDE
+
+默认通过 TCP 直接建立 mTLS。用 `--tide=y` 构建后，可为发起连接的一端增加以下配置。中继必须能够到达各中心的 `host` 和 `port`。外层验证中继的 TLS 证书，内层仍校验集群身份，中继失败不会回退直连。
+
+```toml
+[via]
+type = "vless"
+host = "relay.example.net"
+port = 443
+server_name = "relay.example.net"
+ca = "relay-ca.pem"
+secret_file = "relay.uuid"
+```
+
+`vless` 使用标准 VLESS over TLS 和 UUID，不启用 REALITY 或 Vision。`anytls` 使用密码。凭据文件只放一行，限制读取权限。普通网关也能选用 [VLESS](../examples/gateway-vless.toml) 或 [AnyTLS](../examples/gateway-anytls.toml) 出站。服务端另行部署。
+
+[进程联测](../scripts/e2e_cluster.py)覆盖临时 CA、冒名节点、主备切换、原主恢复、少数派、摘要冲突、错误更新和实际回源切换。Python 只用于这里的测试编排。

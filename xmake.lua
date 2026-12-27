@@ -33,7 +33,7 @@ option("gateway_only")
     end)
 option_end()
 local gateway_only = get_config("gateway") ~= false
-option("tide", {default = false, showmenu = true, description = "Add an AnyTLS client to the gateway"})
+option("tide", {default = false, showmenu = true, description = "Enable TIDE clients (AnyTLS and VLESS/TLS)"})
 local with_tide = gateway_only and has_config("tide")
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer targets (clang)"})
@@ -97,12 +97,16 @@ end
 if gateway_only then
     add_defines("TAUEDGE_GATEWAY_ONLY")
     if with_tide then
-        -- Do not bring in the protocol servers or VPN adapters for one outgoing transport.
+        -- Do not bring in the protocol servers or VPN adapters for outgoing transports.
         add_defines("TAU_GATEWAY_TIDE")
         target("tau_gateway_tide")
             set_kind("static")
             local proxy = "deps/src/tau_tide/tau_proxy/"
             add_files(proxy .. "src/address.cpp", proxy .. "src/anytls/*.cpp")
+            add_files(proxy .. "src/uuid.cpp")
+            for _, unit in ipairs({"client", "protocol", "mux", "vision", "vision_codec"}) do
+                add_files(proxy .. "src/vless/" .. unit .. ".cpp")
+            end
             remove_files(proxy .. "src/anytls/server.cpp")
             add_includedirs(proxy .. "include", {public = true})
             add_deps("tau_endpoint", "tau_transfer_core", {public = true})

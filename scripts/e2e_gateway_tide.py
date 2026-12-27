@@ -1,4 +1,4 @@
-"""Check opt-in AnyTLS egress against a separate WAVE peer on loopback."""
+"""Check opt-in TIDE egress against a separate WAVE peer on loopback."""
 import argparse
 from pathlib import Path
 import runpy
@@ -22,6 +22,13 @@ class Origin(socketserver.StreamRequestHandler):
         self.server.reached.set()
         if self.rfile.read(len(b"component-check")) == b"component-check":
             self.wfile.write(b"component-reply")
+
+
+class DatagramOrigin(socketserver.BaseRequestHandler):
+    def handle(self):
+        data, sock = self.request
+        if data == b"component-check":
+            sock.sendto(b"component-reply", self.client_address)
 
 
 def rejected(command, config, reason):
@@ -51,18 +58,20 @@ def expect_disconnect(port):
             pass
 
 
-def exercise(args, root):
+def exercise(args, root, protocol):
+    key, secret = (("uuid", "b831381d-6324-4d53-ad4f-8cda48b30811") if protocol == "vless"
+                   else ("password", "change-me-alice"))
     proxy, public, denied, origin = test.ports(4)
     wave = test.fixture(root, "wave", f'''[node]
 id = "peer"
 services = ["proxy"]
 [[inbound]]
 tag = "peer"
-type = "anytls"
+type = "{protocol}"
 listen = "127.0.0.1:{proxy}"
 [[inbound.users]]
 name = "alice"
-password = "change-me-alice"
+{key} = "{secret}"
 [inbound.tls]
 certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
@@ -70,31 +79,42 @@ key_path = "tls/example.key"
 tag = "direct"
 type = "direct"
 ''')
-    example = (test.TLS.parent / "gateway-anytls.toml").read_text(encoding="utf-8")
+    example = (test.TLS.parent / f"gateway-{protocol}.toml").read_text(encoding="utf-8")
     config = (example.replace("127.0.0.1:18080", f"127.0.0.1:{public}")
               .replace("127.0.0.1:8080", f"127.0.0.1:{origin}")
               .replace("127.0.0.1:8443", f"127.0.0.1:{proxy}"))
+    config += f"""
+[[inbound]]
+tag = "datagrams"
+type = "udp"
+listen = "127.0.0.1:{public}"
+target = "127.0.0.1:{origin}"
+"""
     gateway = test.fixture(root, "gateway", config)
     rejected(args.edge, gateway, "gateway-only")
     for old, new, field in [
-        ('password = "change-me-alice"', '', 'password'),
+        (f'{key} = "{secret}"', '', key),
         ('[outbound.tls]', '[outbound.tls]\nenabled = false', 'tls.enabled'),
         ('[outbound.tls]', '[outbound.tls]\ninsecure = true', 'tls.insecure'),
-        ('type = "anytls"', 'type = "vless"', 'type'),
+        (f'type = "{protocol}"', 'type = "hysteria2"', 'type'),
     ]:
         bad = test.fixture(root, "invalid", config.replace(old, new))
         rejected(args.tide, bad, "outbound[0]." + field)
     wrong_host = config.replace(f"127.0.0.1:{public}", f"127.0.0.1:{denied}").replace("localhost", "wrong.invalid")
     wrong = test.fixture(root, "wrong-host", wrong_host)
 
-    with socketserver.TCPServer((test.HOST, origin), Origin) as server, test.launch(args.wave, wave):
+    with socketserver.TCPServer((test.HOST, origin), Origin) as server, \
+            socketserver.UDPServer((test.HOST, origin), DatagramOrigin) as udp, test.launch(args.wave, wave):
         server.reached = threading.Event()
         thread = threading.Thread(target=server.serve_forever, daemon=True)
+        udp_thread = threading.Thread(target=udp.serve_forever, daemon=True)
+        udp_thread.start()
         thread.start()
         try:
             with test.launch(args.tide, gateway):
                 test.exchange(public)
                 test.exchange(public)
+                test.exchange(public, udp=True)
                 server.reached.clear()
                 with test.launch(args.tide, wrong):
                     expect_disconnect(denied)
@@ -102,8 +122,10 @@ type = "direct"
                     raise RuntimeError("wrong-name peer reached the origin")
         finally:
             server.shutdown()
+            udp.shutdown()
+            udp_thread.join(3)
             thread.join(3)
-    print("PASS gateway AnyTLS egress, standalone WAVE and certificate verification", flush=True)
+    print(f"PASS gateway {protocol} egress, standalone WAVE and certificate verification", flush=True)
 
 
 if __name__ == "__main__":
@@ -115,4 +137,5 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         shutil.copytree(test.TLS, root / "tls")
-        exercise(args, root)
+        for protocol in ("anytls", "vless"):
+            exercise(args, root, protocol)

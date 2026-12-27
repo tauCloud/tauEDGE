@@ -17,7 +17,7 @@ target("tau_runtime")
     if has_config("tide") then
         add_deps("tau_gateway_tide", {public = true})
     else
-        remove_files("runtime/edge/core/outbound/anytls.cpp")
+        remove_files("runtime/edge/core/outbound/anytls.cpp", "runtime/edge/core/outbound/vless.cpp")
     end
     if is_plat("windows", "mingw") then
         add_syslinks("iphlpapi", "ws2_32", {public = true})

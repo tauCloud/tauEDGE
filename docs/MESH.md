@@ -1,5 +1,7 @@
 # EDGE 节点分发
 
+只需给分节点分发网关配置时，使用[原生配置中心](CLUSTER.md)。下文的进程处理跨节点服务发现、授权和流量转发。
+
 开发分支提供独立的 EDGE 分发进程，使用 Python 3.11+ 标准库中的 asyncio、TLS 1.3、tomllib 和 SQLite。普通 C++ 网关不依赖 Python。运行分发模式时，在每个节点部署 `apps/mesh/`。本机配置交付还需要 `scripts/deliver_config.py` 和接收节点安装的独立程序。命令从仓库根目录执行。macOS 的系统 Python 可能太旧，先确认 `python3 --version`。
 
 ```text

@@ -315,6 +315,17 @@ outbound_tls_options make_outbound_tls(const config::outbound_config& outbound)
     return options;
 }
 
+vless_options make_vless_options(const config::outbound_config& outbound)
+{
+    vless_options options;
+    options.server = make_target(outbound);
+    options.id = tau::proxy::uuid::parse(outbound.uuid.value()).value();
+    options.tls = make_outbound_tls(outbound);
+    options.tls.enabled = true;
+    options.connect_timeout = duration_or(outbound.connect_timeout, options.connect_timeout);
+    return options;
+}
+
 anytls_options make_anytls_options(const config::outbound_config& outbound)
 {
     anytls_options options;

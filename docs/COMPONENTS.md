@@ -21,7 +21,7 @@ xmake run tauedge --features
 | 根项目参数 | 网关之外的功能 |
 |---|---|
 | 无 | 仅网关。支持静态站点、反代、TCP/UDP 转发和节点间 TLS |
-| `--tide=y` | [AnyTLS 出站客户端](../examples/gateway-anytls.toml)，可连接独立 WAVE，要求校验服务端证书 |
+| `--tide=y` | [AnyTLS](../examples/gateway-anytls.toml) 与 [VLESS/TLS](../examples/gateway-vless.toml) 出站，可供网关和[配置中心](CLUSTER.md)使用，要求校验服务端证书 |
 | `--gateway=n` | 单独构建 WAVE 客户端 SDK，兼容原 `libtauedge` C ABI。不会生成网关 CLI |
 
 Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 EDGE，代理、设备和 VPN 交给 WAVE，隧道两端分别交给 PORT。参见[独立站点和代理](WEB.md#网站与独立代理)与[独立源站分发](DISTRIBUTION.md)。旧的 `--gateway_only=n` 和 `--tunnels=enabled` 不再用于组装 EDGE。从 Alpha 5 起，可在 WAVE Alpha 3 配置 `http3_gateway` 共享 UDP 入口，或由 PORT Alpha 3 的 `export_file` 向 EDGE 的 `origins` 传递授权范围内的站点状态。回退前先恢复分端口和固定目标的配置。

@@ -36,6 +36,7 @@ namespace node = tau::edge::node;
 constexpr std::string_view usage =
     R"(usage:
   )" TAU_COMMAND R"( run -c <file>            run a node
+  )" TAU_COMMAND R"( cluster check|serve|sync|watch -c <cluster.toml>
   )" TAU_COMMAND R"( migrate-backend -c <current> --to <next> [--ack-seq N] [--dry-run]
                                    rotate the token or move an offline ledger to a reconciled backend URL
   )" TAU_COMMAND R"( archive -c <file> --period N --output <new-file>
@@ -430,7 +431,7 @@ int tau_node_main(int argc, char** argv)
         std::println(
             TAU_COMMAND " gateway"
 #if defined(TAU_GATEWAY_TIDE)
-                        " anytls-outbound"
+                        " anytls-outbound vless-tls-outbound"
 #endif
         );
         return 0;

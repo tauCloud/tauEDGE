@@ -38,5 +38,6 @@ cp -R deps/src/tau_wave "$root/tauWAVE"
 python3 -I -B scripts/e2e_components.py --edge "$edge" --server "$root/server" \
     --client "$root/client" --tide-client "$root/linked" --wave "$root/wave"
 if [[ -n "${TAU_TIDE_GATEWAY:-}" ]]; then
+    python3 -I -B scripts/e2e_cluster.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
     python3 -I -B scripts/e2e_gateway_tide.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
 fi

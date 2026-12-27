@@ -2,6 +2,9 @@
 // cycles, [route] and [dns]. Additional VLESS and Hysteria 2 checks live in protocols.cpp.
 
 #include <pace/net/address.hpp>
+#ifdef TAU_GATEWAY_TIDE
+#include <tau/proxy/uuid.hpp>
+#endif
 
 #include <cstddef>
 #include <format>
@@ -408,6 +411,23 @@ void check_proxy_outbound(
             out.push_back({path + ".version", "only SOCKS version \"5\" is supported"});
         }
     }
+#ifdef TAU_GATEWAY_TIDE
+    if (outbound.type == "vless")
+    {
+        if (!outbound.uuid || !tau::proxy::uuid::parse(*outbound.uuid))
+        {
+            out.push_back({path + ".uuid", "expected a VLESS UUID"});
+        }
+        if (outbound.flow && !outbound.flow->empty())
+        {
+            out.push_back({path + ".flow", "gateway requires standard VLESS over TLS"});
+        }
+        if (outbound.packet_encoding && *outbound.packet_encoding != "xudp")
+        {
+            out.push_back({path + ".packet_encoding", "gateway supports only xudp"});
+        }
+    }
+#endif
     if (outbound.type == "anytls" || outbound.type == "hysteria2")
     {
         if (!outbound.password || outbound.password->empty())
@@ -430,7 +450,8 @@ void check_proxy_outbound(
     {
         const auto& tls = *outbound.tls;
         const auto tls_path = path + ".tls";
-        if (tls.enabled == false && (outbound.type == "anytls" || outbound.type == "hysteria2"))
+        if (tls.enabled == false
+            && (outbound.type == "anytls" || outbound.type == "vless" || outbound.type == "hysteria2"))
         {
             out.push_back({tls_path + ".enabled", std::format("{} always runs over TLS", outbound.type)});
         }
@@ -443,7 +464,7 @@ void check_proxy_outbound(
             out.push_back({tls_path + ".certificate_path", "give certificate or certificate_path, not both"});
         }
 #ifdef TAU_GATEWAY_TIDE
-        if (outbound.type == "anytls")
+        if (outbound.type == "anytls" || outbound.type == "vless")
         {
             if (tls.certificate && tls.certificate->empty())
             {
@@ -459,7 +480,7 @@ void check_proxy_outbound(
             }
             if (tls.reality)
             {
-                out.push_back({tls_path + ".reality", "unavailable for AnyTLS"});
+                out.push_back({tls_path + ".reality", "gateway requires verified TLS"});
             }
         }
 #endif

@@ -419,6 +419,10 @@ void pipeline::build(problems* found)
                     outbounds_.emplace<direct_outbound>(entry.tag, std::move(options));
                 }
 #ifdef TAU_GATEWAY_TIDE
+                else if (entry.type == "vless")
+                {
+                    outbounds_.emplace<vless_outbound>(entry.tag, make_vless_options(entry), detour_of(entry));
+                }
                 else if (entry.type == "anytls")
                 {
                     auto& client =

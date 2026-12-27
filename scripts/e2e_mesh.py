@@ -1,13 +1,11 @@
 """Three independent EDGE nodes, PORT tunnel, WAVE proxy and two native WAVE VNet servers."""
 from contextlib import ExitStack
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import socket
 import socketserver
-import ssl
 import subprocess
 import sys
 import tempfile
@@ -19,29 +17,11 @@ BIN = Path(sys.argv[1]).resolve()
 MESH = [sys.executable, "-I", "-B", ROOT / "apps/mesh"]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.argv[1] = str(BIN / "tauwave")
+from mesh_cert import cert
 from e2e_distribution import get, node
 from e2e_tunnel import Echo, HOST, EXAMPLES, transfer, wait_ready
 import e2e_vnet_mesh as vnet
 sys.path.pop(0)
-
-
-def cert(root, name):
-    def run(*args):
-        subprocess.run(["openssl", *args], cwd=root, check=True, capture_output=True)
-
-    run("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", name + ".key")
-    base = ["req", "-new", "-key", name + ".key", "-subj", "/CN=" + name]
-    if name == "ca":
-        (root / "ca.cnf").write_text("[req]\ndistinguished_name=dn\nx509_extensions=root\n[dn]\n[root]\n"
-                                     "basicConstraints=critical,CA:TRUE\nsubjectKeyIdentifier=hash\nkeyUsage=critical,keyCertSign,cRLSign\n")
-        run(*base, "-x509", "-sha256", "-days", "1", "-config", "ca.cnf", "-out", "ca.pem")
-    else:
-        run(*base, "-out", "req")
-        (root / "leaf.cnf").write_text("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
-                                       "authorityKeyIdentifier=keyid:always\nextendedKeyUsage=serverAuth,clientAuth\n")
-        run("x509", "-req", "-in", "req", "-CA", "ca.pem", "-CAkey", "ca.key", "-CAcreateserial",
-            "-sha256", "-days", "1", "-extfile", "leaf.cnf", "-out", name + ".pem")
-    return hashlib.sha256(ssl.PEM_cert_to_DER_cert((root / (name + ".pem")).read_text())).hexdigest()
 
 
 def stop(p):

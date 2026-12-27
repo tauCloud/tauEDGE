@@ -1,0 +1,260 @@
+"""Native cluster delivery with disposable mTLS identities and real independent processes."""
+import argparse
+from contextlib import ExitStack
+from pathlib import Path
+import socket
+import socketserver
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mesh_cert import cert
+from e2e_components import launch, ports, TLS
+sys.path.pop(0)
+
+
+def stop(process):
+    if process.poll() is None:
+        process.terminate()
+    process.wait(timeout=5)
+
+
+def start(stack, binary, action, config):
+    log = stack.enter_context(config.with_suffix(".log").open("a"))
+    proc = subprocess.Popen([binary, "cluster", action, "-c", config], stdout=log, stderr=log)
+    stack.callback(stop, proc)
+    return proc
+
+
+def check(binary, path, action="sync", error=None):
+    result = subprocess.run([binary, "cluster", action, "-c", path], capture_output=True, text=True, timeout=8)
+    if error:
+        assert result.returncode == 1 and error in result.stderr, result
+    else:
+        assert result.returncode == 0, result
+    return result.stdout.strip()
+
+
+def wait(test, seconds=15):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if test():
+            return
+        time.sleep(.15)
+    raise RuntimeError("cluster state timeout")
+
+
+def fixture(root, count):
+    ids = "abc"[:count]
+    for name in ["ca", *ids, "west", "stranger"]:
+        cert(root, name)
+    endpoints = ports(count)
+    centers = "".join(f'''
+[[centers]]
+id = "{name}"
+host = "127.0.0.1"
+port = {port}
+server_name = "localhost"
+certificate = "{name}.pem"
+''' for name, port in zip(ids, endpoints))
+    for name in [*ids, "west", "stranger"]:
+        role = f'''bind = "127.0.0.1"
+[[publish]]
+node = "west"
+certificate = "west.pem"
+source = "{name}.snapshot"''' if name in ids else 'output = "west.managed.toml"'
+        (root / f"{name}.toml").write_text(f'''cluster = "test"
+node = "{name if name != 'stranger' else 'west'}"
+ca = "ca.pem"
+certificate = "{name}.pem"
+key = "{name}.key"
+{role}
+{centers}''')
+    return root / "west.toml", root / "west.managed.toml"
+
+
+def snapshot(revision, port=8080):
+    return f'''# tauedge test west {revision}
+[node]
+id = "west"
+services = ["gateway"]
+
+[[inbound]]
+tag = "web"
+type = "tcp"
+listen = "127.0.0.1:18080"
+target = "127.0.0.1:{port}"
+'''
+
+
+class Origin(socketserver.BaseRequestHandler):
+    def handle(self):
+        self.request.settimeout(2)
+        if self.request.recv(4, socket.MSG_WAITALL) == b"ping":
+            self.request.sendall(str(self.server.server_address[1]).encode())
+
+
+def reached(public, expected):
+    try:
+        with socket.create_connection(("127.0.0.1", public), timeout=.5) as client:
+            client.sendall(b"ping")
+            return client.recv(64) == str(expected).encode()
+    except OSError:
+        return False
+
+
+def live(binary, root):
+    branch, target = fixture(root, 1)
+    with ExitStack() as stack:
+        first, second, public = ports(3)
+        for port in (first, second):
+            origin = stack.enter_context(socketserver.TCPServer(("127.0.0.1", port), Origin))
+            threading.Thread(target=origin.serve_forever, daemon=True).start()
+            stack.callback(origin.shutdown)
+        source = root / "a.snapshot"
+        source.write_text(snapshot(1, first).replace(":18080", f":{public}"))
+        check(binary, root / "a.toml", "check")
+        start(stack, binary, "serve", root / "a.toml")
+        start(stack, binary, "watch", branch)
+        wait(target.exists)
+        with launch(binary, target):
+            wait(lambda: reached(public, first))
+            source.write_text(snapshot(2, second).replace(":18080", f":{public}"))
+            wait(lambda: reached(public, second))
+    print("PASS native watch reloaded a running gateway and switched its origin")
+
+
+def native(binary, root):
+    branch, target = fixture(root, 3)
+    files = {n: root / f"{n}.snapshot" for n in "abc"}
+    for p in files.values():
+        p.write_text(snapshot(1))
+    with ExitStack() as stack:
+        servers = {n: start(stack, binary, "serve", root / f"{n}.toml") for n in files}
+        watcher = start(stack, binary, "watch", branch)
+        wait(target.exists, 23)
+        assert target.read_text() == snapshot(1)
+        active = check(binary, branch).split()[-1]
+        check(binary, root / "stranger.toml", error="no active center")
+        files[active].write_text(snapshot(2))
+        check(binary, branch, error="no active center")
+        assert target.read_text() == snapshot(1)
+        for p in files.values():
+            p.write_text(snapshot(2))
+        wait(lambda: target.read_text() == snapshot(2))
+        stop(watcher)
+        old = active
+        stop(servers.pop(active))
+        wait(lambda: any("active " + n in (root / f"{n}.log").read_text() for n in servers))
+        wait(lambda: successful(binary, branch))
+        active = check(binary, branch).split()[-1]
+        assert active in servers
+        for content, error in [
+            (snapshot(1), "rollback"),
+            (snapshot(2, 8081), "conflict"),
+            (snapshot(3).replace('id = "west"', 'id = "east"'), "invalid managed"),
+            (snapshot(3) + "broken = [", "invalid managed"),
+            (snapshot(3).replace("test west", "test east"), "no active center"),
+        ]:
+            for p in files.values():
+                p.write_text(content)
+            check(binary, branch, error=error)
+            assert target.read_text() == snapshot(2)
+        for p in files.values():
+            p.write_text(snapshot(3))
+        assert check(binary, branch) == f"installed 3 {active}"
+        recovered = start(stack, binary, "serve", root / f"{old}.toml")
+        time.sleep(8)  # More than a full lease since the old leader restarted.
+        assert check(binary, branch) == f"current 3 {active}"
+        assert recovered.poll() is None
+        stop(recovered)
+        other = next(n for n in servers if n != active)
+        stop(servers[other])
+        files[active].write_text(snapshot(4))
+        check(binary, branch, error="no active center")
+        assert target.read_text() == snapshot(3)
+        target.write_text("[node]\n")
+        check(binary, branch, error="wrong snapshot scope")
+        assert target.read_text() == "[node]\n"
+    print("PASS native cluster election, watch, authorization, fencing and takeover")
+
+
+def successful(binary, branch):
+    result = subprocess.run([binary, "cluster", "sync", "-c", branch], capture_output=True, timeout=8)
+    assert result.returncode in (0, 1), result
+    return result.returncode == 0
+
+
+def relay(args, root):
+    branch, target = fixture(root, 1)
+    direct = branch.read_text()
+    with ExitStack() as stack:
+        start(stack, args.edge, "serve", root / "a.toml")
+        for revision, (kind, field, secret) in enumerate([
+            ("vless", "uuid", "b831381d-6324-4d53-ad4f-8cda48b30811"),
+            ("anytls", "password", "test-only"),
+        ], 1):
+            port, = ports(1)
+            (root / "a.snapshot").write_text(snapshot(revision))
+            (root / "secret").write_text(secret + "\n")
+            wave = root / "wave.toml"
+            wave.write_text(f'''[node]
+id = "relay"
+services = ["proxy"]
+[[inbound]]
+tag = "peer"
+type = "{kind}"
+listen = "127.0.0.1:{port}"
+[[inbound.users]]
+name = "test"
+{field} = "{secret}"
+[inbound.tls]
+certificate_path = "{TLS / 'example.pem'}"
+key_path = "{TLS / 'example.key'}"
+[[outbound]]
+tag = "direct"
+type = "direct"
+''')
+            branch.write_text(direct + f'''
+[via]
+type = "{kind}"
+host = "127.0.0.1"
+port = {port}
+server_name = "localhost"
+ca = "{TLS / 'example-ca.pem'}"
+secret_file = "secret"
+''')
+            check(args.edge, branch, "check", "TIDE disabled")
+            check(args.tide, branch, error="no active center")
+            with launch(args.wave, wave):
+                wait(lambda: successful(args.tide, branch))
+                assert target.read_text() == snapshot(revision)
+                assert check(args.tide, branch) == f"current {revision} a"
+                branch.write_text(branch.read_text().replace(
+                    'server_name = "localhost"\nca =', 'server_name = "invalid.example"\nca ='))
+                check(args.tide, branch, error="no active center")
+            print(f"PASS native cluster via {kind} relay, verified TLS and no fallback")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--edge", type=Path, required=True)
+    parser.add_argument("--wave", type=Path)
+    parser.add_argument("--tide", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        try:
+            if args.tide:
+                relay(args, root)
+            else:
+                native(args.edge, root)
+                with tempfile.TemporaryDirectory() as other:
+                    live(args.edge, Path(other))
+        except Exception:
+            for log in root.glob("*.log"):
+                print(log.name, log.read_text()[-512:], file=sys.stderr)
+            raise

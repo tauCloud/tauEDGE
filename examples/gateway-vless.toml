@@ -1,0 +1,26 @@
+# Requires tauEDGE built with --tide=y. The VLESS listener runs in a separate
+# tauWAVE process. Use a TLS listener with the same UUID.
+# Replace the UUID and test certificates before deploying across hosts.
+[node]
+id = "edge-with-peer"
+roles = ["gateway"]
+
+[[inbound]]
+tag = "web"
+type = "tcp"
+listen = "127.0.0.1:18080"
+# The destination is resolved and reached by the remote WAVE node.
+target = "127.0.0.1:8080"
+
+[[outbound]]
+tag = "peer"
+type = "vless"
+server = "127.0.0.1:8443"
+uuid = "b831381d-6324-4d53-ad4f-8cda48b30811"
+
+[outbound.tls]
+server_name = "localhost"
+certificate_path = "tls/example-ca.pem"
+
+[route]
+final = "peer"

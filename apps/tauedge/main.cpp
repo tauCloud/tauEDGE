@@ -6,11 +6,16 @@
 #include <edge/node/node.hpp>
 #include <glaze/json.hpp>
 
+int tau_cluster_main(int argc, char** argv);
 int tau_local_main(int argc, char** argv);
 int tau_node_main(int argc, char** argv);
 
 int main(int argc, char** argv)
 {
+    if (argc > 1 && std::string_view(argv[1]) == "cluster")
+    {
+        return tau_cluster_main(argc, argv);
+    }
     if (argc > 1 && (std::string_view(argv[1]) == "mesh-listen" || std::string_view(argv[1]) == "mesh-call"))
     {
         return tau_local_main(argc, argv);
