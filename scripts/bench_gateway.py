@@ -94,9 +94,9 @@ def origin():
             udp.shutdown()
 
 
-def ping(port):
+def ping(port, timeout=8):
     begin = clock()
-    with socket.create_connection((HOST, port), timeout=8) as sock:
+    with socket.create_connection((HOST, port), timeout=timeout) as sock:
         sock.sendall(b"P")
         if exact(sock, 1) != b"!":
             raise RuntimeError("invalid probe")

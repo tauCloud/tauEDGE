@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [m0-scaffold-tun-stack, main]
-    paths: [.github/workflows/qualification.yml, .github/workflows/soak.yml, scripts/ci_netem.sh, scripts/bench_netem.py, scripts/e2e_vm_recovery.py]
+    paths: [.github/workflows/qualification.yml, .github/workflows/soak.yml, scripts/ci_netem.sh, scripts/bench_netem.py, scripts/bench_gateway.py, scripts/e2e_vm_recovery.py]
 
 permissions:
   contents: read
@@ -20,6 +20,7 @@ jobs:
     outputs:
       run: ${{ steps.select.outputs.run }}
       protocols: ${{ steps.select.outputs.protocols }}
+      recovery: ${{ steps.select.outputs.recovery }}
     steps:
       - id: select
         name: Select current or previously verified Release binaries
@@ -29,18 +30,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           run=$GITHUB_RUN_ID
+          profile=all
           profiles='["anytls","vless","vision","reality","hysteria2"]'
           if [[ "$TITLE" == recheck:* ]]; then
-            [[ "$TITLE" =~ ^recheck:[[:space:]]+([0-9]+)[[:space:]]+(anytls|vless|vision|reality|hysteria2|all|recovery)([[:space:]]|$) ]]
+            [[ "$TITLE" =~ ^recheck:[[:space:]]+([0-9]+)[[:space:]]+(anytls|vless|vision|reality|hysteria2|all|recovery|links)([[:space:]]|$) ]]
             run=${BASH_REMATCH[1]}
             profile=${BASH_REMATCH[2]}
             if [[ "$profile" == recovery ]]; then profiles='[]'
-            elif [[ "$profile" != all ]]; then profiles=$(jq -cn --arg p "$profile" '[$p]'); fi
+            elif [[ "$profile" != all && "$profile" != links ]]; then profiles=$(jq -cn --arg p "$profile" '[$p]'); fi
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
               jq -e --arg ref "$GITHUB_REF_NAME" --arg repo "$GITHUB_REPOSITORY" \
               '.head_repository.full_name == $repo and .head_branch == $ref and
                .path == ".github/workflows/qualification.yml" and .event == "push"' >/dev/null
           fi
+          if [[ "$profile" == all || "$profile" == recovery ]]; then echo "recovery=yes" >> "$GITHUB_OUTPUT"; fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
           echo "protocols=$profiles" >> "$GITHUB_OUTPUT"
 
@@ -144,7 +147,7 @@ jobs:
   recovery:
     needs: [source, build]
     if: >-
-      !cancelled() && needs.source.result == 'success' &&
+      !cancelled() && needs.source.result == 'success' && needs.source.outputs.recovery == 'yes' &&
       (needs.build.result == 'success' || startsWith(github.event.head_commit.message, 'recheck:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 25

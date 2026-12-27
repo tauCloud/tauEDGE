@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import platform
@@ -22,6 +23,13 @@ sys.path.pop(0)
 # One way delay and variation in milliseconds, Mbit/s, loss and reordering in percent.
 CASES = {"clean": (0, 0, 0, 0, 0), "delay": (80, 0, 100, 0, 0),
          "weak": (45, 10, 8, 0, 0), "loss": (30, 3, 30, 2, 0), "reorder": (30, 0, 30, 0, 5)}
+
+
+def queue_limit(case):
+    # Include in-flight packets and 250 ms of full-size queueing per direction.
+    # A constant 4096 packets adds over six seconds per hop at 8 Mbit/s.
+    delay, jitter, rate, _, _ = CASES[case]
+    return math.ceil(rate * 1000 * (delay + jitter + 250) / (8 * 1500))
 
 
 def command(*args):
@@ -48,7 +56,7 @@ def link(case, selectors):
     try:
         for band, direction in [(2, "dst_port"), (3, "src_port")]:
             command("tc", "qdisc", "add", "dev", "lo", "parent", f"1:{band}", "handle", f"{band}0:",
-                    "netem", "limit", "4096", *options, "rate", f"{rate}mbit")
+                    "netem", "limit", str(queue_limit(case)), *options, "rate", f"{rate}mbit")
             for i, (protocol, port) in enumerate(selectors):
                 command("tc", "filter", "add", "dev", "lo", "parent", "1:", "protocol", "ip",
                         "pref", str(10 * band + i), "flower", "ip_proto", protocol,
@@ -110,6 +118,7 @@ def measure(args, root, profile, endpoints, case):
             procs["wave"] = wave
             selectors[:] = [("udp" if profile == "hysteria2" else "tcp", proxy)]
 
+    emit(profile=profile, case=case, queue_limit_packets=queue_limit(case))
     with gateway(args, root, profile, endpoints, observe) as (tcp, udp), link(case, selectors):
         first = ping(tcp)
         for clients in args.clients:
@@ -121,7 +130,12 @@ def measure(args, root, profile, endpoints, case):
                         stream = pool.submit(bulk, tcp, clients, args.mib, mode)
                         datagrams = pool.submit(udp_load, udp, args.datagrams)
                         while True:
-                            short.append(ping(tcp))
+                            try:
+                                short.append(ping(tcp, timeout=8 if case == 'clean' else 60))
+                            except (OSError, RuntimeError) as exc:
+                                emit(profile=profile, case=case, mode=mode.decode(), clients=clients,
+                                     probe_error=str(exc), cumulative_queues=counters() if case != "clean" else {})
+                                raise
                             loads.append({k: sample(p.pid) for k, p in procs.items()})
                             if stream.done():
                                 break
@@ -140,7 +154,7 @@ def measure(args, root, profile, endpoints, case):
                 raise RuntimeError("both netem queues must carry traffic")
             peak = {k: {field: max(row[k][field] for row in loads) for field in ("rss_kib", "fds")} for k in procs}
             emit(profile=profile, case=case, clients=clients, first_ms=round(first, 3), probe_ms=metrics(short),
-                 up_mib_s=metrics(up), down_mib_s=metrics(down), peak=peak, cumulative_queues=queues)
+                 probes_over_8s=sum(t > 8000 for t in short), up_mib_s=metrics(up), down_mib_s=metrics(down), peak=peak, cumulative_queues=queues)
 
 
 def main():
