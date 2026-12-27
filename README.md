@@ -21,10 +21,10 @@ For private origins, [bind route readers to mTLS keys](docs/NODE_ACCESS.md#只�
 Each program owns its TOML. Operators can opt into [versioned local configuration delivery](docs/COMPONENTS.md#本机配置交付).
 The native [configuration center](docs/CLUSTER.md) distributes versioned gateway files over mutual TLS.
 Run `tauedge cluster serve` on one, three or five centers and `tauedge cluster watch` on each branch.
-Supply the same snapshots to the centers. Branches require a matching majority before installing an update.
+Set `replicate = true` per publication to copy snapshots from the active center. Branches require a matching majority before installing an update.
 These commands use the default C++ binary and need no Python runtime.
 
-The optional [EDGE distribution process](docs/MESH.md) uses Python 3.11+ and mutual TLS. It handles
+The optional [EDGE distribution process](docs/MESH.md) runs as `tauedge mesh serve -c mesh.toml` with mutual TLS. It handles
 leased service discovery, explicitly delegated object reads and node-to-node streams for PORT and WAVE.
 On Linux, macOS and FreeBSD, local service adapters can also use [PACE Unix sockets with UID checks](docs/MESH.md#本机-unix-套接字).
 The C++ gateway builds and runs independently of this process and the four component repositories.
@@ -65,7 +65,7 @@ the node default or a VPN listener requires a restart.
 For optional components, run `xmake f -c -P deps --components=all -y` and `xmake build -P deps -y` first.
 Configure the root with `xmake f -c -m release --tide=y -y` for [AnyTLS](examples/gateway-anytls.toml), [VLESS](examples/gateway-vless.toml) (including Vision and REALITY) and [Hysteria 2](examples/gateway-hysteria2.toml) clients.
 Both the gateway and the [configuration center](docs/CLUSTER.md) can also bind to existing Linux WireGuard and XFRM interfaces.
-See the [loopback benchmark](docs/benchmarks/gateway-139.md) for the test topology, performance samples and limitations.
+See the [loopback baseline](docs/benchmarks/gateway-139.md) and [M37 throughput and impaired links](docs/benchmarks/gateway-m37.md) for the test topology, performance samples and limitations.
 Run `python3 -I scripts/build_services.py release` to build each service separately for local testing.
 The component table below describes the full source set.
 See [upstream groups and probes](examples/gateway-pool.toml) and
@@ -92,7 +92,7 @@ its original ledger using the matching unused receipt.
 [The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Use the [AnyTLS client example](examples/gateway-anytls.toml) only with `--tide=y`.
 
-The [component lock](deps/0.1.0-dev.4.lock) selects source packages from
+The [component lock](deps/0.1.0-dev.5.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
 A gateway can forward to standalone services while serving Web traffic.
