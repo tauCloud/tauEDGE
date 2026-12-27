@@ -4,6 +4,7 @@
 
 #include <edge/core/outbound/direct.hpp>
 #include <edge/core/outbound/tls.hpp>
+#include <tau/proxy/reality/client.hpp>
 #include <tau/proxy/vless/client.hpp>
 
 namespace tau::edge
@@ -12,11 +13,13 @@ struct vless_options
 {
     target server;
     tau::proxy::uuid id;
+    std::string flow;
+    std::optional<tau::proxy::reality::client_options> reality;
     outbound_tls_options tls;
     std::chrono::milliseconds connect_timeout{10000};
 };
 
-// Gateway subset: verified TLS, regular VLESS streams and XUDP.
+// A client only. Keep the TLS 1.3 stream available to the Vision codec.
 class vless_outbound final : public outbound
 {
 public:
@@ -32,6 +35,7 @@ public:
 
 private:
     pace::task<std::unique_ptr<stream>> transport(session_meta hop);
+    pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> outer(session_meta hop);
 
     std::string tag_;
     vless_options options_;

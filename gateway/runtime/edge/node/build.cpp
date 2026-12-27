@@ -315,11 +315,33 @@ outbound_tls_options make_outbound_tls(const config::outbound_config& outbound)
     return options;
 }
 
+hysteria2_options make_hysteria2_options(const config::outbound_config& outbound)
+{
+    hysteria2_options options;
+    options.server = make_target(outbound);
+    options.password = outbound.password.value_or("");
+    options.tls = make_outbound_tls(outbound);
+    options.tls.enabled = true;
+    options.up = std::uint64_t{outbound.up_mbps.value_or(0)} * 125000;
+    options.down = std::uint64_t{outbound.down_mbps.value_or(0)} * 125000;
+    options.connect_timeout = duration_or(outbound.connect_timeout, options.connect_timeout);
+    return options;
+}
+
 vless_options make_vless_options(const config::outbound_config& outbound)
 {
     vless_options options;
     options.server = make_target(outbound);
     options.id = tau::proxy::uuid::parse(outbound.uuid.value()).value();
+    options.flow = outbound.flow.value_or("");
+    if (outbound.tls && outbound.tls->reality)
+    {
+        const auto& auth = *outbound.tls->reality;
+        options.reality = tau::proxy::reality::client_options{
+            tau::proxy::reality::parse_key(auth.public_key.value()).value(),
+            tau::proxy::reality::parse_short_id(auth.short_id.value_or("")).value()
+        };
+    }
     options.tls = make_outbound_tls(outbound);
     options.tls.enabled = true;
     options.connect_timeout = duration_or(outbound.connect_timeout, options.connect_timeout);

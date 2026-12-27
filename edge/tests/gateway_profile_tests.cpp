@@ -281,7 +281,7 @@ TEST_CASE("gateway profile: legacy roles and explicit declarations cannot enable
         {
             outbound.type = type;
 #ifdef TAU_GATEWAY_TIDE
-            if (outbound.type == "anytls" || outbound.type == "vless")
+            if (outbound.type == "anytls" || outbound.type == "vless" || outbound.type == "hysteria2")
             {
                 CHECK_FALSE(has_problem(validate(config), "outbound[0].type", "gateway-only"));
                 continue;
@@ -333,6 +333,10 @@ TEST_CASE("standalone address codecs preserve port policy and host routes")
     CHECK_FALSE(routes.contains(*ip_address::parse("198.51.101.0")));
     CHECK(routes.contains(*ip_address::parse("2001:db8::42")));
     CHECK_FALSE(routes.contains(*ip_address::parse("2001:db8:0:0:8000::")));
+    CHECK_THROWS_AS((void)tau::net::format_address({}), std::invalid_argument);
+    auto mapped = ip_address::parse("::ffff:192.0.2.1");
+    REQUIRE(mapped);
+    CHECK(tau::net::format_address(std::as_bytes(mapped->bytes())) == mapped->to_string());
     for (auto text : {"192.0.2.1", "2001:db8::7"})
     {
         auto wire = tau::edge::dns_wire::address_rdata(text);

@@ -23,6 +23,7 @@
 #include <edge/config/config.hpp>
 #ifdef TAU_GATEWAY_TIDE
 #include <edge/core/outbound/anytls.hpp>
+#include <edge/core/outbound/hysteria2.hpp>
 #include <edge/core/outbound/vless.hpp>
 #endif
 #include <edge/core/outbound/urltest.hpp>
@@ -81,6 +82,7 @@ inline constexpr std::string_view sniffed_protocols[] = {"tls", "http", "quic", 
 /// An outbound's TLS settings ([outbound.tls]: enabled default false, server_name, insecure, alpn, certificate and
 /// certificate_path as CA).
 [[nodiscard]] outbound_tls_options make_outbound_tls(const config::outbound_config& outbound);
+[[nodiscard]] hysteria2_options make_hysteria2_options(const config::outbound_config& outbound);
 [[nodiscard]] vless_options make_vless_options(const config::outbound_config& outbound);
 /// An anytls outbound's options: server, password, TLS (always on), session pool, connect_timeout, and the client
 /// name "tauEDGE/<version>".

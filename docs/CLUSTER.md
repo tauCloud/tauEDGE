@@ -94,7 +94,29 @@ tauedge run -c managed/west.managed.toml
 - 分节点并行询问各中心，要求 2 秒内拿到一致的多数票和主中心响应。备用中心只确认剩余有效期超过 2 秒的票。少数派不能单独更新分节点。遇到 `no active center with matching majority`，检查中心日志、节点公钥、成员顺序、快照内容、证书名称和网络延迟。
 - 该模型适用于固定成员、可信中心和稳定单调时钟。未覆盖恶意中心、虚拟机回滚或时钟长时间停顿。跨机部署前应演练断网、证书轮换和重启。
 
-## 选用 TIDE
+## 跨节点传输
+
+| 路径 | 配置 | 外层认证 |
+| --- | --- | --- |
+| 直接连接 | 省略 `[via]` | 中心与分节点互认证书 |
+| Linux WireGuard 或 IPsec | `wireguard` 或 `ipsec` | 内核管理的 WireGuard 或 XFRM 接口 |
+| AnyTLS | `anytls` | 服务器证书与密码 |
+| VLESS | `vless` | TLS 证书或 REALITY 公钥、用户 UUID，可选 Vision |
+| Hysteria 2 | `hysteria2` | QUIC 上的 TLS 证书与密码 |
+
+所有路径都保留内层双向 TLS。这里的配置只影响本进程的出站连接。中心可为心跳选择传输，分节点也可各自选择传输。接收端仍然使用同一套 mTLS 监听，旧 Python Mesh 的对象与流转发沿用原配置。
+
+### Linux VPN 接口
+
+```toml
+[via]
+type = "wireguard"
+bind_interface = "wg0"
+```
+
+IPsec 使用 `type = "ipsec"` 和已配置的 XFRM 接口。默认构建即可使用。由系统维护握手、密钥和路由。每个中心的 `host` 填隧道内 IP，`server_name` 仍填证书名称。检查配置时可离线，实际连接校验接口类型并绑定，接口缺失或不匹配时拒绝更新。不要把 TIDE 的 VPN 数据包原语当作字节流直接传给 TLS。
+
+### TIDE 中继
 
 默认通过 TCP 直接建立 mTLS。用 `--tide=y` 构建后，可为发起连接的一端增加以下配置。中继必须能够到达各中心的 `host` 和 `port`。外层验证中继的 TLS 证书，内层仍校验集群身份，中继失败不会回退直连。
 
@@ -108,6 +130,10 @@ ca = "relay-ca.pem"
 secret_file = "relay.uuid"
 ```
 
-`vless` 使用标准 VLESS over TLS 和 UUID，不启用 REALITY 或 Vision。`anytls` 使用密码。凭据文件只放一行，限制读取权限。普通网关也能选用 [VLESS](../examples/gateway-vless.toml) 或 [AnyTLS](../examples/gateway-anytls.toml) 出站。服务端另行部署。
+凭据文件只放一行，限制读取权限。`anytls` 和 `hysteria2` 填密码，`vless` 填 UUID。Hysteria 2 使用固定 UDP 端口，网关出站可额外设置 `up_mbps` 和 `down_mbps`。当前不接受跳端口、Realm 或混淆设置。
+
+VLESS 可增加 `flow = "xtls-rprx-vision"`。使用 REALITY 时，在 `[via]` 里移除 `ca`，填写对端 `public_key` 和 `short_id`。普通网关的同名字段放在 `[outbound.tls.reality]`，`flow` 放在 `[[outbound]]`。使用真实的服务端公钥，保留内层集群 CA。
+
+普通网关示例见 [VLESS](../examples/gateway-vless.toml)、[AnyTLS](../examples/gateway-anytls.toml) 和 [Hysteria 2](../examples/gateway-hysteria2.toml)。服务端另行部署。
 
 [进程联测](../scripts/e2e_cluster.py)覆盖临时 CA、冒名节点、主备切换、原主恢复、少数派、摘要冲突、错误更新和实际回源切换。Python 只用于这里的测试编排。

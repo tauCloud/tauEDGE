@@ -1,3 +1,4 @@
+#include <pace/net/address.hpp>
 #include "cluster.hpp"
 
 #include <algorithm>
@@ -83,11 +84,37 @@ settings load(const fs::path& path)
     if (s.via)
     {
         auto& v = *s.via;
+        if (v.type == "wireguard" || v.type == "ipsec")
+        {
+            require(
+                !v.bind_interface.empty() && v.host.empty() && !v.port && v.ca.empty() && v.secret_file.empty()
+                    && v.server_name.empty() && v.public_key.empty() && v.short_id.empty() && v.flow.empty(),
+                "system VPN requires bind_interface only"
+            );
+            for (const auto& c : s.centers)
+            {
+                require(
+                    pace::net::ip_address::parse(c.host).has_value(),
+                    "use numeric center addresses over system VPN"
+                );
+            }
+            return s;
+        }
         require(
-            (v.type == "anytls" || v.type == "vless") && !v.host.empty() && v.port && !v.server_name.empty(),
+            (v.type == "anytls" || v.type == "vless" || v.type == "hysteria2") && !v.host.empty() && v.port
+                && !v.server_name.empty() && v.bind_interface.empty(),
             "invalid TIDE relay"
         );
-        resolve(v.ca);
+        require(v.flow.empty() || (v.type == "vless" && v.flow == "xtls-rprx-vision"), "invalid VLESS flow");
+        if (v.public_key.empty())
+        {
+            require(v.short_id.empty(), "short_id requires REALITY public_key");
+            resolve(v.ca);
+        }
+        else
+        {
+            require(v.type == "vless" && v.ca.empty(), "REALITY requires VLESS without CA override");
+        }
         resolve(v.secret_file);
     }
     return s;

@@ -7,6 +7,7 @@ if [[ "${2:-}" != isolated ]]; then
     exec unshare --net --mount --propagation private bash "$0" "$binary" isolated
 fi
 mount -t tmpfs -o mode=0700 tmpfs /run
+scripts=$(dirname "$(realpath "$0")")
 cd /run
 umask 077
 ip link set lo up
@@ -55,6 +56,8 @@ for a in 1 2; do
         ip "${args[@]}" xfrm policy add src "10.77.2.$a/32" dst "10.77.2.$b/32" dir "$dir" if_id 42 tmpl "${endpoints[@]}"
     done
 done
+
+python3 -I -B "$scripts/e2e_cluster.py" --edge "$binary" --vpn
 
 cat > node.toml <<'TOML'
 [node]

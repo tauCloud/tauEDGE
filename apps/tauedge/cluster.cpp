@@ -14,9 +14,11 @@
 
 #include <edge/backend/signature.hpp>
 #include <edge/core/detail/owned_stream.hpp>
+#include <edge/core/outbound/vpn.hpp>
 #include <glaze/json.hpp>
 #ifdef TAU_GATEWAY_TIDE
 #include <edge/core/outbound/anytls.hpp>
+#include <edge/core/outbound/hysteria2.hpp>
 #include <edge/core/outbound/vless.hpp>
 #endif
 
@@ -86,9 +88,7 @@ class service
     std::string vote;
     instant expires{}, until{};
     unsigned connections = 0;
-#ifdef TAU_GATEWAY_TIDE
     std::unique_ptr<edge::outbound> relay;
-#endif
 
     key add(const std::string& id, const std::string& path)
     {
@@ -117,14 +117,12 @@ class service
 
     pace::task<std::unique_ptr<edge::stream>> dial(const center& c)
     {
-#ifdef TAU_GATEWAY_TIDE
         if (relay)
         {
             edge::session_meta session{};
             session.destination = {c.host, c.port};
             co_return co_await relay->connect(session);
         }
-#endif
         co_return edge::make_stream(co_await pace::tcp::connect(c.host, c.port));
     }
 
@@ -335,8 +333,16 @@ public:
         }
         if (s.via)
         {
-#ifdef TAU_GATEWAY_TIDE
             auto& v = *s.via;
+            if (v.type == "wireguard" || v.type == "ipsec")
+            {
+                relay = std::make_unique<edge::direct_outbound>(
+                    "cluster",
+                    edge::vpn_options(v.type, v.bind_interface, false)
+                );
+                return;
+            }
+#ifdef TAU_GATEWAY_TIDE
             auto secret = read_file(v.secret_file);
             while (!secret.empty() && (secret.back() == '\n' || secret.back() == '\r'))
             {
@@ -346,7 +352,10 @@ public:
             edge::outbound_tls_options outer;
             outer.enabled = true;
             outer.server_name = v.server_name;
-            outer.certificate_pem = read_file(v.ca);
+            if (!v.ca.empty())
+            {
+                outer.certificate_pem = read_file(v.ca);
+            }
             if (v.type == "anytls")
             {
                 edge::anytls_options options;
@@ -354,6 +363,14 @@ public:
                 options.tls = outer;
                 options.password = std::move(secret);
                 relay = std::make_unique<edge::anytls_outbound>("cluster", std::move(options));
+            }
+            else if (v.type == "hysteria2")
+            {
+                edge::hysteria2_options options;
+                options.server = {v.host, v.port};
+                options.tls = outer;
+                options.password = std::move(secret);
+                relay = std::make_unique<edge::hysteria2_outbound>("cluster", std::move(options));
             }
             else
             {
@@ -363,6 +380,17 @@ public:
                 options.server = {v.host, v.port};
                 options.tls = outer;
                 options.id = *id;
+                options.flow = v.flow;
+                if (!v.public_key.empty())
+                {
+                    auto key = tau::proxy::reality::parse_key(v.public_key);
+                    auto short_id = tau::proxy::reality::parse_short_id(v.short_id);
+                    require(
+                        key && *key != tau::proxy::reality::x25519_key{} && short_id,
+                        "invalid REALITY credentials"
+                    );
+                    options.reality = tau::proxy::reality::client_options{*key, *short_id};
+                }
                 relay = std::make_unique<edge::vless_outbound>("cluster", std::move(options));
             }
 #else

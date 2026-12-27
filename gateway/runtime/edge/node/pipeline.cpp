@@ -279,6 +279,8 @@ void pipeline::build(problems* found)
     auto* list = found ? &found->list : nullptr;
     const auto& config = *config_;
     const auto primary = primary_direct(config);
+    // A dedicated QUIC socket must never bypass the primary egress policy.
+    const bool bound = primary.bind_interface || primary.routing_mark || options_.protect;
 
     // ---- outbounds, in dependency order ------------------------------------------------------------------------
     const std::vector<config::outbound_config> implicit{primary};
@@ -343,7 +345,8 @@ void pipeline::build(problems* found)
         auto uses = outbound_uses(entry);
         // Proxies without a detour dial through the primary direct outbound: build it first.
         const bool dials = entry.type == "socks" || entry.type == "http" || entry.type == "anytls"
-                           || entry.type == "vless" || (entry.type == "hysteria2" && options_.protect);
+                           || entry.type == "vless"
+                           || (entry.type == "hysteria2" && (bound || entry.bind_interface || entry.routing_mark));
         if (dials && !entry.detour && primary_listed)
         {
             uses.push_back(primary.tag);
@@ -419,6 +422,14 @@ void pipeline::build(problems* found)
                     outbounds_.emplace<direct_outbound>(entry.tag, std::move(options));
                 }
 #ifdef TAU_GATEWAY_TIDE
+                else if (entry.type == "hysteria2")
+                {
+                    auto* via = entry.detour || entry.bind_interface || entry.routing_mark || bound ? detour_of(entry)
+                                                                                                    : nullptr;
+                    auto& client =
+                        outbounds_.emplace<hysteria2_outbound>(entry.tag, make_hysteria2_options(entry), via);
+                    retire_clients_.emplace_back([&client] { return client.try_retire(); });
+                }
                 else if (entry.type == "vless")
                 {
                     outbounds_.emplace<vless_outbound>(entry.tag, make_vless_options(entry), detour_of(entry));
@@ -545,6 +556,12 @@ void pipeline::build(problems* found)
         }
         for (auto* entry : outbounds_.all())
         {
+#ifdef TAU_GATEWAY_TIDE
+            if (auto* quic = dynamic_cast<hysteria2_outbound*>(entry))
+            {
+                quic->set_name_resolver(dns_.get());
+            }
+#endif
             if (auto* vpn = dynamic_cast<direct_outbound*>(entry); vpn && vpn->options().require_configured_dns)
             {
                 vpn->set_name_resolver(dns_.get());

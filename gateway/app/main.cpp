@@ -431,7 +431,7 @@ int tau_node_main(int argc, char** argv)
         std::println(
             TAU_COMMAND " gateway"
 #if defined(TAU_GATEWAY_TIDE)
-                        " anytls-outbound vless-tls-outbound"
+                        " anytls-outbound vless-tls-outbound vision reality-client hysteria2-outbound"
 #endif
         );
         return 0;

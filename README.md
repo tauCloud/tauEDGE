@@ -6,7 +6,7 @@ any listener outside a private test environment. Native OS IKEv2 client compatib
 
 tauEDGE is a distributed edge gateway and content server. A node can serve its own site, forward TCP and
 UDP traffic and publish selected services from authenticated peers. Use standalone [WAVE](https://github.com/tauCloud/tauWAVE) for proxy and VPN access and [PORT](https://github.com/tauCloud/tauPORT) for reverse tunnels.
-Built with C++23, xmake and [PACE 1.3.8](https://github.com/TabNahida/PACE/releases/tag/v1.3.8).
+Built with C++23, xmake and [PACE 1.3.9](https://github.com/TabNahida/PACE/releases/tag/v1.3.9).
 
 **Independent services.** The desktop downloads and the default source build run the gateway.
 Use `tauedge --features` to inspect a binary. A standard build prints `tauedge gateway`. Use
@@ -63,7 +63,9 @@ The management API remains loopback only. Dual binding requires both families to
 the node default or a VPN listener requires a restart.
 
 For optional components, run `xmake f -c -P deps --components=all -y` and `xmake build -P deps -y` first.
-Configure the root with `xmake f -c -m release --tide=y -y` for the [AnyTLS](examples/gateway-anytls.toml) and [VLESS over TLS](examples/gateway-vless.toml) clients.
+Configure the root with `xmake f -c -m release --tide=y -y` for [AnyTLS](examples/gateway-anytls.toml), [VLESS](examples/gateway-vless.toml) (including Vision and REALITY) and [Hysteria 2](examples/gateway-hysteria2.toml) clients.
+Both the gateway and the [configuration center](docs/CLUSTER.md) can also bind to existing Linux WireGuard and XFRM interfaces.
+See the [loopback benchmark](docs/benchmarks/gateway-139.md) for the test topology, performance samples and limitations.
 Run `python3 -I scripts/build_services.py release` to build each service separately for local testing.
 The component table below describes the full source set.
 See [upstream groups and probes](examples/gateway-pool.toml) and
@@ -90,7 +92,7 @@ its original ledger using the matching unused receipt.
 [The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Use the [AnyTLS client example](examples/gateway-anytls.toml) only with `--tide=y`.
 
-The [component lock](deps/0.1.0-dev.3.lock) selects source packages from
+The [component lock](deps/0.1.0-dev.4.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
 A gateway can forward to standalone services while serving Web traffic.

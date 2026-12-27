@@ -72,7 +72,7 @@ jobs:
           xmake test -v
           edge=$(find build-default -type f -name tauedge -print -quit)
           tide=$(find build-tide -type f -name tauedge -print -quit)
-          test "$("$tide" --features)" = "tauedge gateway anytls-outbound vless-tls-outbound"
+          test "$("$tide" --features)" = "tauedge gateway anytls-outbound vless-tls-outbound vision reality-client hysteria2-outbound"
           TAU_TIDE_GATEWAY="$PWD/$tide" bash scripts/test_components.sh "$PWD/$edge" $TOOLCHAIN
 
   # Automatic runs use Linux and Windows. macOS and iOS run locally by default.

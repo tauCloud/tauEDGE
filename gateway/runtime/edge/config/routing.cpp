@@ -3,6 +3,7 @@
 
 #include <pace/net/address.hpp>
 #ifdef TAU_GATEWAY_TIDE
+#include <tau/proxy/reality/reality.hpp>
 #include <tau/proxy/uuid.hpp>
 #endif
 
@@ -412,15 +413,26 @@ void check_proxy_outbound(
         }
     }
 #ifdef TAU_GATEWAY_TIDE
+    if (outbound.type == "hysteria2")
+    {
+        if (outbound.obfs || outbound.realm || outbound.server_ports || outbound.hop_interval)
+        {
+            out.push_back({path, "gateway requires a fixed Hysteria 2 endpoint without obfs or realm"});
+        }
+        if (outbound.tls && outbound.tls->alpn)
+        {
+            out.push_back({path + ".tls.alpn", "Hysteria 2 negotiates h3 automatically"});
+        }
+    }
     if (outbound.type == "vless")
     {
         if (!outbound.uuid || !tau::proxy::uuid::parse(*outbound.uuid))
         {
             out.push_back({path + ".uuid", "expected a VLESS UUID"});
         }
-        if (outbound.flow && !outbound.flow->empty())
+        if (outbound.flow && !outbound.flow->empty() && *outbound.flow != "xtls-rprx-vision")
         {
-            out.push_back({path + ".flow", "gateway requires standard VLESS over TLS"});
+            out.push_back({path + ".flow", "expected xtls-rprx-vision or empty"});
         }
         if (outbound.packet_encoding && *outbound.packet_encoding != "xudp")
         {
@@ -464,7 +476,7 @@ void check_proxy_outbound(
             out.push_back({tls_path + ".certificate_path", "give certificate or certificate_path, not both"});
         }
 #ifdef TAU_GATEWAY_TIDE
-        if (outbound.type == "anytls" || outbound.type == "vless")
+        if (outbound.type == "anytls" || outbound.type == "vless" || outbound.type == "hysteria2")
         {
             if (tls.certificate && tls.certificate->empty())
             {
@@ -480,7 +492,17 @@ void check_proxy_outbound(
             }
             if (tls.reality)
             {
-                out.push_back({tls_path + ".reality", "gateway requires verified TLS"});
+                const auto& auth = *tls.reality;
+                const auto key = tau::proxy::reality::parse_key(auth.public_key.value_or(""));
+                if (outbound.type != "vless" || auth.enabled == false || !tls.server_name || tls.alpn || tls.certificate
+                    || tls.certificate_path || !key || *key == tau::proxy::reality::x25519_key{}
+                    || !tau::proxy::reality::parse_short_id(auth.short_id.value_or("")))
+                {
+                    out.push_back(
+                        {tls_path + ".reality",
+                         "requires VLESS, SNI, valid public key and short ID, without CA or ALPN overrides"}
+                    );
+                }
             }
         }
 #endif

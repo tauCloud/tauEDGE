@@ -1,45 +1,31 @@
 #include <pace/net/address.hpp>
 
 #include <algorithm>
-#include <array>
 #include <stdexcept>
 
 #include <tau/net/endpoint.hpp>
 
-#ifdef _WIN32
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#else
-#include <arpa/inet.h>
-#endif
-
 namespace tau::net
 {
-// PACE 1.3.8 accepts text input only. DNS RDATA and the optional TIDE wire codec
-// already have network-order octets, so these two callers need a binary formatter.
 std::string format_address(std::span<const std::byte> bytes)
 {
-    if (bytes.size() != 4 && bytes.size() != 16)
+    const auto address = pace::net::ip_address::from_bytes(bytes);
+    if (!address)
     {
         throw std::invalid_argument("invalid IP address width");
     }
-    std::array<char, INET6_ADDRSTRLEN> text{};
-    if (!::inet_ntop(bytes.size() == 4 ? AF_INET : AF_INET6, bytes.data(), text.data(), text.size()))
-    {
-        throw std::runtime_error("cannot format IP address");
-    }
-    return text.data();
+    return address->to_string();
 }
 
 std::string format_host(const host& value)
 {
     if (const auto* v4 = std::get_if<ipv4_address>(&value))
     {
-        return format_address(std::as_bytes(std::span(v4->bytes)));
+        return pace::net::ip_address::from_bytes(v4->bytes)->to_string();
     }
     if (const auto* v6 = std::get_if<ipv6_address>(&value))
     {
-        return format_address(std::as_bytes(std::span(v6->bytes)));
+        return pace::net::ip_address::from_bytes(v6->bytes)->to_string();
     }
     return std::get<std::string>(value);
 }

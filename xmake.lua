@@ -33,7 +33,7 @@ option("gateway_only")
     end)
 option_end()
 local gateway_only = get_config("gateway") ~= false
-option("tide", {default = false, showmenu = true, description = "Enable TIDE clients (AnyTLS and VLESS/TLS)"})
+option("tide", {default = false, showmenu = true, description = "Enable TIDE clients (AnyTLS, VLESS and Hysteria 2)"})
 local with_tide = gateway_only and has_config("tide")
 option("tests", {default = true, showmenu = true, description = "Build unit tests"})
 option("fuzz", {default = false, showmenu = true, description = "Build the libFuzzer targets (clang)"})
@@ -43,7 +43,7 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 local checkout = os.getenv("TAUCLOUD_LOCAL")
 add_repositories(checkout and ("tau-local " .. path.join(checkout, "tauRepo"))
                           or "tau-repo https://github.com/tauCloud/tauRepo.git")
-add_requires("pace 1.3.8", {configs = {
+add_requires("pace 1.3.9", {configs = {
     -- Optimize across QUIC transport and runtime boundaries on desktop macOS.
     lto = is_plat("macosx") and is_mode("release") or nil,
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
@@ -104,10 +104,13 @@ if gateway_only then
             local proxy = "deps/src/tau_tide/tau_proxy/"
             add_files(proxy .. "src/address.cpp", proxy .. "src/anytls/*.cpp")
             add_files(proxy .. "src/uuid.cpp")
-            for _, unit in ipairs({"client", "protocol", "mux", "vision", "vision_codec"}) do
+            for _, unit in ipairs({"client", "protocol", "mux", "vision", "vision_codec", "tls"}) do
                 add_files(proxy .. "src/vless/" .. unit .. ".cpp")
             end
-            remove_files(proxy .. "src/anytls/server.cpp")
+            add_files(proxy .. "src/reality/client.cpp", proxy .. "src/reality/crypto.cpp")
+            add_files(proxy .. "src/hysteria2/*.cpp")
+            remove_files(proxy .. "src/anytls/server.cpp", proxy .. "src/hysteria2/server.cpp",
+                         proxy .. "src/hysteria2/realm.cpp")
             add_includedirs(proxy .. "include", {public = true})
             add_deps("tau_endpoint", "tau_transfer_core", {public = true})
         target_end()

@@ -5,7 +5,7 @@ The original extraction used [these component revisions](https://github.com/tauC
 
 * `app` and `runtime` derive from tauWAVE 23c1e17, AGPL-3.0-only (see [LICENSE](../LICENSE)).
   The gateway profile was selected at extraction. Maintain gateway changes here.
-* `network` retains the MIT license and notices from tauFIN d70aa09 for the endpoint types. PACE 1.3.8 handles address, prefix and host/port parsing, including IPv4 unmapping. The DNS and TIDE wire paths still use a [binary formatter](https://github.com/TabNahida/PACE/issues/86).
+* `network` retains the MIT license and notices from tauFIN d70aa09 for the endpoint types. PACE 1.3.9 handles address, prefix and host/port parsing, including IPv4 unmapping. DNS and TIDE use [from_bytes](https://github.com/TabNahida/PACE/issues/86) for network-order address octets.
 * `contracts` retains the GPL-3.0-only license from tauTIDE cc2fa70 for the abstract I/O interfaces.
 
 Do not refresh this directory from an installed package. The mobile SDK and optional protocol builds

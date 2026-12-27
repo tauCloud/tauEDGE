@@ -56,6 +56,7 @@ constexpr std::string_view gateway_outbound_types[] = {
 #ifdef TAU_GATEWAY_TIDE
     "anytls",
     "vless",
+    "hysteria2",
 #endif
 };
 constexpr std::string_view known_dns_modes[] = {"global", "split"};

@@ -26,7 +26,7 @@ struct publication
 
 struct transport
 {
-    std::string type, host, server_name, ca, secret_file;
+    std::string type, host, server_name, ca, secret_file, flow, public_key, short_id, bind_interface;
     std::uint16_t port = 0;
 };
 

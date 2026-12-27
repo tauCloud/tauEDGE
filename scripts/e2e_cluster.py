@@ -12,7 +12,8 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from mesh_cert import cert
-from e2e_components import launch, ports, TLS
+from e2e_components import launch, ports
+from tide_peer import PROFILES, peer
 sys.path.pop(0)
 
 
@@ -188,55 +189,56 @@ def successful(binary, branch):
     return result.returncode == 0
 
 
+def vpn(binary, root):
+    # Run only inside e2e_vpn_outbound.sh's disposable Linux namespaces.
+    for n, kind, device in [(1, "wireguard", "wg0"), (2, "ipsec", "sec0")]:
+        folder = root / kind
+        folder.mkdir()
+        branch, target = fixture(folder, 1)
+        address = f"10.77.{n}.2"
+        center = folder / "a.toml"
+        for file in [center, branch]:
+            file.write_text(file.read_text().replace("127.0.0.1", address))
+        (folder / "a.snapshot").write_text(snapshot(1))
+        direct = branch.read_text()
+        via = f'\n[via]\ntype = "{kind}"\nbind_interface = "{device}"\n'
+        branch.write_text(direct + via)
+        with ExitStack() as stack:
+            proc = subprocess.Popen(["ip", "netns", "exec", "peer", binary, "cluster", "serve", "-c", center])
+            stack.callback(stop, proc)
+            wait(lambda: successful(binary, branch))
+            assert target.read_text() == snapshot(1)
+            branch.write_text(direct + via.replace(device, "left"))
+            check(binary, branch, error="no active center")
+            assert target.read_text() == snapshot(1)
+        print(f"PASS native cluster over {kind}, wrong interface refused")
+
+
 def relay(args, root):
     branch, target = fixture(root, 1)
     direct = branch.read_text()
     with ExitStack() as stack:
         start(stack, args.edge, "serve", root / "a.toml")
-        for revision, (kind, field, secret) in enumerate([
-            ("vless", "uuid", "b831381d-6324-4d53-ad4f-8cda48b30811"),
-            ("anytls", "password", "test-only"),
-        ], 1):
+        (root / "a.snapshot").write_text(snapshot(1))
+        wait(lambda: successful(args.edge, branch))
+        for kind in ("wireguard", "ipsec"):
+            branch.write_text(direct + f'\n[via]\ntype = "{kind}"\nbind_interface = "missing0"\n')
+            check(args.edge, branch, "check")
+            check(args.edge, branch, error="no active center")
+        for revision, profile in enumerate(PROFILES, 2):
             port, = ports(1)
             (root / "a.snapshot").write_text(snapshot(revision))
-            (root / "secret").write_text(secret + "\n")
-            wave = root / "wave.toml"
-            wave.write_text(f'''[node]
-id = "relay"
-services = ["proxy"]
-[[inbound]]
-tag = "peer"
-type = "{kind}"
-listen = "127.0.0.1:{port}"
-[[inbound.users]]
-name = "test"
-{field} = "{secret}"
-[inbound.tls]
-certificate_path = "{TLS / 'example.pem'}"
-key_path = "{TLS / 'example.key'}"
-[[outbound]]
-tag = "direct"
-type = "direct"
-''')
-            branch.write_text(direct + f'''
-[via]
-type = "{kind}"
-host = "127.0.0.1"
-port = {port}
-server_name = "localhost"
-ca = "{TLS / 'example-ca.pem'}"
-secret_file = "secret"
-''')
-            check(args.edge, branch, "check", "TIDE disabled")
-            check(args.tide, branch, error="no active center")
-            with launch(args.wave, wave):
-                wait(lambda: successful(args.tide, branch))
-                assert target.read_text() == snapshot(revision)
-                assert check(args.tide, branch) == f"current {revision} a"
-                branch.write_text(branch.read_text().replace(
-                    'server_name = "localhost"\nca =', 'server_name = "invalid.example"\nca ='))
+            with peer(args.wave, root, profile, port) as relay:
+                branch.write_text(direct + "\n" + relay.via)
+                check(args.edge, branch, "check", "TIDE disabled")
                 check(args.tide, branch, error="no active center")
-            print(f"PASS native cluster via {kind} relay, verified TLS and no fallback")
+                with launch(args.wave, relay.server):
+                    wait(lambda: successful(args.tide, branch))
+                    assert target.read_text() == snapshot(revision)
+                    assert check(args.tide, branch) == f"current {revision} a"
+                    branch.write_text(direct + "\n" + relay.via.replace("localhost", "invalid.example"))
+                    check(args.tide, branch, error="no active center")
+            print(f"PASS native cluster via {profile}, verified peer and no fallback")
 
 
 if __name__ == "__main__":
@@ -244,11 +246,14 @@ if __name__ == "__main__":
     parser.add_argument("--edge", type=Path, required=True)
     parser.add_argument("--wave", type=Path)
     parser.add_argument("--tide", type=Path)
+    parser.add_argument("--vpn", action="store_true")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         try:
-            if args.tide:
+            if args.vpn:
+                vpn(args.edge.resolve(), root)
+            elif args.tide:
                 relay(args, root)
             else:
                 native(args.edge, root)
