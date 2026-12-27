@@ -89,6 +89,31 @@ TEST_CASE("gateway profile: forwarding, publishing and shared outbounds work wit
     CHECK(validate(*config).empty());
 }
 
+TEST_CASE("gateway profile: QUIC connection budgets apply to unmetered Hysteria 2 only")
+{
+    auto config = parse(published);
+    REQUIRE(config);
+    auto& peer = config->outbound->at(2);
+    peer.quic_connections = 2;
+    CHECK(has_problem(validate(*config), "outbound[2].quic_connections"));
+#ifdef TAU_GATEWAY_TIDE
+    peer.type = "hysteria2";
+    peer.server = "127.0.0.1:8443";
+    peer.password = "test";
+    for (auto count : {0u, 1u, 4u, 5u})
+    {
+        peer.quic_connections = count;
+        CHECK(has_problem(validate(*config), "outbound[2].quic_connections") == (count == 0 || count > 4));
+    }
+    peer.quic_connections = 2;
+    peer.up_mbps = 8;
+    CHECK(has_problem(validate(*config), "outbound[2].quic_connections"));
+    peer.up_mbps.reset();
+    peer.detour = "other";
+    CHECK(has_problem(validate(*config), "outbound[2].quic_connections"));
+#endif
+}
+
 TEST_CASE("gateway profile: field ownership, certificate and route checks remain enabled")
 {
     auto config = parse(published);

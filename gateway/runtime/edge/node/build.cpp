@@ -324,6 +324,7 @@ hysteria2_options make_hysteria2_options(const config::outbound_config& outbound
     options.tls.enabled = true;
     options.up = std::uint64_t{outbound.up_mbps.value_or(0)} * 125000;
     options.down = std::uint64_t{outbound.down_mbps.value_or(0)} * 125000;
+    options.connections = outbound.quic_connections.value_or(4);
     options.connect_timeout = duration_or(outbound.connect_timeout, options.connect_timeout);
     return options;
 }

@@ -17,6 +17,8 @@ struct relay_handler_options
     pace::relay_options tcp{
         .idle_timeout = std::chrono::minutes(5),
         .linger = std::chrono::seconds(30),
+        .a_to_b = {.initial = 16 * 1024, .maximum = 64 * 1024},
+        .b_to_a = {.initial = 16 * 1024, .maximum = 64 * 1024},
     };
     /// UDP: a session with no datagram either way for this long ends.
     std::chrono::milliseconds udp_idle_timeout{std::chrono::minutes(1)};

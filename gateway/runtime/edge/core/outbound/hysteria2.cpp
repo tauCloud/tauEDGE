@@ -3,7 +3,10 @@
 #include <pace/runtime/this_context.hpp>
 #include <pace/tls.hpp>
 
+#include <algorithm>
+
 #include <edge/core/detail/address.hpp>
+#include <edge/core/detail/owned_stream.hpp>
 #include <edge/core/detail/proxy_types.hpp>
 #include <edge/core/outbound/hysteria2.hpp>
 
@@ -17,8 +20,8 @@ hysteria2_outbound::hysteria2_outbound(std::string tag, hysteria2_options option
     , trust_(detail::make_client_tls_config(options_.tls).trust)
     , detour_(detour)
 {
-    if (tag_.empty() || !options_.server.port || options_.password.empty() || options_.tls.insecure
-        || options_.connect_timeout.count() <= 0
+    if (!options_.connections || options_.connections > std::tuple_size_v<load> || tag_.empty() || !options_.server.port
+        || options_.password.empty() || options_.tls.insecure || options_.connect_timeout.count() <= 0
         || ((!options_.tls.certificate_path.empty() || !options_.tls.certificate_pem.empty()) && !trust_))
     {
         throw std::invalid_argument("invalid Hysteria 2 server, credentials or TLS settings");
@@ -41,10 +44,10 @@ static pace::task<std::unique_ptr<tau::proxy::datagram_session>> open_path(
     co_return std::make_unique<detail::to_proxy_datagram>(std::move(session), std::move(lease));
 }
 
-pace::task<hysteria2_outbound::client*> hysteria2_outbound::pool()
+pace::task<hysteria2_outbound::client*> hysteria2_outbound::pool(std::size_t index)
 {
     auto& io = pace::this_context();
-    if (auto* cached = clients_.find(io))
+    if (auto* cached = clients_.find(io, index))
     {
         co_return cached;
     }
@@ -78,14 +81,40 @@ pace::task<hysteria2_outbound::client*> hysteria2_outbound::pool()
         auto answer = co_await system.resolve(server.host);
         config.server.address = std::move(answer.addresses.front().text);
     }
-    co_return &clients_.insert(io, std::make_unique<client>(io, std::move(config)));
+    co_return &clients_.insert(io, std::make_unique<client>(io, std::move(config)), index);
 }
 
 pace::task<std::unique_ptr<stream>> hysteria2_outbound::connect(const session_meta& session)
 {
     auto deadline = pace::deadline::after(options_.connect_timeout);
-    auto* quic = co_await pace::with_deadline(deadline, pool());
-    co_return co_await pace::with_deadline(deadline, quic->connect(detail::to_destination(session.destination)));
+    // One warm path for sequential traffic. Reserve before dialing so simultaneous
+    // opens on this worker split evenly. Explicit rates and detours share one budget.
+    std::size_t index = 0;
+    std::shared_ptr<void> reservation;
+    if (options_.connections > 1 && !detour_ && !options_.up && !options_.down)
+    {
+        auto& io = pace::this_context();
+        auto* active = loads_.find(io);
+        if (!active)
+        {
+            active = &loads_.insert(io, std::make_unique<load>());
+        }
+        auto weight = [](const auto& item) { return item ? item.use_count() - 1 : 0L; };
+        auto slot = std::ranges::min_element(active->begin(), active->begin() + options_.connections, {}, weight);
+        index = slot - active->begin();
+        if (!*slot)
+        {
+            *slot = std::make_shared<int>(0);
+        }
+        reservation = *slot;
+    }
+    auto* quic = co_await pace::with_deadline(deadline, pool(index));
+    auto connected = co_await pace::with_deadline(deadline, quic->connect(detail::to_destination(session.destination)));
+    if (!reservation)
+    {
+        co_return connected;
+    }
+    co_return make_stream(detail::owned_stream(std::move(connected), std::move(reservation)));
 }
 
 pace::task<std::unique_ptr<datagram_session>> hysteria2_outbound::open_datagram(const session_meta&)

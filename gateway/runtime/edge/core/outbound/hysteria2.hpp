@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+
 #include <edge/core/detail/context_pool.hpp>
 #include <edge/core/outbound.hpp>
 #include <edge/core/outbound/tls.hpp>
@@ -15,6 +17,7 @@ struct hysteria2_options
     outbound_tls_options tls;
     std::chrono::milliseconds connect_timeout{10000};
     std::uint64_t up = 0, down = 0;
+    std::size_t connections = 4;
 };
 
 class hysteria2_outbound final : public outbound
@@ -37,12 +40,12 @@ public:
 
     bool try_retire() noexcept
     {
-        return clients_.try_retire() && lifetime_.use_count() == 1;
+        return loads_.try_retire() && clients_.try_retire() && lifetime_.use_count() == 1;
     }
 
 private:
     using client = tau::proxy::hysteria2::client;
-    pace::task<client*> pool();
+    pace::task<client*> pool(std::size_t index = 0);
 
     std::string tag_;
     hysteria2_options options_;
@@ -50,6 +53,8 @@ private:
     outbound* detour_;
     resolver* names_ = nullptr;
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
+    using load = std::array<std::shared_ptr<void>, 4>;
+    detail::context_pool<load> loads_;
     detail::context_pool<client> clients_;
 };
 } // namespace tau::edge

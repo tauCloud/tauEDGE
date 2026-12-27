@@ -582,6 +582,8 @@ struct outbound_config
     /// server's limit. Unset: BBR.
     std::optional<std::uint32_t> up_mbps;
     std::optional<std::uint32_t> down_mbps;
+    /// Maximum pooled QUIC connections per worker. Metered or detoured paths always use one.
+    std::optional<std::uint32_t> quic_connections;
     /// Salamander obfuscation; the server's password.
     std::optional<obfs_config> obfs;
     std::optional<realm_config> realm;

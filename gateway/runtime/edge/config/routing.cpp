@@ -351,6 +351,7 @@ void check_outbound_fields(std::vector<problem>& out, const std::string& path, c
         {"min_idle_session", outbound.min_idle_session.has_value(), {"anytls"}},
         {"up_mbps", outbound.up_mbps.has_value(), {"hysteria2"}},
         {"down_mbps", outbound.down_mbps.has_value(), {"hysteria2"}},
+        {"quic_connections", outbound.quic_connections.has_value(), {"hysteria2"}},
         {"realm", outbound.realm.has_value(), {"hysteria2"}},
         {"obfs", outbound.obfs.has_value(), {"hysteria2"}},
         {"server_ports", outbound.server_ports.has_value(), {"hysteria2"}},
@@ -415,6 +416,17 @@ void check_proxy_outbound(
 #ifdef TAU_GATEWAY_TIDE
     if (outbound.type == "hysteria2")
     {
+        if (auto count = outbound.quic_connections)
+        {
+            if (!*count || *count > 4)
+            {
+                out.push_back({path + ".quic_connections", "expected 1 to 4 connections"});
+            }
+            else if (*count > 1 && (outbound.up_mbps.value_or(0) || outbound.down_mbps.value_or(0) || outbound.detour))
+            {
+                out.push_back({path + ".quic_connections", "bandwidth limits and detours require one connection"});
+            }
+        }
         if (outbound.obfs || outbound.realm || outbound.server_ports || outbound.hop_interval)
         {
             out.push_back({path, "gateway requires a fixed Hysteria 2 endpoint without obfs or realm"});
