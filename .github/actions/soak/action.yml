@@ -1,0 +1,36 @@
+name: Verified gateway load segment
+description: Exercise a fresh three-center deployment for 4h48 with concurrent traffic.
+inputs:
+  profile:
+    description: Load profile
+    required: true
+  segment:
+    description: One-based segment number
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: linux-gateway
+        path: bin
+    - shell: bash
+      env:
+        PROFILE: ${{ inputs.profile }}
+      run: |
+        (cd bin && sha256sum -c SHA256SUMS && chmod +x tauedge)
+        case "$PROFILE" in
+          steady)    args=(--clients 4 --period 60 --crash-interval 0) ;;
+          failover)  args=(--clients 16 --period 30 --crash-interval 900) ;;
+          snapshots) args=(--clients 32 --period 45 --snapshot-kib 240 --crash-interval 3600) ;;
+          *) exit 2 ;;
+        esac
+        python3 -I -B scripts/soak_cluster.py --edge bin/tauedge --seconds 17280 "${args[@]}" | tee sample.jsonl
+        python3 -I -B scripts/soak_report.py sample.jsonl --seconds 17280 >> "$GITHUB_STEP_SUMMARY"
+    - uses: actions/upload-artifact@v4
+      if: always()
+      with:
+        name: soak-${{ inputs.profile }}-${{ inputs.segment }}
+        path: sample.jsonl
+        overwrite: true
+        if-no-files-found: error

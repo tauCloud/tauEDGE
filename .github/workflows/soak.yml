@@ -1,0 +1,70 @@
+name: Segmented gateway load
+on:
+  workflow_call:
+    inputs:
+      profile:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+jobs:
+  segment1:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 325
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/soak
+        with:
+          profile: ${{ inputs.profile }}
+          segment: "1"
+  segment2:
+    needs: segment1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 325
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/soak
+        with:
+          profile: ${{ inputs.profile }}
+          segment: "2"
+  segment3:
+    needs: segment2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 325
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/soak
+        with:
+          profile: ${{ inputs.profile }}
+          segment: "3"
+  segment4:
+    needs: segment3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 325
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/soak
+        with:
+          profile: ${{ inputs.profile }}
+          segment: "4"
+  segment5:
+    needs: segment4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 325
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/soak
+        with:
+          profile: ${{ inputs.profile }}
+          segment: "5"

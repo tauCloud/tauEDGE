@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v7）
 
 > tauEDGE 既是分布式边缘网关引擎，也可以承担源站、内容分发和虚拟网络互联。单节点可独立部署，多节点通过明确授权共享部分服务。
-> C++23 · xmake · PACE 1.3.9 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.3.10 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是节点间按需共享服务和数据。** [边缘分发](DISTRIBUTION.md)与 [VNet 互联](NETWORKS.md#跨节点互联)共用部署原则，各自独立授权。 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)均有可运行的验收测试。各阶段状态见 [§14](#14-里程碑)。
 
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.3.9）
+## 2. PACE 能力核对（1.3.10）
 
 ### 2.1 已提 issue 的状态
 
@@ -88,9 +88,9 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 原生 DNS：DoT/DoH/DoQ、HTTPS/SVCB 记录 | 上游解析 |
 | `relay`、`channel`、`snapshot`、`on`、`shard_for`、`file_watch`、信号、`wait_handle`、TUN fd 就绪、socket 选项 | 转发热路径、热替换、TUN、防路由回环 |
 
-### 2.3 PACE 1.3.9 与节点的分工
+### 2.3 PACE 1.3.10 与节点的分工
 
-- [PACE 1.3.9](https://github.com/TabNahida/PACE/releases/tag/v1.3.9) 可读取已经验证的 TLS 客户端证书并计算 SPKI SHA-256。EDGE 用它执行站点读取授权。直接 HTTP/1.1 反代增加响应头编辑与完成统计，受应用选路约束的动态路由仍需单独校验，不能为了加速绕过逐请求授权。
+- [PACE 1.3.10](https://github.com/TabNahida/PACE/releases/tag/v1.3.10) 可读取已经验证的 TLS 客户端证书并计算 SPKI SHA-256。EDGE 用它执行站点读取授权。直接 HTTP/1.1 反代增加响应头编辑与完成统计，受应用选路约束的动态路由仍需单独校验，不能为了加速绕过逐请求授权。
 - TCP 和 UDP 已可使用 `socket_options.interface_index`。EDGE 与 WAVE 已去掉 Darwin、Windows 双栈 UDP 的额外网卡选项，双地址族绑定和重置交给 PACE，见 [#83](https://github.com/TabNahida/PACE/issues/83)。
 - 网关用 `pace::net::ip_address`、`ip_prefix` 和 `host_port` 解析文本、保留 CIDR 主机位和处理映射地址，见 [#84](https://github.com/TabNahida/PACE/issues/84)。DNS 与可选协议的二进制地址使用 PACE 的 `ip_address::from_bytes()`，见 [#86](https://github.com/TabNahida/PACE/issues/86)。
 - 本机服务可用 [PACE Unix 套接字与双向 UID 校验](MESH.md#本机-unix-套接字)，见 [#85](https://github.com/TabNahida/PACE/issues/85)。站点权限、服务目录和配置分发协议由 EDGE 维护。
@@ -658,7 +658,7 @@ tauEDGE/
 
 ### 14.5 按复用边界拆分仓库
 
-各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-dev.5.lock)。[构建和回退说明](COMPONENTS.md)列出构建组合与独立部署方式。
+各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-dev.6.lock)。[构建和回退说明](COMPONENTS.md)列出构建组合与独立部署方式。
 
 | 阶段 | 已落地的功能 | 验收入口 |
 |---|---|---|
@@ -703,7 +703,7 @@ WAVE ─┘                                  └─ WAVE
 | M32 [x] | EDGE 处理跨节点选源、多级缓存、对象失效和受控转授。路径记录、跳数上限和租约阻止环路 | A 授权 B、B 授权 C 时 C 默认不能读取 A。显式转授只允许缩小范围与期限，撤销会级联。跨站缓存、连接池、在途填充相互隔离 |
 | M33 [x] | PORT 和 WAVE 通过 EDGE 接口申请隧道、出口与 VNet 分发，保留本地账号、设备和隧道授权。EDGE 控制节点连接、路由传播及转发 | 两端授权取交集。验证重叠网段、跨账号隔离、禁止隐式中转、节点离线及撤销。新模式下关闭 EDGE 后不可自行绕行 |
 
-开发分支验收范围（开发配方 `0.1.0-dev.5`）
+开发分支验收范围（开发配方 `0.1.0-dev.6`）
 
 - M28 的[默认网关运行时](../gateway/README.md)已独立维护。无 deps 目录也能构建。可选 TIDE 出站使用同一网关运行时，移动 SDK 单独构建。
 - M29、M30 结合[站点 mTLS 读者](NODE_ACCESS.md#只让-east-获取商品目录)与[节点配对](MESH.md)验收。站点绑定已验证的公钥，分发进程固定完整叶证书。修改分发策略需递增版本、重启并重新登记租约。
@@ -720,7 +720,7 @@ WAVE ─┘                                  └─ WAVE
 | M36 [x] | 将原 Python mesh 的服务注册、租约、授权、对象分发和跨节点流逐项迁入 C++ | [原生 mesh](MESH.md) 复用三节点撤销、隔离、失联与缓存联测，独立 PORT、WAVE 校验交付。旧状态可离线迁移 |
 | M37 [x] | 中心间快照复制与分批发布，收集安装和运行时应用回执 | [中心联测](../scripts/e2e_cluster.py)覆盖断点恢复、版本冲突、少数派隔离、证书轮换和重启门槛。各服务保留配置校验权 |
 
-[M37 性能复测](benchmarks/gateway-m37.md)记录并发回环、高延迟、限速和 UDP 丢包结果。高延迟多流上传继续跟踪 [PACE #89](https://github.com/TabNahida/PACE/issues/89)。
+[M37 性能复测](benchmarks/gateway-m37.md)记录并发回环、高延迟、限速和 UDP 丢包结果。PACE 1.3.10 已包含上游修复，继续复测高延迟多流上传，见 [PACE #89](https://github.com/TabNahida/PACE/issues/89)。
 
 ### 下一版 Alpha 前的验收
 
@@ -730,7 +730,7 @@ WAVE ─┘                                  └─ WAVE
 | M39 [ ] | [多中心可靠性](CLUSTER.md#中心滚动换钥) | 验证三中心轮换密钥、进程骤停、写满与重新入群，连续 24 小时跟踪发布延迟、重连、描述符和常驻内存。跨主机和断电演练与进程测试分别记录 |
 | M40 [x] | [Linux 与 macOS 独立网关部署与升级](DEPLOY.md) | 独立安装最小网关，验证配置迁移、升级前检查、异常中断、回退和状态查询。切换可执行文件时保留用户配置与历史版本记录 |
 
-[短测与原始样本](benchmarks/gateway-m38.md)已归档。M38 待固定 Linux 机器的 Release 加密链路长流基线，M39 待 24 小时记录、跨主机与断电演练。
+[短测与原始样本](benchmarks/gateway-m38.md)已归档。[Linux Release 验收](QUALIFICATION.md)加入五种协议的内核链路测试、三种并发长测与跨虚拟机断电恢复。M38 等待基线结果。M39 分别记录 5 段累计 24 小时压力测试、单进程连续 24 小时和跨内核恢复，不混用验收结论。
 
 ## 15. 主要风险
 
@@ -739,5 +739,5 @@ WAVE ─┘                                  └─ WAVE
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。EDGE 使用 tauRepo 的 1.3.9，组件源码仍按开发配方独立固定。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。EDGE 使用 tauRepo 的 1.3.10，组件源码仍按开发配方独立固定。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。
