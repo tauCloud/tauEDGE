@@ -12,6 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from e2e_cluster import cert, check, fixture, snapshot, start, status, stop, successful, wait
 from e2e_components import ports
+from cluster_load import Traffic
 sys.path.pop(0)
 
 
@@ -25,7 +26,7 @@ def sample(pid):
     return dict(rss_kib=int(rss), fds=sum(line.startswith(b"f") and line[1:].isdigit() for line in lines))
 
 
-def run(edge, root, seconds, period, crash_interval):
+def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
     branch, target = fixture(root, 3)
     nodes = {n: root / f"{n}.toml" for n in "abc"}
     pins = {m["id"]: m["membership_pin"] for m in map(json.loads, check(edge, branch, "members").splitlines())}
@@ -57,7 +58,10 @@ def run(edge, root, seconds, period, crash_interval):
     def publish(leader):
         nonlocal revision
         revision += 1
-        text = snapshot(revision, 8000 + revision % 1000).replace(":18080", f":{public}")
+        port, extra = load.config(revision) if load else (8000 + revision % 1000, "")
+        text = snapshot(revision, port).replace(":18080", f":{public}") + extra
+        if snapshot_kib:
+            text = text.ljust(1024 * snapshot_kib, " ")[:-1] + "\n"
         src = nodes[leader].with_suffix(".snapshot")
         stamp = time.monotonic()
         tmp = src.with_suffix(".new")
@@ -75,6 +79,9 @@ def run(edge, root, seconds, period, crash_interval):
         return stamp, installed
 
     with ExitStack() as stack:
+        load = Traffic(stack, clients) if clients else None
+        if load:
+            public = load.tcp
         servers = {n: start(stack, edge, "serve", path) for n, path in nodes.items()}
         wait(lambda: any(f"active {n}" in nodes[n].with_suffix(".log").read_text() for n in nodes), 25)
         leader = next(n for n in nodes if f"active {n}" in nodes[n].with_suffix(".log").read_text())
@@ -82,9 +89,27 @@ def run(edge, root, seconds, period, crash_interval):
         stamp, installed = publish(leader)
         gateway = subprocess.Popen([edge, "run", "-c", target], stdout=sys.stderr)
         stack.callback(stop, gateway)
-        next_crash = 0
+        next_crash = 0 if crash_interval else float("inf")
+        started = None
         while True:
-            wait(lambda: status(edge, branch)["applied"] and status(edge, nodes[leader])["applied"], 20)
+            def confirmed():
+                for config in (branch, nodes[leader]):
+                    report = status(edge, config)
+                    if report["revision"] != revision or not report["applied"]:
+                        return False
+                return True
+
+            wait(confirmed, 25)
+            if load:
+                load.check_route(revision)
+                if started is not None:
+                    emit("traffic", **load.report())
+                else:
+                    load.start(stack)
+            if started is None:
+                started = time.monotonic()
+                emit("started", duration=seconds, period=period, crash_interval=crash_interval,
+                     snapshot_kib=snapshot_kib, clients=clients)
             processes = {**servers, "watch": watcher, "gateway": gateway}
             if any(p.poll() is not None for p in processes.values()):
                 raise RuntimeError("unexpected process exit")
@@ -92,7 +117,7 @@ def run(edge, root, seconds, period, crash_interval):
                  confirmed_ms=round(1000*(time.monotonic()-stamp)),
                  processes={n: sample(p.pid) for n, p in processes.items()})
             now = time.monotonic()
-            if crashes and now - begin >= seconds:
+            if (crashes or not crash_interval) and now - started >= seconds:
                 break
             if now >= next_crash:
                 old = leader
@@ -117,24 +142,32 @@ def run(edge, root, seconds, period, crash_interval):
                 emit("takeover", leader=leader, recovered=old, elapsed_ms=round(1000*(time.monotonic()-now)))
                 next_crash = time.monotonic() + crash_interval
             else:
-                time.sleep(min(period, max(0, seconds - (now-begin))))
+                time.sleep(min(period, max(0, seconds - (now-started))))
             stamp, installed = publish(leader)
-        emit("complete", rotated=sorted(rotated))
+        if load:
+            load.close()
+            if load.errors:
+                raise RuntimeError(str(load.errors))
+        emit("complete", rotated=sorted(rotated), measured_seconds=int(time.monotonic() - started))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edge", type=Path, required=True)
-    parser.add_argument("--seconds", type=int, default=0, help="minimum duration, always exercises a takeover")
+    parser.add_argument("--seconds", type=int, default=0, help="minimum duration after the first applied receipt")
     parser.add_argument("--period", type=int, default=30)
-    parser.add_argument("--crash-interval", type=int, default=3600)
+    parser.add_argument("--crash-interval", type=int, default=3600, help="0 disables forced crashes")
+    parser.add_argument("--snapshot-kib", type=int, default=0, help="0 uses the original unpadded snapshot")
+    parser.add_argument("--clients", type=int, default=0, help="persistent TCP streams plus TCP and UDP probes")
     args = parser.parse_args()
-    if not 0 <= args.seconds <= 172800 or min(args.period, args.crash_interval) < 1:
-        parser.error("expected 0..172800 seconds and positive intervals")
+    if not 0 <= args.clients <= 64 or (args.clients and not args.seconds and not args.crash_interval):
+        parser.error("use 0..64 clients with a positive duration or a crash")
+    if not 0 <= args.seconds <= 172800 or args.period < 1 or args.crash_interval < 0 or not 0 <= args.snapshot_kib <= 256:
+        parser.error("expected 0..172800 seconds, positive period, nonnegative crash interval and 0..256 KiB")
     # Unwind ExitStack on a requested stop so we reap all child processes.
     def terminate(signum, frame):
         raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, terminate)
     with tempfile.TemporaryDirectory() as directory:
-        run(args.edge.resolve(), Path(directory), args.seconds, args.period, args.crash_interval)
+        run(args.edge.resolve(), Path(directory), args.seconds, args.period, args.crash_interval, args.snapshot_kib, args.clients)
