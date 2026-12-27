@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,10 +27,10 @@ func must(t *testing.T, err error) {
 	}
 }
 
-func startNode(t *testing.T, binary, config string) <-chan error {
+func startNode(t *testing.T, binary, config string, stderr io.Writer) <-chan error {
 	t.Helper()
 	cmd := exec.Command(binary, "run", "-c", config)
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = stderr
 	cmd.Stdout = os.Stdout
 	must(t, cmd.Start())
 	done := make(chan error, 1)
@@ -53,72 +54,8 @@ func startNode(t *testing.T, binary, config string) <-chan error {
 	return done
 }
 
-// The HTTP/3 site and the UDP handoff to WAVE use distinct sockets.
-// A failed WAVE login must leave the independent HTTP/3 site available.
-func waveHandoff(t *testing.T, dir, binary, pem, key string, config *strings.Builder) net.PacketConn {
+func testCertificates(t *testing.T) (string, string, string, *x509.CertPool) {
 	t.Helper()
-	backend, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	must(t, err)
-	public, err := net.ListenPacket("udp4", "127.0.0.1:0")
-	must(t, err)
-	path := filepath.Join(dir, "wave.toml")
-	body := fmt.Sprintf(`[node]
-id = "access"
-services = ["proxy"]
-[[inbound]]
-tag = "quic"
-type = "hysteria2"
-listen = "%s/udp"
-users = [{name="test",password="test-password"}]
-[inbound.tls]
-certificate_path = %q
-key_path = %q
-[[outbound]]
-tag = "direct"
-type = "direct"
-`, backend.LocalAddr(), pem, key)
-	must(t, os.WriteFile(path, []byte(body), 0600))
-	fmt.Fprintf(config, `
-[[inbound]]
-tag = "wave-forward"
-type = "udp"
-listen = "%s"
-target = "%s"
-`, public.LocalAddr(), backend.LocalAddr())
-	must(t, backend.Close())
-	startNode(t, binary, path)
-	return public
-}
-
-func testWaveHandoff(t *testing.T, addr string, roots *x509.CertPool) {
-	t.Helper()
-	transport := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "localhost"}}
-	defer transport.Close()
-	client := http.Client{Transport: transport, Timeout: 10 * time.Second}
-	for _, test := range []struct {
-		password string
-		status   int
-	}{{"incorrect", 404}, {"test-password", 233}} {
-		req, err := http.NewRequest("POST", "https://"+addr+"/auth", nil)
-		must(t, err)
-		req.Host = "hysteria"
-		req.Header.Set("Hysteria-Auth", test.password)
-		resp, err := client.Do(req)
-		must(t, err)
-		_, err = io.Copy(io.Discard, resp.Body)
-		resp.Body.Close()
-		must(t, err)
-		if resp.ProtoMajor != 3 || resp.StatusCode != test.status || (test.status == 233 && resp.Header.Get("Hysteria-UDP") != "true") {
-			t.Fatalf("WAVE handoff: got %s %s with UDP %q, want HTTP/3 %d", resp.Proto, resp.Status, resp.Header.Get("Hysteria-UDP"), test.status)
-		}
-	}
-}
-
-func TestWebGateway(t *testing.T) {
-	binary := os.Getenv("TAUEDGE_BIN")
-	if binary == "" {
-		t.Skip("set TAUEDGE_BIN to test the Gateway")
-	}
 	certs, err := filepath.Abs("../../examples/tls")
 	must(t, err)
 	pem, key, ca := filepath.Join(certs, "example.pem"), filepath.Join(certs, "example.key"), filepath.Join(certs, "example-ca.pem")
@@ -128,6 +65,200 @@ func TestWebGateway(t *testing.T) {
 	if !roots.AppendCertsFromPEM(trusted) {
 		t.Fatal("test CA")
 	}
+	return pem, key, ca, roots
+}
+
+// EDGE forwards one public UDP socket to WAVE. WAVE owns QUIC and sends only
+// ordinary website requests back to the private TCP listener in the same EDGE.
+func TestWaveSharedHTTP3(t *testing.T) {
+	edge, wave := os.Getenv("TAUEDGE_BIN"), os.Getenv("TAUWAVE_BIN")
+	if edge == "" || wave == "" {
+		t.Skip("set TAUEDGE_BIN and TAUWAVE_BIN to test a shared UDP socket")
+	}
+	pem, key, _, roots := testCertificates(t)
+	dir := t.TempDir()
+	site, err := net.Listen("tcp4", "127.0.0.1:0")
+	must(t, err)
+	defer site.Close()
+	backend, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	must(t, err)
+	defer backend.Close()
+	public, err := net.ListenPacket("udp4", "127.0.0.1:0")
+	must(t, err)
+	defer public.Close()
+	path := filepath.Join(dir, "wave.toml")
+	writeWave := func(settings string) {
+		t.Helper()
+		body := fmt.Sprintf(`[node]
+id = "access"
+services = ["proxy"]
+[[inbound]]
+tag = "quic"
+type = "hysteria2"
+listen = "%s/udp"
+users = [{name="test",password="test-password"}]
+%s
+[inbound.tls]
+certificate_path = %q
+key_path = %q
+[[outbound]]
+tag = "direct"
+type = "direct"
+`, backend.LocalAddr(), settings, pem, key)
+		must(t, os.WriteFile(path, []byte(body), 0600))
+	}
+	gateway := fmt.Sprintf("http3_gateway = %q", site.Addr().String())
+	for _, settings := range []string{
+		`http3_gateway = "localhost:8080"`,
+		`http3_gateway = "192.0.2.1:80"`,
+		`http3_gateway = "[2001:db8::1]:80"`,
+		`http3_gateway = "127.0.0.1:0"`,
+		`http3_gateway = "127.0.0.1:80/tcp"`,
+		`http3_gateway = "http://127.0.0.1:80/path"`,
+		gateway + "\n" + `obfs = {type="salamander",password="test"}`,
+		gateway + "\n" + `masquerade = {type="string", content="invalid"}`,
+		gateway + "\n" + `realm = {}`,
+		gateway + "\n" + `files = {root="www"}`,
+	} {
+		writeWave(settings)
+		if out, err := exec.Command(wave, "check", "-c", path).CombinedOutput(); err == nil || !strings.Contains(string(out), "http3_gateway") {
+			t.Fatalf("expected http3_gateway validation error for %q: %v %s", settings, err, out)
+		}
+	}
+	writeWave(`http3_gateway = "[::1]:8080"`)
+	if out, err := exec.Command(wave, "check", "-c", path).CombinedOutput(); err != nil {
+		t.Fatalf("IPv6 loopback: %v %s", err, out)
+	}
+	// The catch-all origin makes any misrouted /auth visible, even when EDGE
+	// would otherwise have returned the same 404 as TIDE.
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, err := io.ReadAll(r.Body)
+		if err != nil || r.URL.Path == "/auth" || r.Header.Get("Authorization") != "app-token" {
+			t.Errorf("unexpected request at HTTP origin: %s %s (%v)", r.Method, r.URL.Path, err)
+			w.WriteHeader(400)
+			return
+		}
+		for _, fields := range []http.Header{r.Header, r.Trailer} {
+			for name := range fields {
+				n := strings.ReplaceAll(strings.ToLower(name), "_", "-")
+				if strings.HasPrefix(n, "hysteria-") || strings.HasPrefix(n, "x-forwarded-") || n == "forwarded" || n == "x-real-ip" {
+					t.Errorf("leaked field %q", name)
+				}
+			}
+		}
+		w.Header().Set("Hysteria-UDP", "spoofed")
+		fmt.Fprintf(w, "%s %s %s", r.Method, r.RequestURI, b)
+	}))
+	defer origin.Close()
+	must(t, os.Mkdir(filepath.Join(dir, "www"), 0700))
+	must(t, os.WriteFile(filepath.Join(dir, "www", "index.html"), []byte("shared site"), 0600))
+	node := fmt.Sprintf(`[node]
+id = "publish"
+services = ["gateway"]
+[[inbound]]
+tag = "wave-forward"
+type = "udp"
+listen = "%s"
+target = "%s"
+[[inbound]]
+tag = "web"
+type = "reverse_proxy"
+listen = "%s"
+target = %q
+[[inbound.routes]]
+host = "site.example"
+files = {root="www"}
+`, public.LocalAddr(), backend.LocalAddr(), site.Addr(), origin.URL)
+	edgePath := filepath.Join(dir, "edge.toml")
+	must(t, os.WriteFile(edgePath, []byte(node), 0600))
+	writeWave(gateway)
+	logs, err := os.Create(filepath.Join(dir, "wave.log"))
+	must(t, err)
+	t.Cleanup(func() { logs.Close() })
+	waitLog := func(event string) {
+		t.Helper()
+		for deadline := time.Now().Add(6 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			text, err := os.ReadFile(logs.Name())
+			must(t, err)
+			if strings.Contains(string(text), event) {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("waiting for %q: %s", event, text)
+			}
+		}
+	}
+	must(t, backend.Close())
+	startNode(t, wave, path, logs)
+	waitLog("quic: hysteria2 inbound listening")
+	must(t, public.Close())
+	must(t, site.Close())
+	startNode(t, edge, edgePath, logs)
+	waitLog("web: reverse_proxy inbound listening")
+	newClient := func() *http.Client {
+		transport := &http3.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "localhost"}}
+		t.Cleanup(func() { transport.Close() })
+		return &http.Client{Transport: transport, Timeout: 8 * time.Second}
+	}
+	client := newClient()
+	request := func(host, method, target, auth string, status int, want string) {
+		t.Helper()
+		req, err := http.NewRequest(method, "https://"+public.LocalAddr().String()+target, strings.NewReader("body"))
+		must(t, err)
+		req.Host = host
+		req.Header.Set("Hysteria-Auth", auth)
+		req.Header.Set("Hysteria_CC_RX", "spoofed")
+		req.Header.Set("Forwarded", "for=spoofed")
+		req.Header.Set("X_Forwarded_For", "spoofed")
+		req.Header.Set("X-Real-IP", "spoofed")
+		req.Header.Set("Authorization", "app-token")
+		if method == "POST" && strings.HasPrefix(target, "/echo") {
+			req.Trailer = http.Header{"Hysteria-Auth": {"discard"}, "X-Forwarded-For": {"spoofed"}}
+		}
+		resp, err := client.Do(req)
+		must(t, err)
+		defer resp.Body.Close()
+		b, err := io.ReadAll(resp.Body)
+		must(t, err)
+		udp := ""
+		if status == 233 {
+			udp = "true"
+		}
+		if resp.ProtoMajor != 3 || resp.StatusCode != status || resp.Header.Get("Hysteria-UDP") != udp || (want != "" && string(b) != want) {
+			t.Fatalf("%s %s: got %s %s %q %v, want HTTP/3 %d %q", method, target, resp.Proto, resp.Status, b, resp.Header, status, want)
+		}
+	}
+	reload := func(settings, event string) {
+		t.Helper()
+		writeWave(settings)
+		waitLog(event)
+	}
+	// The same HTTP/3 session remains usable after unsuccessful logins.
+	request("hysteria", "POST", "/auth", "incorrect", 404, "")
+	request("other.example", "POST", "/auth?q=1", "test-password", 404, "")
+	request("site.example", "GET", "/?q=1", "discard", 200, "shared site")
+	request("other.example", "POST", "/echo?x=2", "discard", 200, "POST /echo?x=2 body")
+	reload(`http3_gateway = "192.0.2.1:80"`, "configuration reload rejected")
+	request("site.example", "GET", "/", "discard", 200, "shared site")
+	request("hysteria", "POST", "/auth", "test-password", 233, "")
+
+	// Bypass the second header filter in EDGE so WAVE must scrub the request by itself.
+	reload(fmt.Sprintf("http3_gateway = %q", origin.Listener.Addr().String()), "configuration applied (generation 2)")
+	client = newClient()
+	request("site.example", "POST", "/echo?x=3", "discard", 200, "POST /echo?x=3 body")
+	request("hysteria", "POST", "/auth", "incorrect", 404, "")
+	reload("", "configuration applied (generation 3)")
+	client = newClient()
+	request("site.example", "GET", "/", "discard", 404, "")
+	request("hysteria", "POST", "/auth", "test-password", 233, "")
+}
+
+func TestWebGateway(t *testing.T) {
+	binary := os.Getenv("TAUEDGE_BIN")
+	if binary == "" {
+		t.Skip("set TAUEDGE_BIN to test the Gateway")
+	}
+	pem, key, ca, roots := testCertificates(t)
 	pair, err := tls.LoadX509KeyPair(pem, key)
 	must(t, err)
 	// Two independent barriers prove that the first bytes cross the gateway before EOF.
@@ -218,10 +349,6 @@ func TestWebGateway(t *testing.T) {
 	must(t, err)
 	var config strings.Builder
 	config.WriteString("[node]\nid=\"publish\"\nservices=[\"gateway\"]\n")
-	var handoff net.PacketConn
-	if wave := os.Getenv("TAUWAVE_BIN"); wave != "" {
-		handoff = waveHandoff(t, dir, wave, pem, key, &config)
-	}
 	for _, network := range []string{"tcp", "udp"} {
 		advertise := ""
 		if network == "tcp" {
@@ -282,10 +409,7 @@ action = "reject"
 	clear.Close()
 	probe.Close()
 	socket.Close()
-	if handoff != nil {
-		must(t, handoff.Close())
-	}
-	done := startNode(t, binary, filepath.Join(dir, "node.toml"))
+	done := startNode(t, binary, filepath.Join(dir, "node.toml"), os.Stderr)
 	for deadline := time.Now().Add(10 * time.Second); ; {
 		c, err := net.DialTimeout("tcp", addr, 50*time.Millisecond)
 		if err == nil {
@@ -395,10 +519,6 @@ action = "reject"
 					multiplexedAddr = first.Header.Get("X-Origin-Connection")
 				}
 				request(t, "GET", path, 403, "", "Host", "blocked.example")
-			}
-			if handoff != nil && version == 3 {
-				t.Run("wave-handoff", func(t *testing.T) { testWaveHandoff(t, handoff.LocalAddr().String(), roots) })
-				request(t, "GET", "/", 200, "home")
 			}
 			for _, prefix := range []string{"one", "two", "three"} {
 				t.Run("stream-"+prefix, func(t *testing.T) {

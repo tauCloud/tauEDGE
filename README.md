@@ -1,6 +1,6 @@
 # tauEDGE
 
-**[0.1.0-alpha.4](RELEASE_NOTES.md)** is a preview for testing. Start with the loopback [gateway example](examples/gateway.toml).
+**[0.1.0-alpha.5](RELEASE_NOTES.md)** is a preview for testing. Start with the loopback [gateway example](examples/gateway.toml).
 Configuration and APIs may change. The included sample credentials are public. Replace them before using
 any listener outside a private test environment. Native OS IKEv2 client compatibility is still under test.
 
@@ -8,15 +8,16 @@ tauEDGE is a distributed edge gateway and content server. A node can serve its o
 UDP traffic and publish selected services from authenticated peers. Use standalone [WAVE](https://github.com/tauCloud/tauWAVE) for proxy and VPN access and [PORT](https://github.com/tauCloud/tauPORT) for reverse tunnels.
 Built with C++23, xmake and [PACE 1.3.4](https://github.com/TabNahida/PACE/releases/tag/v1.3.4).
 
-**Alpha 4 changes the default.** The desktop downloads and the default source build run the gateway.
+**Independent services.** The desktop downloads and the default source build run the gateway.
 Use `tauedge --features` to inspect a binary. A standard build prints `tauedge gateway`. Use
 [direct HTTPS or mutual TLS](docs/DISTRIBUTION.md#节点直连) between sites. Independent
 [tauWAVE](https://github.com/tauCloud/tauWAVE) and [tauPORT](https://github.com/tauCloud/tauPORT)
 processes can run behind the gateway. Split combined configurations before upgrading. See the
 [migration guide](docs/COMPONENTS.md) and [separate site and proxy listeners](docs/WEB.md#网站与独立代理).
-HTTP/3 and Hysteria 2 need different UDP ports or addresses. The [three-node example](docs/DISTRIBUTION.md)
-uses independent PORT processes for origins that dial out. Switch the gateway route explicitly when changing origins.
-PORT's in-memory directory and per-object cache invalidations do not cross the process boundary.
+WAVE can handle HTTP/3 and Hysteria 2 on one UDP port and forward web traffic to EDGE.
+The [three-node example](docs/DISTRIBUTION.md) uses PORT for origins that dial out. Enable
+[signed directory updates](docs/DISTRIBUTION.md#签名目录与自动选源) for automatic failover and cache invalidation.
+See [node permissions](docs/NODE_ACCESS.md) for trust boundaries and revocation behavior.
 
 **Access services.** [VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
 the same account across nodes, including sites with different IPv4 subnets. With the directory enabled,
@@ -31,7 +32,7 @@ See [named routing tables](docs/CONTROL.md#账号与子路由表) for lookup and
 WAVE includes [device registration and sing-box subscriptions](docs/ENROLLMENT.md)
 for multiple account-isolated networks. Run `tauwave enroll` for the available actions.
 See [Linux VPN outbounds and dynamic VNet](docs/NETWORKS.md) for routing through system WireGuard or XFRM links,
-temporary account addresses and a single WireGuard access network. See the [gateway](examples/site-and-gateway.toml) and [WAVE](examples/site-wave.toml) configurations for sharing TCP by SNI.
+temporary account addresses and a single WireGuard access network. See the [gateway](examples/site-and-gateway.toml) and [WAVE](examples/site-wave.toml) configurations for sharing TCP by SNI and UDP via WAVE.
 The experimental [IKEv2 responder](docs/IPSEC.md) authenticates paired devices with PSK, pinned
 certificates, EAP-TLS 1.3 or optional EAP-MSCHAPv2. It supports MOBIKE address updates, active
 DPD and IKE and Child SA rekeying by either peer. See the [two-device loopback example](examples/ikev2.toml).
@@ -82,7 +83,7 @@ its original ledger using the matching unused receipt.
 [The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Use the [AnyTLS client example](examples/gateway-anytls.toml) only with `--tide=y`.
 
-The [component lock](deps/0.1.0-alpha.2.1.lock) selects source packages from
+The [component lock](deps/0.1.0-alpha.3.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
 A gateway can forward to standalone services while serving Web traffic.

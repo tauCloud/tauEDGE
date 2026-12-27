@@ -131,6 +131,7 @@ struct request_policy
     std::optional<http_origin> origin;
     // The incoming request may have been moved or destroyed by the time the response finishes.
     std::string origin_path;
+    directory_entry::pointer entry;
     std::optional<std::chrono::steady_clock::time_point> started{};
     bool completed = false;
     bool failed = false;
@@ -139,7 +140,7 @@ struct request_policy
 
     bool current() const
     {
-        return !origin || handler.origin_current(*origin, origin_path);
+        return !origin || (entry ? entry->current(*origin, origin_path) : handler.origin_current(*origin, origin_path));
     }
 
     ~request_policy()
@@ -159,7 +160,7 @@ struct request_policy
         }
         if (origin)
         {
-            handler.origin_finished(*origin, us, success);
+            entry ? entry->finish(*origin, us, success) : handler.origin_finished(*origin, us, success);
         }
     }
 
@@ -268,7 +269,7 @@ struct request_policy
         }
         // Multiple requests can select the same origin before their request bodies end.
         // Reserve the slot again at admission; a cache hit consumes no upstream capacity.
-        if (origin && !handler.origin_started(*origin))
+        if (origin && !(entry ? entry->start(*origin) : handler.origin_started(*origin)))
         {
             route.rejection = pace::http::text("Origin busy\n", 503);
             co_return route;
@@ -437,6 +438,16 @@ void http_publisher::publish(reverse_proxy_options options) noexcept
     {
         retain(options.routes[i].destination, options_.routes[i].destination);
     }
+    // Retire outstanding requests before publishing new grants. Carry version
+    // watermarks and admission counters across a reload only for identical grants.
+    for (const auto& [tag, prior] : options_.subscriptions)
+    {
+        prior->retire();
+        if (auto next = options.subscriptions.find(tag); next != options.subscriptions.end())
+        {
+            next->second->inherit(*prior);
+        }
+    }
     options_ = std::move(options);
 }
 
@@ -545,7 +556,9 @@ pace::task<void> http_publisher::dispatch(
     {
         // Re-evaluate membership on every request, even on a warm downstream connection.
         // Once selected, never replay a failed request to another origin.
-        origin = handler_.select_origin(backend->tags, *path);
+        origin = backend->directory.empty()
+                     ? handler_.select_origin(backend->tags, *path)
+                     : directory_entry::select(backend->directory, *path, handler_.local_region());
         const auto selected =
             origin ? std::ranges::find(backend->tunnels, origin->tag, &tunnel_origin::tag) : backend->tunnels.end();
         if (selected == backend->tunnels.end())
@@ -592,7 +605,8 @@ pace::task<void> http_publisher::dispatch(
         options_.max_request_bytes,
         limit,
         origin,
-        origin ? std::string(*path) : std::string{}
+        origin ? std::string(*path) : std::string{},
+        backend->directory.empty() ? nullptr : options_.subscriptions.at(origin->tag)
     };
     auto cache = backend->cache;
     const bool eligible = cache && asset_exchange::eligible(request);

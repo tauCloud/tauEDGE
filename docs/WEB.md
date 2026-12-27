@@ -44,7 +44,7 @@ curl -4 --http3-only --cacert examples/tls/example-ca.pem https://localhost:1844
 | 明文 HTTP/1.1 | TCP 监听，省略 `[inbound.tls]` |
 | 明文 HTTP/2 | TCP 监听，设置 `h2c = true` 并省略 `[inbound.tls]`，只接收直接发送 HTTP/2 前言的客户端 |
 | HTTPS | TCP 监听，设置证书和私钥。默认 ALPN 为 `["h2", "http/1.1"]`，可以只保留其中一种 |
-| HTTP/3 | 单独的 UDP 监听，设置证书和私钥。使用 `listen = "0.0.0.0:443/udp"` 或指定 `alpn = ["h3"]` |
+| HTTP/3 | EDGE 直接终止 QUIC 时，为 UDP 监听设置证书和私钥，使用 `listen = "0.0.0.0:443/udp"` 或指定 `alpn = ["h3"]`。与 Hysteria 2 共享端口时使用下面的 WAVE 配置 |
 
 HTTPS 入口的 `http3_port = 443` 让客户端通过 `Alt-Svc` 发现相同主机的 HTTP/3 服务，有效期一小时。这里填客户端可以访问的 UDP 端口。这个选项只生成响应头，UDP 入口需单独配置。对同一个网站，两个入口的路由、证书和访问策略应保持一致。上游的 `Alt-Svc` 会被移除。
 
@@ -52,15 +52,32 @@ TCP 443 仍可在 Gateway 前置 `tls_passthrough` 后按 SNI 区分站点与代
 
 ## 网站与独立代理
 
-分别启动 [WAVE](../examples/site-wave.toml) 和 [EDGE](../examples/site-and-gateway.toml)，准备好本机 8080 上的站点。示例仅用于回环，部署前更换域名、证书与凭据。
+使用 [WAVE](../examples/site-wave.toml) 0.1.0-alpha.3 或更高版本和独立的 [EDGE](../examples/site-and-gateway.toml)。示例在同一台主机上使用 TCP 和 UDP 的 **18443** 端口。先停止上面的双监听示例，再从仓库根目录打开三个终端，分别运行以下命令。已有本机 8080 站点时省略第一条。
 
 ```sh
+python3 -m http.server 8080 --bind 127.0.0.1 --directory examples/www
 tauwave run -c examples/site-wave.toml
-# 另一个终端
 tauedge run -c examples/site-and-gateway.toml
 ```
 
-EDGE 在 TCP 18443 按 SNI 分发，`localhost` 交给本站 HTTPS，`proxy.example.org` 交给 WAVE AnyTLS。HTTP/3 使用 UDP 18443。Hysteria 2 使用 UDP 18446，报文由网关转发到 WAVE 的 UDP 18447。Alpha 3 合并进程的 QUIC 会话交接不跨进程，升级时请调整 Hysteria 2 客户端端口或使用不同的 IP。
+| 客户端入口 | 分发方式 | 后续连接 |
+| --- | --- | --- |
+| TCP 18443，HTTPS | EDGE 根据 SNI `localhost` 转给自身 TCP 18444 | HTTP/1.1 或 HTTP/2 终止后回源 8080，`Alt-Svc` 公告 UDP 18443 |
+| TCP 18443，AnyTLS | EDGE 根据 SNI `proxy.example.org` 透传到 WAVE TCP 18445 | WAVE 验证用户并按代理策略转发 |
+| UDP 18443，HTTP/3 | EDGE 原样转发到 WAVE UDP 18447，由 WAVE 终止 QUIC | WAVE 通过 `http3_gateway = "127.0.0.1:18446"` 把网站请求交给 EDGE 的明文 HTTP 监听，再回源 8080 |
+| UDP 18443，Hysteria 2 | 与 HTTP/3 使用同一个 UDP 套接字和证书 | WAVE 保留所有 Host 上的 `POST /auth`，认证成功后接管这条连接，失败返回 404，网站收不到认证请求 |
+
+示例的两个网站监听都只接受 `localhost`，其他 Host 返回 404。可重复上面的三条 curl 命令验证网站。使用 `--http3-only` 能避免客户端自动退回 TCP。即使 WAVE 停止，TCP 网站仍然可用，此时 HTTP/3 和代理不可用。
+
+**证书和访问边界**。示例证书可验证 `localhost`，不覆盖 `proxy.example.org`。测试 AnyTLS 时请为该域名单独配置可信证书和对应私钥，客户端拨号到 `127.0.0.1:18443`，设置相应的 SNI。不要关闭证书验证。正式部署时更换全部示例凭据、证书和域名，同时更新两处网站 Host 路由。
+
+`http3_gateway` 默认关闭。它只接受 `127.0.0.1:端口` 或 `[::1]:端口`，端口必须非零。这个 HTTP 入口只应发布公开网站，不能指向管理接口。WAVE 可读取网站明文，会保留 Host、路径、查询串及应用认证信息，过滤 Hysteria 凭据和常见的伪造转发头。EDGE 看到的是回环连接。更换或删除目标会重启对应的 QUIC 监听，现有客户端需重连。无效配置重载保留原设置。需要网站处理 `POST /auth`、使用 `obfs`、`realm` 或 `masquerade` 时，请将 HTTP/3 和 Hysteria 2 分开监听。更多限制见[共享 QUIC 入口](NODE_ACCESS.md#共享-quic-入口)。
+
+[回环测试脚本](../scripts/e2e_site_gateway.py)使用两份示例、临时端口和 OpenSSL 生成的独立 AnyTLS 测试证书，并发验证网站和代理。系统 curl 缺少 HTTP/3 时，用 `CURL_BIN` 指定支持该协议的可执行文件，或运行[独立的 Go 联调测试](../scripts/h3check/gateway_test.go)。
+
+```sh
+python3 -I scripts/e2e_site_gateway.py /path/to/tauedge /path/to/tauwave
+```
 
 ## 文件发布规则
 
@@ -95,7 +112,7 @@ TLS 回源验证服务器证书和目标主机名，默认使用系统信任根�
 
 ## 多节点分发和公开资源缓存
 
-默认网关的每个 `[[inbound.routes]]` 使用 `files` 发布本地目录，或用 `target` 指定回源地址。通过独立 tauPORT 回源时，将 `target` 设为本机 `tauport-server` 的回环地址和端口。网关不读取 PORT 的内存目录，也不接受 `tunnels = [...]`。未命中缓存且回源不可用时返回 502。部署和切换过程见[多节点站点分发](DISTRIBUTION.md)。
+在 `[[inbound.routes]]` 中选择 `files` 发布静态目录、`target` 指定固定回源地址，或使用 [`origins` 读取 PORT 签名目录](DISTRIBUTION.md#签名目录与自动选源)。固定目标回源失败时通常返回 502。目录路由每次请求先选源，所有候选不可用时返回 503。两种模式都不需要在网关中编译 PORT。
 
 ```toml
 [[inbound.routes]]
@@ -106,7 +123,7 @@ cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
 
 - 默认关闭。HTTP 回源路由设置 `cache.max_bytes` 开启，每条路由最多 256 MiB、1024 项。单个对象默认 256 KiB，最多 4 MiB 且不能大于预算。过期时间默认 60 秒，可设 1 至 86400 秒。并发填充另留一份同等大小的正文预算，超过时仅转发。缓存预算不等于进程内存上限。
 - 只对公开、内容稳定的文件启用。无查询、无正文的普通 GET 可以命中，带 Cookie、Authorization、Range、条件头、自定义头、Cache-Control 或升级请求的流量绕过。只接收完整的 200 响应，要求源站明确返回 `Cache-Control: public, max-age=N`。不接受额外缓存指令、Vary、Set-Cookie、Age、压缩编码、尾部字段或部分内容。沿用源站新鲜期并受本地时限约束，命中时发送 Age。路径建议使用内容版本。
-- 先按当前策略授权，拒绝时不访问缓存。路由无法稳定复用时直接按正常转发流程处理，例如有动态出站选择器或会话限制。缓存仅在同一站点路由、配置代际、出站、服务标签、Host 和请求目标之间共享。未命中时继续流式转发，成功完成后才写入缓存。独立 [PORT 目录](DISTRIBUTION.md#节点目录与灰度切换)的版本变更和撤销不会使已缓存的公开响应失效。需要立即生效的变更可使用带版本的资源路径。
+- 先按当前策略授权，拒绝时不访问缓存。路由无法稳定复用时直接按正常转发流程处理，例如有动态出站选择器或会话限制。缓存仅在同一站点路由、配置代际、出站、服务标签、Host 和请求目标之间共享。未命中时继续流式转发，成功完成后才写入缓存。签名目录路由还会检查注册、站点和对象版本。固定目标没有目录版本信息，可使用带版本的资源路径。
 - 网关通过 PACE 高层反代转发请求，并在每次查询缓存前应用当前的路由和授权策略。
 
 ## 回源连接池

@@ -5,6 +5,7 @@
 #include <pace/net/tcp.hpp>
 
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -14,6 +15,7 @@
 #include <edge/core/inbound.hpp>
 #include <edge/core/outbound.hpp>
 #include <edge/core/site.hpp>
+#include <edge/services/gateway/directory.hpp>
 
 namespace tau::edge::services::gateway
 {
@@ -39,6 +41,7 @@ struct http_destination
     /// Built during prepare(), so dispatch can offer an immutable candidate list without allocation.
     std::vector<std::string> tags{};
     mutable std::string last_tunnel{};
+    std::vector<directory_entry::pointer> directory{};
 };
 
 struct http_route
@@ -69,6 +72,7 @@ struct reverse_proxy_options
     std::string alt_svc;
     std::optional<std::size_t> max_request_bytes;
     std::optional<std::size_t> max_response_bytes;
+    std::map<std::string, directory_entry::pointer> subscriptions{};
 };
 
 /// Validate backend addresses and normalize and order routes before publishing a replacement.

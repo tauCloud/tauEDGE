@@ -103,7 +103,35 @@ services::gateway::reverse_proxy_options make_web_options(const config::inbound_
         for (const auto& route : *settings.routes)
         {
             services::gateway::http_destination destination;
-            if (route.tunnels)
+            if (route.origins)
+            {
+                for (const auto& item : *route.origins)
+                {
+                    services::gateway::origin_grant grant{
+                        item.tag,
+                        item.node,
+                        item.peer,
+                        item.account,
+                        item.site,
+                        item.target,
+                        item.file,
+                        item.key_file,
+                        gateway_target(item.target)
+                    };
+                    auto& entry = options.subscriptions[item.tag];
+                    if (!entry)
+                    {
+                        entry = std::make_shared<services::gateway::directory_entry>(std::move(grant));
+                    }
+                    else if (grant != entry->grant())
+                    {
+                        throw std::invalid_argument("conflicting directory grants for one tag");
+                    }
+                    destination.directory.push_back(entry);
+                    destination.tunnels.push_back({item.tag});
+                }
+            }
+            else if (route.tunnels)
             {
                 for (const auto& tag : *route.tunnels)
                 {

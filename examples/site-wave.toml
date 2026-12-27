@@ -1,4 +1,5 @@
-# Run with tauwave alongside site-and-gateway.toml. Replace all example credentials.
+# Run with tauwave 0.1.0-alpha.3 or later alongside site-and-gateway.toml.
+# Loopback only. Replace the example credentials and test certificates.
 [node]
 id = "site-wave"
 services = ["proxy"]
@@ -10,7 +11,7 @@ listen = "127.0.0.1:18445"
 users = [{name = "alice", password = "change-me-tcp"}]
 
 [inbound.tls]
-# Use a certificate covering proxy.example.org in a deployment.
+# The sample certificate covers localhost. Supply a separate certificate for proxy.example.org.
 certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
 
@@ -19,8 +20,11 @@ tag = "quic"
 type = "hysteria2"
 listen = "127.0.0.1:18447/udp"
 users = [{name = "alice", password = "change-me-udp"}]
+# Keep POST /auth here. Forward ordinary HTTP/3 to EDGE's public site over local HTTP.
+http3_gateway = "127.0.0.1:18446"
 
 [inbound.tls]
+# WAVE terminates HTTP/3 and must also present the website certificate.
 certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
 

@@ -105,7 +105,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 1e063f0cdacbc70060a5c29b267683ce62e25a93
+          ref: 9dec5e70519e4a7a06bad4edc75115546514ca53
           path: registry
           persist-credentials: false
       - name: Install and run the tauFIN consumer
@@ -159,13 +159,14 @@ jobs:
           python3 -I scripts/e2e_management.py "$binary"
           python3 -I scripts/e2e_tunnel.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client --registrations 10
           python3 -I scripts/e2e_distribution.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client
-      - name: Separate PORT leases and explicit gateway route cutover
+      - name: PORT leases, signed directory, failover and explicit gateway cutover
         if: runner.os != 'Windows'
         timeout-minutes: 2
         run: |
           binary=build-services/bin/tauwave
           test -n "$binary"
           python3 -I -B scripts/e2e_directory.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client
+          python3 -I -B scripts/e2e_signed_directory.py build-services/bin/tauedge --server build-services/bin/tauport-server --client build-services/bin/tauport-client
       - name: Ledger ENOSPC recovery on an isolated 1 MiB tmpfs
         if: runner.os == 'Linux'
         timeout-minutes: 2
@@ -711,7 +712,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 1e063f0cdacbc70060a5c29b267683ce62e25a93
+          ref: 9dec5e70519e4a7a06bad4edc75115546514ca53
           path: registry
           persist-credentials: false
       - name: Build and test in a FreeBSD VM
@@ -779,7 +780,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 1e063f0cdacbc70060a5c29b267683ce62e25a93
+          ref: 9dec5e70519e4a7a06bad4edc75115546514ca53
           path: registry
           persist-credentials: false
       - name: Install and run the tauFIN consumer

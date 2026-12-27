@@ -1,6 +1,8 @@
 # 设备注册和专属订阅
 
-完整版 CLI 的 `tauedge enroll` 是独立的注册服务。它使用单独的 JSON 设置和状态文件，可以与 Gateway、代理或 VPN 分开部署。从 Alpha 2 起，完整版发布包已包含该命令。Gateway 精简版仍然可以给注册服务做 HTTPS 反代。
+由 `tauwave enroll` 管理账号邀请、设备注册和订阅。注册服务使用独立的 JSON 设置和状态文件，VPN 节点通过 `tauwave run` 加载导出的设备公钥表。需要 HTTPS 时，可在注册服务所在主机另启 `tauedge` 做反向代理。三个进程职责不同，网关无需读取注册库、设备私钥或邀请令牌文件。
+
+从旧版合并部署迁移时，先备份设置、模板、状态库与已部署的公钥表，保留原有的路径关系和网络顺序。使用 `tauwave enroll list settings.json` 核对设备清单。下文的 `init` 只用于首次创建注册库。
 
 ## 用户怎么用
 
@@ -20,7 +22,7 @@
 
 ## 管理员准备
 
-1. 参照 [WireGuard 密钥准备](WIREGUARD.md#准备密钥) 在每台 VPN 节点上分别生成服务器密钥。只把公钥交给注册服务。每个 VNet 对应一个 tauEDGE WireGuard 响应端。
+1. 在每个 VPN 节点用 `tauwave generate wireguard-keypair` 独立生成密钥，按 [WireGuard 密钥准备](WIREGUARD.md#准备密钥) 分别保存私钥和公钥。只把公钥交给注册服务。每个 VNet 对应一个 WAVE WireGuard 响应端。
 2. 在仓库外创建仅服务账号可读的目录。将 [settings.json](../examples/enrollment/settings.json) 和 [profile.json](../examples/enrollment/profile.json) 复制进去。示例域名、地址、公钥和代理凭据都必须替换。路径相对设置文件解析。
 3. 将 `public_url` 设为独立的 HTTPS 源地址，不带路径或末尾斜线。将每个网络的 `server`、`server_port` 和 `public_key` 设为该节点的公网地址、UDP 端口和公钥。首次部署建议使用数字 IP。每个网络使用不同的 RFC 1918 IPv4 /24，避开客户端已有路由和 TUN 地址段。可配置 1 到 8 个网络。
 4. 为每个账号指定自己的 sing-box JSON 模板路径。示例五个账号为演示共用一个模板，生产环境按账号拆分代理凭据。模板需包含非空的 `outbounds`，可以保留原来的三台代理、选择器、DNS 和路由。订阅不改变现有代理服务器的认证方式。不要把服务器端配置、管理员密钥或其他账号的凭据放进客户端模板。
@@ -32,13 +34,13 @@
 
 ### 初始化
 
-在设置文件所在目录执行以下命令。先将 `tauedge` 放入 PATH。
+在设置文件所在目录执行以下命令。先将 `tauwave` 放入 PATH。
 
 ```sh
 umask 077
-tauedge enroll init settings.json
-tauedge enroll peers settings.json east > east.peers
-tauedge enroll peers settings.json west > west.peers
+tauwave enroll init settings.json
+tauwave enroll peers settings.json east > east.peers
+tauwave enroll peers settings.json west > west.peers
 ```
 
 初始化为每个设备名额、每个网络分别生成随机密钥对。两个导出文件只包含账号、设备、地址和公钥。将它们分别交给对应的 VPN 节点。将对应片段放在该节点现有的 `[wireguard]` 之后，与它放在**同一个 TOML 文件**。不要把同一组名额重复追加。新建独立 VPN 节点可以使用以下开头。
@@ -55,22 +57,22 @@ mtu = 1400
 # 在此处放入 east.peers 内容
 ```
 
-保留其他静态设备时检查总数、设备 ID 和地址冲突。若已有 `[vnet]`，其地址池应容纳相应网络。执行 `tauedge check -c node.toml --addresses` 核对分配，再启动节点。首次增加设备名额会改变拓扑，已在运行的节点需要重启。日常注册只分配预留名额，无需重启或再次分发公钥表。
+保留其他静态设备时检查总数、设备 ID 和地址冲突。若已有 `[vnet]`，其地址池应容纳相应网络。执行 `tauwave check -c node.toml --addresses` 核对分配，再用 `tauwave run -c node.toml` 启动节点。首次增加设备名额会改变拓扑，已在运行的节点需要重启。日常注册只分配预留名额，无需重启或再次分发公钥表。
 
 ## 发布入口
 
 ```sh
-tauedge enroll links settings.json
-tauedge enroll serve settings.json
+tauwave enroll links settings.json
+tauwave enroll serve settings.json
 ```
 
-`links` 输出每账号一个保密 URL，只把对应的链接交给本人。`serve` 仅监听 127.0.0.1 和设置中的 TCP 端口。用 [Gateway 示例](../examples/enrollment/gateway.toml) 在同机终止 HTTPS。示例只监听回环地址，并使用公开测试证书。公网部署应更换为域名匹配、客户端信任的证书链和私钥，调整监听地址，确认反代目标端口和注册服务一致。只发布注册服务，不要公开本机管理 API。禁用访问路径、请求体和响应体日志以及上游缓存。
+`links` 输出每账号一个保密 URL，只把对应的链接交给本人。`serve` 仅监听 127.0.0.1 和设置中的 TCP 端口。在同机另一个终端切换到 EDGE 仓库根目录，用 `tauedge run -c examples/enrollment/gateway.toml` 启动 [HTTPS 入口](../examples/enrollment/gateway.toml)。示例只监听回环地址，并使用公开测试证书。公网部署应更换为域名匹配、客户端信任的证书链和私钥，调整监听地址，确认反代目标端口和注册服务一致。只发布注册服务，不要公开本机管理 API。禁用访问路径、请求体和响应体日志以及上游缓存。
 
 - `GET /join/<邀请令牌>` 显示表单。`POST` 提交表单中的 `claim`，同一次提交重试只返回原设备。再次打开注册链接会生成新的表单。名额用完返回 HTTP 409。指定 `Accept: application/json` 可获得 `device_id` 和 `subscription`。
 - `GET /sub/<设备令牌>` 获取当前客户端 JSON。每次读取最新模板，把私网路由放在既有规则前，添加 `tau-vnet-<标签>` 用户态端点。缺少 `inbounds` 时补一个 TUN，默认使用 172.31.255.1/30 并启用自动路由。自带入站的模板请自行配置 TUN。更换代理时原子替换模板即可，设备地址与密钥保持不变。设置文件中的服务端地址或公钥变更需重启注册服务。
-- `tauedge enroll list settings.json` 只列出已分配的设备及地址。注册表记录订阅分配，不跟踪实时在线状态。
-- `tauedge enroll rotate settings.json alice` 轮换该账号的邀请码，现有设备仍可刷新。用 `links` 获取新链接。
-- `tauedge enroll revoke settings.json alice device-11` 作废订阅和原邀请链接，并为该名额生成全新的密钥。**必须再次导出各网的公钥表，替换节点上的原片段并热重载**。确认每个节点日志中的 `WireGuard keys rotated`，旧密钥才会失效。若代理凭据已泄露，还需在相应代理服务中独立轮换。注册服务不会远程修改服务器。
+- `tauwave enroll list settings.json` 只列出已分配的设备及地址。注册表记录订阅分配，不跟踪实时在线状态。
+- `tauwave enroll rotate settings.json alice` 轮换该账号的邀请码，现有设备仍可刷新。用 `links` 获取新链接。
+- `tauwave enroll revoke settings.json alice device-11` 作废订阅和原邀请链接，并为该名额生成全新的密钥。**必须再次导出各网的公钥表，替换节点上的原片段并热重载**。确认每个节点日志中的 `WireGuard keys rotated`，旧密钥才会失效。若代理凭据已泄露，还需在相应代理服务中独立轮换。注册服务不会远程修改服务器。
 
 ## 状态保护和边界
 

@@ -1,14 +1,14 @@
 # 用 WireGuard 连接同一账号下的设备
 
-完整版 `tauedge` 可以作为 WireGuard UDP 响应端，在内存中把已认证的 IP 包转发给同一账号的另一台设备。节点可以按账号自动分配双栈地址，也可以将指定的局域网网段交给某台设备转发。节点无需创建系统 TUN 设备或修改主机路由，可以指定同账号设备转发选定网段，也可以按设备授权节点提供用户态 TCP、UDP 出口和代理分流。精简版 Gateway 未包含此服务。
+独立的 `tauwave` 可以作为 WireGuard UDP 响应端，在内存中把已认证的 IP 包转发给同一账号的另一台设备。节点可以按账号自动分配双栈地址，也可以将指定的局域网网段交给某台设备转发。节点无需创建系统 TUN 设备或修改主机路由，可以指定同账号设备转发选定网段，也可以按设备授权节点提供用户态 TCP、UDP 出口和代理分流。如需由 tauEDGE 提供公网入口，可将 UDP 转发到 WAVE 的监听地址。两者在同一台主机上时，请使用不同的监听地址或端口。
 
 ## 准备密钥
 
-节点和每台客户端各自生成一对密钥，互相交换公钥。完整版的 `tauedge generate wireguard-keypair` 输出两行，分别以 `PrivateKey:` 和 `PublicKey:` 开头。以下 POSIX 命令在新的配置目录中将节点密钥分开写入文件，避免把私钥打印到终端。
+节点和每台客户端各自生成一对密钥，互相交换公钥。`tauwave generate wireguard-keypair` 输出两行，分别以 `PrivateKey:` 和 `PublicKey:` 开头。以下 POSIX 命令在新的配置目录中将节点密钥分开写入文件，避免把私钥打印到终端。
 
 ```sh
 umask 077
-mkdir keys && tauedge generate wireguard-keypair | awk '
+mkdir keys && tauwave generate wireguard-keypair | awk '
   $1 == "PrivateKey:" { print $2 > "keys/server" }
   $1 == "PublicKey:"  { print $2 > "keys/server.pub" }
 '
@@ -52,8 +52,8 @@ allow = ["phone"]
 ```
 
 ```sh
-tauedge check -c node.toml
-tauedge run -c node.toml
+tauwave check -c node.toml
+tauwave run -c node.toml
 ```
 
 启动时查找 `WireGuard listening` 日志。监听地址必须用数字 IP，端口为 0 时系统会临时分配端口。声明 `node.services` 时须同时包含 `vpn` 和 `vnet`。`[wireguard]` 和所有 `[[wireguard.peers]]` 放在同一个文件，私钥和预共享密钥路径相对该文件解析。
@@ -85,10 +85,10 @@ per_account_ipv6_prefix = 64
 
 启用自动分配时至少需要一个池。IPv4 池可位于 `10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16` 或 `100.64.0.0/10`，IPv6 池可位于 `fd00::/8`。用网络地址加前缀长度表示池，主机位必须为零。每账号前缀长度默认分别为 24 和 64，范围分别为 8 至 30、8 至 126，且不能短于池的前缀。每台自动分配的设备从每个已配置的池取得一个地址。分配会跳过全零主机号和 IPv4 广播地址。账号前缀或主机地址耗尽时，配置检查失败。
 
-完整版可以在启动前导出实际分配结果。
+WAVE 可以在启动前导出实际分配结果。
 
 ```sh
-tauedge check -c node.toml --addresses
+tauwave check -c node.toml --addresses
 ```
 
 标准输出为按配置顺序排列的 JSON 数组。每项含 `account_id`、`device_id`、`address`、`subnets`，不含密钥。将分配结果写入客户端的 `Address` 和对方的 `AllowedIPs`。节点不会通过 WireGuard 握手给客户端下发地址。
@@ -102,16 +102,16 @@ tauedge check -c node.toml --addresses
 **首次启用**时先停止节点，保持设备清单和地址池不变。以下命令会按当前分配规则生成清单。核对客户端地址后再启动。
 
 ```sh
-tauedge leases -c node.toml --init
-tauedge check -c node.toml --addresses
-tauedge run -c node.toml
+tauwave leases -c node.toml --init
+tauwave check -c node.toml --addresses
+tauwave run -c node.toml
 ```
 
 **增删设备**时先停机并备份配置和租约清单，再编辑设备配置，执行以下命令。
 
 ```sh
-tauedge leases -c node.toml
-tauedge check -c node.toml --addresses
+tauwave leases -c node.toml
+tauwave check -c node.toml --addresses
 ```
 
 确认地址和授权后重新启动节点。刷新会先保留仍在使用的账号前缀和设备地址，再为新设备分配空位。身份由 `account_id` 和 `device_id` 共同确定。删除后成功刷新会释放该设备的租约，之后用同一 ID 重新加入也可能取得不同地址。向新设备分配已释放地址前，请移除旧客户端上的路由和授权。
@@ -169,19 +169,19 @@ PersistentKeepalive = 25
 
 两端建立握手后，从电脑向 `10.23.0.1` 或 `fd23::1` 发送 ping。若设备防火墙禁止 ICMP，可改用设备上已开启的应用服务验证。排查时先检查端口、双方公钥和预共享密钥，再检查 `AllowedIPs`、账号和双向 `allow`。节点丢弃伪造源地址、分片、含 IPv4 选项或常见 IPv6 扩展头的包。
 
-开发者可在 POSIX 环境中运行 [wireguard-go 互通测试](../scripts/wireguard-interop/wireguard_test.go)。它使用临时节点、回环 UDP 和内存 TUN，另有[密钥轮换](../scripts/wireguard-interop/reload_test.go)和[租约维护](../scripts/wireguard-interop/leases_test.go)用例。整套测试验证显式地址、自动分配结果、设备增删后保留地址、双栈子网转发、握手、MTU 边界、源地址校验与跨账号隔离、旧会话撤销与无效更新回退。将二进制路径换成已构建的完整版绝对路径。
+开发者可在 POSIX 环境中运行 [wireguard-go 互通测试](../scripts/wireguard-interop/wireguard_test.go)。它使用临时节点、回环 UDP 和内存 TUN，另有[密钥轮换](../scripts/wireguard-interop/reload_test.go)和[租约维护](../scripts/wireguard-interop/leases_test.go)用例。整套测试验证显式地址、自动分配结果、设备增删后保留地址、双栈子网转发、握手、MTU 边界、源地址校验与跨账号隔离、旧会话撤销与无效更新回退。测试使用的环境变量仍名为 `TAUEDGE_BIN`，请将它设为独立构建的 `tauwave` 绝对路径。
 
 ```sh
 cd scripts/wireguard-interop
-TAUEDGE_BIN=/absolute/path/to/tauedge go test -mod=readonly -count=1 -timeout 50s -v .
+TAUEDGE_BIN=/absolute/path/to/tauwave go test -mod=readonly -count=1 -timeout 50s -v .
 ```
 
 ## Linux 内核对端验收
 
-[内核互通脚本](../scripts/e2e_wireguard_kernel.py)需要 Linux 内核 WireGuard、IPv6、Python 3.12 或更高版本，以及 `iproute2`、`wireguard-tools`、`iputils-ping` 和 `util-linux`。请在允许创建网络命名空间的隔离测试机上使用可信的完整版构建，在仓库根目录执行。
+[内核互通脚本](../scripts/e2e_wireguard_kernel.py)需要 Linux 内核 WireGuard、IPv6、Python 3.12 或更高版本，以及 `iproute2`、`wireguard-tools`、`iputils-ping` 和 `util-linux`。请在允许创建网络命名空间的隔离测试机上使用可信的 WAVE 构建，在仓库根目录执行。
 
 ```sh
-sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py /absolute/path/to/tauedge
+sudo /usr/bin/python3 -I scripts/e2e_wireguard_kernel.py /absolute/path/to/tauwave
 ```
 
 脚本先创建只有回环接口的临时网络命名空间，再启动节点并创建两个内核 WireGuard 接口。两个接口分别移入单独的客户端空间，外层 UDP 留在最初的测试空间内。脚本只在客户端空间添加到对方的 IPv4 和 IPv6 主机路由，无需外网、系统转发或宿主机路由变更。

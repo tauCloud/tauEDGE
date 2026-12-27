@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <format>
 #include <map>
 #include <optional>
@@ -153,6 +154,37 @@ group_index check_groups(std::vector<problem>& out, const edge_config& config, b
     return groups;
 }
 
+bool public_path(const edge_config& config, const std::string& name)
+{
+    namespace fs = std::filesystem;
+    if (name.empty() || name.contains('\0'))
+    {
+        return true;
+    }
+    const auto exposed = [&](const std::optional<static_files_config>& files)
+    {
+        if (!files)
+        {
+            return false;
+        }
+        std::error_code error;
+        const auto relative = fs::relative(name, files->root, error);
+        return error || (!relative.empty() && *relative.begin() != "..");
+    };
+    return std::ranges::any_of(
+        config.inbound,
+        [&](const auto& listener)
+        {
+            return exposed(listener.files)
+                   || (listener.routes
+                       && std::ranges::any_of(
+                           *listener.routes,
+                           [&](const auto& route) { return exposed(route.files); }
+                       ));
+        }
+    );
+}
+
 void check_publishing(
     std::vector<problem>& out,
     const std::string& path,
@@ -218,7 +250,50 @@ void check_publishing(
     {
         const auto& route = (*inbound.routes)[i];
         const auto field = std::format("{}.routes[{}]", path, i);
-        if (route.tunnels)
+        if (route.origins)
+        {
+            const auto& entries = *route.origins;
+            const auto key = field + ".origins";
+            if (sni || route.files || route.tunnels || !route.target.empty() || entries.empty() || entries.size() > 16)
+            {
+                out.push_back({key, "expected 1 to 16 HTTP origins without target, files or tunnels"});
+                continue;
+            }
+            const auto label = [](std::string_view text)
+            {
+                return !text.empty() && text.size() <= 128
+                       && std::ranges::none_of(text, [](unsigned char c) { return c < 32 || c == 127; });
+            };
+            std::set<std::string> tags, paths;
+            for (const auto& entry : entries)
+            {
+                if (!label(entry.tag) || !label(entry.node) || !label(entry.peer) || !label(entry.site)
+                    || !label(entry.account) || entry.account != entries.front().account
+                    || entry.site != entries.front().site || !tags.insert(entry.tag).second)
+                {
+                    out.push_back({key, "require distinct grants and explicit identities for one account and site"});
+                }
+                if (public_path(config, entry.file) || public_path(config, entry.key_file)
+                    || !paths.insert(entry.file).second || entry.file == entry.key_file)
+                {
+                    out.push_back(
+                        {key, "provide distinct snapshot files and keep keys and snapshots outside public roots"}
+                    );
+                }
+                const auto address = parse_server(entry.target, std::nullopt);
+                if (!address
+                    || (entry.target != std::format("127.0.0.1:{}", address->port)
+                        && entry.target != std::format("[::1]:{}", address->port)))
+                {
+                    out.push_back({key, "expected a fixed 127.0.0.1:port or [::1]:port handoff"});
+                }
+                else
+                {
+                    check_backend(key + ".target", entry.target);
+                }
+            }
+        }
+        else if (route.tunnels)
         {
 #ifdef TAU_WITH_PORT
             const auto& tunnels = config.tunnel;
@@ -268,7 +343,7 @@ void check_publishing(
         if (route.cache)
         {
             const auto& cache = *route.cache;
-            if (sni || route.files || (route.target.empty() && !route.tunnels))
+            if (sni || route.files || (route.target.empty() && !route.tunnels && !route.origins))
             {
                 out.push_back({field + ".cache", "requires an HTTP origin target"});
             }

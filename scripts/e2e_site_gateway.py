@@ -1,9 +1,11 @@
-"""Serve HTTPS and forward AnyTLS and Hysteria 2 to a standalone WAVE on loopback."""
+"""Share one TCP/UDP port between standalone EDGE and WAVE using the site examples."""
 import argparse
 import concurrent.futures
 import contextlib
 import http.server
+import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import socket
@@ -41,6 +43,25 @@ def node(binary, config, port):
         yield
 
 
+def anytls_certificate(directory):
+    # The sample website certificate only covers localhost and loopback IPs. Give
+    # the AnyTLS test client its own trust anchor for the second SNI route.
+    config = directory / 'proxy.cnf'
+    config.write_text('''[req]
+distinguished_name=dn
+x509_extensions=server
+[dn]
+[server]
+subjectAltName=DNS:proxy.example.org
+extendedKeyUsage=serverAuth
+''', encoding='utf-8')
+    subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout',
+                    '-out', 'tls/proxy.key'], cwd=directory, check=True, timeout=10)
+    subprocess.run(['openssl', 'req', '-config', config, '-new', '-x509', '-key', 'tls/proxy.key',
+                    '-subj', '/CN=proxy.example.org', '-days', '1', '-sha256', '-out', 'tls/proxy.pem'],
+                   cwd=directory, check=True, timeout=10)
+
+
 def exercise(edge, wave, directory, origin):
     for binary, expected in ((edge, 'tauedge gateway'), (wave, 'tauwave wave tide tun')):
         features = subprocess.check_output([binary, '--features'], text=True, timeout=10).strip()
@@ -48,73 +69,63 @@ def exercise(edge, wave, directory, origin):
             raise RuntimeError(f'expected {expected}, got {features}')
 
     shutil.copytree(test.TLS, directory / 'tls')
-    front, site, proxy, tcp_client, udp_client = test.ports(5)
+    anytls_certificate(directory)
+    front, site, proxy, shared, tcp_client, udp_client = test.ports(6)
     with socket.socket(type=socket.SOCK_DGRAM) as reserved, socket.socket(type=socket.SOCK_DGRAM) as backend:
         reserved.bind((test.HOST, front))
         backend.bind((test.HOST, 0))
         quic = backend.getsockname()[1]
 
-    # The test certificate covers localhost and 127.0.0.1. The AnyTLS client
-    # sends SNI, while HTTPS connects by IP and uses the default route.
-    gateway = test.fixture(directory, 'gateway', f'''[node]
-id = "gateway"
-services = ["gateway"]
-[[inbound]]
-tag = "front"
-type = "tls_passthrough"
-listen = "127.0.0.1:{front}"
-target = "127.0.0.1:{site}"
-routes = [{{host = "localhost", target = "127.0.0.1:{proxy}"}}]
-[[inbound]]
-tag = "site"
-type = "reverse_proxy"
-listen = "127.0.0.1:{site}"
-target = "127.0.0.1:{origin}"
-[inbound.tls]
-certificate_path = "tls/example.pem"
-key_path = "tls/example.key"
-alpn = ["h2", "http/1.1"]
-[[inbound]]
-tag = "datagrams"
-type = "udp"
-listen = "127.0.0.1:{front}"
-target = "127.0.0.1:{quic}"
-''')
-    server = test.fixture(directory, 'server', f'''[node]
-id = "proxy-server"
-services = ["proxy"]
-[[inbound]]
-tag = "proxy"
-type = "anytls"
-listen = "127.0.0.1:{proxy}"
-users = [{{name = "alice", password = "change-me-tcp"}}]
-[inbound.tls]
-certificate_path = "tls/example.pem"
-key_path = "tls/example.key"
-[[inbound]]
-tag = "quic"
-type = "hysteria2"
-listen = "127.0.0.1:{quic}/udp"
-users = [{{name = "alice", password = "change-me-udp"}}]
-[inbound.tls]
-certificate_path = "tls/example.pem"
-key_path = "tls/example.key"
-''')
-    website = (['--noproxy', '*', '--cacert', str(directory / 'tls/example-ca.pem')],
-               f'https://127.0.0.1:{front}', '/site')
+    # Start the shipped examples with private ports and an identity for each SNI.
+    ports = {18443: front, 18444: site, 18445: proxy, 18446: shared, 18447: quic, 8080: origin}
 
-    def check(request):
-        args, url, path = request
-        data = subprocess.check_output(['curl', '-4fsS', '--max-time', '10', *args, url + path])
-        if data != path.encode():
-            raise RuntimeError(f'unexpected response for {path}')
+    def example(name):
+        text = (test.TLS.parent / (name + '.toml')).read_text(encoding='utf-8')
+        return re.sub(r'\b(1844[3-7]|8080)\b', lambda match: str(ports[int(match[0])]), text)
 
+    gateway = test.fixture(directory, 'gateway', example('site-and-gateway'))
+    wave_config = example('site-wave').replace('tls/example.pem', 'tls/proxy.pem', 1)
+    server = test.fixture(directory, 'server', wave_config.replace('tls/example.key', 'tls/proxy.key', 1))
+    curl = os.environ.get('CURL_BIN', 'curl')
+    features = subprocess.check_output([curl, '-V'], text=True, timeout=10).split()
+    website = ['--noproxy', '*', '--cacert', str(directory / 'tls/example-ca.pem')]
+    url = f'https://localhost:{front}'
+
+    def check(args, address, path, version=None):
+        data = subprocess.check_output([curl, '-4fsS', '--max-time', '10', '-D', '-', *args, address + path])
+        headers, _, body = data.partition(b'\r\n\r\n')
+        if body != path.encode():
+            raise RuntimeError(f'unexpected response for {path}: {data[:512]!r}')
+        if version and not headers.startswith(f'HTTP/{version} 200'.encode()):
+            raise RuntimeError(f'unexpected HTTP version for {path}: {headers!r}')
+        if version in ('1.1', '2') and f'alt-svc: h3=":{front}"'.encode() not in headers.lower():
+            raise RuntimeError(f'missing HTTP/3 advertisement on {front}: {headers!r}')
+
+    def rejected(path, *args):
+        # The HTTP origin answers GET with 200 and an unexpected POST with 501.
+        status = subprocess.check_output([curl, '-4sS', '--max-time', '10', *website, *args,
+                                          '-o', os.devnull, '-w', '%{http_code}', url + path], text=True)
+        if status != '404':
+            raise RuntimeError(f'unexpected status for {path}: {status}')
+
+    https = (website + ['--http1.1'], url, '/site', '1.1')
     with node(edge, gateway, front):
-        check(website)
+        check(*https)
+        rejected('/private', '--http1.1', '-H', 'Host: other.example')
         with node(wave, server, proxy), contextlib.ExitStack() as clients:
-            requests = [website]
-            for protocol, port, password in [
-                    ('anytls', tcp_client, 'change-me-tcp'), ('hysteria2', udp_client, 'change-me-udp')]:
+            requests = [https]
+            if 'HTTP2' in features:
+                requests.append((website + ['--http2'], url, '/site-h2', '2'))
+            if 'HTTP3' in features:
+                rejected('/private', '--http3-only', '-H', 'Host: other.example')
+                rejected('/auth', '--http3-only', '-X', 'POST', '-H', 'Host: hysteria',
+                         '-H', 'Hysteria-Auth: invalid')
+                requests.append((website + ['--http3-only'], url, '/site-h3?q=1', '3'))
+            else:
+                print('SKIP curl lacks HTTP/3. Use CURL_BIN with HTTP3 support or run TestWaveSharedHTTP3.')
+            for protocol, port, password, name, ca in [
+                    ('anytls', tcp_client, 'change-me-tcp', 'proxy.example.org', 'proxy.pem'),
+                    ('hysteria2', udp_client, 'change-me-udp', 'localhost', 'example-ca.pem')]:
                 config = test.fixture(directory, protocol, f'''[node]
 id = "{protocol}"
 services = ["proxy"]
@@ -128,17 +139,19 @@ type = "{protocol}"
 server = "127.0.0.1:{front}"
 password = "{password}"
 [outbound.tls]
-server_name = "localhost"
-certificate_path = "tls/example-ca.pem"
+server_name = "{name}"
+certificate_path = "tls/{ca}"
 ''')
                 clients.enter_context(node(wave, config, port))
                 requests.append((['--noproxy', '', '-x', f'socks5h://127.0.0.1:{port}'],
                                  f'http://127.0.0.1:{origin}', '/' + protocol))
-            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-                list(pool.map(check, requests))
-        # WAVE can stop independently without interrupting website access.
-        check(website)
-    print('PASS independent EDGE HTTPS, WAVE AnyTLS and Hysteria 2 on one numeric port')
+            with concurrent.futures.ThreadPoolExecutor(max_workers=len(requests)) as pool:
+                futures = [pool.submit(check, *request) for request in requests]
+                for future in futures:
+                    future.result()
+        # Only the TCP site stays available when WAVE stops.
+        check(*https)
+    print('PASS independent EDGE and WAVE on one TCP/UDP port:', ', '.join(r[2] for r in requests))
 
 
 if __name__ == '__main__':

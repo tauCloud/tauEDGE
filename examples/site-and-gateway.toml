@@ -16,7 +16,7 @@ routes = [
 tag = "site"
 type = "reverse_proxy"
 listen = "127.0.0.1:18444"
-target = "127.0.0.1:8080"
+routes = [{ host = "localhost", target = "127.0.0.1:8080" }]
 http3_port = 18443
 
 [inbound.tls]
@@ -24,9 +24,16 @@ certificate_path = "tls/example.pem"
 key_path = "tls/example.key"
 alpn = ["h2", "http/1.1"]
 
-# Hysteria 2 has its own UDP port. Forward it to the standalone WAVE process.
+# WAVE owns QUIC. The public HTTP/3 and Hysteria 2 paths share this UDP socket.
 [[inbound]]
-tag = "hysteria"
+tag = "quic"
 type = "udp"
-listen = "127.0.0.1:18446/udp"
+listen = "127.0.0.1:18443/udp"
 target = "127.0.0.1:18447"
+
+# Only public website routes belong here. WAVE sends cleartext HTTP on loopback.
+[[inbound]]
+tag = "shared-site"
+type = "reverse_proxy"
+listen = "127.0.0.1:18446"
+routes = [{ host = "localhost", target = "127.0.0.1:8080" }]

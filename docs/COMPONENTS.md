@@ -3,7 +3,7 @@
 从 Alpha 4 起，官方桌面版和新建构建目录都默认只运行网关。已发布的 Alpha 3 包保持原有组合。
 升级前运行 `tauedge --features` 确认能力，再用 `tauedge check -c 现有配置.toml` 检查配置。若配置要求未编译的服务，启动会失败。可以保留现有节点，把代理或隧道迁移到独立进程，再切换入口。
 
-EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，`0.1.0-alpha.2.1` 含 Windows IP Helper 构建修正，对应四个项目的第二个 Alpha。官方源码压缩包预置网关子集。从 Git 检出时，在项目根目录执行下列命令。前两步在构建主机运行，交叉编译参数从第四步开始传入。
+EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，配方版本 `0.1.0-alpha.3` 选取 WAVE 和 PORT Alpha 3，保留 FIN 和 TIDE Alpha 2 的源码提交。官方源码压缩包预置网关子集。从 Git 检出时，在项目根目录执行下列命令。前两步在构建主机运行，交叉编译参数从第四步开始传入。
 
 ```sh
 xmake f -c -P deps -y
@@ -27,11 +27,15 @@ xmake run tauedge --features
 | `--tide=y` | [AnyTLS 出站客户端](../examples/gateway-anytls.toml)，可连接独立 WAVE，要求校验服务端证书 |
 | `--gateway=n` | 单独构建 WAVE 客户端 SDK，兼容原 `libtauedge` C ABI。不会生成网关 CLI |
 
-Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 EDGE，代理、设备和 VPN 交给 WAVE，隧道两端分别交给 PORT。参见[独立站点和代理](WEB.md#网站与独立代理)与[独立源站分发](DISTRIBUTION.md)。旧的 `--gateway_only=n` 和 `--tunnels=enabled` 不再用于组装 EDGE。需要保持旧部署的同端口 QUIC 交接或进程内目录时，先保留原版并验证迁移方案。
+Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 EDGE，代理、设备和 VPN 交给 WAVE，隧道两端分别交给 PORT。参见[独立站点和代理](WEB.md#网站与独立代理)与[独立源站分发](DISTRIBUTION.md)。旧的 `--gateway_only=n` 和 `--tunnels=enabled` 不再用于组装 EDGE。从 Alpha 5 起，可在 WAVE Alpha 3 配置 `http3_gateway` 共享 UDP 入口，或由 PORT Alpha 3 的 `export_file` 向 EDGE 的 `origins` 传递授权范围内的站点状态。回退前先恢复分端口和固定目标的配置。
 
 准备全部组件后，`python3 -I scripts/build_services.py release` 分别执行各项目的独立构建，得到 `build-services/bin/` 下的 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client`。网站分发和多进程测试使用各自的配置，不能把它们拼接成一份配置。
 
 标准构建不获取 PORT。它从 FIN 选取地址与路由工具，从 TIDE 选取传输接口，从 WAVE 选取配置、路由和节点运行时代码。它不编译 TUN 设备、用户态协议栈、代理协议或 VPN 服务端。Linux 仍可选用操作系统已有的 VPN 接口。FIN 的虚拟设备由 WAVE 的 TUN 功能使用，WAVE 的服务端还需要网络包处理和用户态出网能力。
+
+网关使用 FIN 的 `tau_endpoint` 解析 `host:port`、`[IPv6]:port` 与 CIDR 前缀，统一 IPv4 和 IPv6 地址的比较。指定 UDP 出站网卡时还会调用 `tau_net` 的接口绑定工具。这些功能与创建 TUN 设备无关。WAVE 的 `runtime` 同时承载配置加载、路由、DNS、重载、管理 API 和会话调度，网关还复用其命令行入口。只运行网关时不需要安装或启动 WAVE。
+
+后续先将主机网络工具与虚拟设备适配拆成独立构建目标，再把共享运行时与代理服务的编译清单分开。是否需要独立仓库取决于实际复用需求。详见[拆分计划](PLAN.md#147-节点授权与依赖边界)。
 
 独立运行的 WAVE 默认关闭 PORT，独立 PORT 默认关闭 TIDE。两者分别通过 `--tunnels=enabled` 和 `--tide=y` 选择附加能力。网关可把 TCP 或 UDP 转发给同机或其他主机的这些进程。
 

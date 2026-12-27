@@ -82,7 +82,7 @@ done
 
 给两个源站各自配置一个服务标签、一个独立令牌和一个回环端口。先直接请求两个回环端口确认内容正确，再把边缘节点的 `[[inbound.routes]]` 中的 `target` 指向主站端口。需要切换时，把它改为备站端口，运行 `tauedge check -c examples/distribution/east.toml`，确认通过后向对应的网关进程发送 SIGHUP，或使用[管理 API](MANAGEMENT.md)重载。恢复原来的目标并再次重载即可回滚。其他网关保持原策略。
 
-**切换需要显式更新路由。** 独立运行时，网关只知道配置的目标地址。它不能读取 PORT 进程内的可用连接数、源站负载和延迟，也不能通过 `tunnels = [...]` 按注册状态自动选源。端口可连接不代表能成功回源，建议用实际 HTTP 请求检查状态码和响应内容。
+**固定 `target` 需要显式更新路由。** 这条路径只依赖本机地址，切换时需修改配置。若要基于租约和健康自动切换，可按下文启用签名目录。端口可连接不代表能成功回源，建议用实际 HTTP 请求检查状态码和响应内容。
 
 ## 节点目录与灰度切换
 
@@ -100,15 +100,50 @@ directory = { peer="east", account="team", site="catalog", lease_seconds=15, rev
 
 两端的 `peer` 分别指向对方 PORT 配置里的 `node.id`。服务标签、账号、站点及令牌也必须匹配。启用后，控制连接定期续租。断开、租约到期或明确撤回时，服务端停止给该发布者分配新请求。发布方每次修改快照都要递增 `revision`，并发送完整版本列表。撤回时设 `withdrawn=true`，恢复时再次递增版本并取消撤回。服务端在进程内保留版本记录，拒绝较旧或有冲突的快照。
 
-**PORT 的目录版本不会自动使 EDGE 的缓存失效。** 需要灰度发布时，先让一个边缘节点切换回源目标，验证内容和[站点指标](MANAGEMENT.md#站点与源站指标)后再逐站切换。对同一地址上更新的公开文件，建议将内容版本写入文件名。每次都要检查发布权限的资源应关闭共享缓存。站点授权与 [VNet 设备授权](NETWORKS.md#按在线设备更新路由)分别管理。
+**使用固定目标时，PORT 的目录版本不会自动使 EDGE 的缓存失效。** 需要灰度发布时，先让一个边缘节点切换回源目标，验证内容和[站点指标](MANAGEMENT.md#站点与源站指标)后再逐站切换。对同一地址上更新的公开文件，建议将内容版本写入文件名。每次都要检查发布权限的资源应关闭共享缓存。站点授权与 [VNet 设备授权](NETWORKS.md#按在线设备更新路由)分别管理。
+
+## 签名目录与自动选源
+
+EDGE Alpha 5 和 PORT Alpha 3 支持在同一台主机上交接站点状态。保留上文两端配对的 `directory`，在 east 的 PORT 服务端 `[[tunnel]]` 里增加两个字段。输出目录要预先建立，仅允许 PORT 写入。准备独立、随机的 32 至 128 字节单行密钥，禁止复用隧道令牌。密钥和快照都要放在站点目录外。
+
+```toml
+export_file = "run/east-catalog.state"
+export_key_file = "keys/east-catalog.key"
+```
+
+将 east 网关的整条 `[[inbound.routes]]` 替换为下列配置。两个进程中的相对路径分别以配置文件所在目录为准，最终必须指向相同文件。快照由 PORT 创建，启动 EDGE 时可以还不存在。密钥必须已经可读。
+
+```toml
+[[inbound.routes]]
+path = "/shared"
+cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
+
+[[inbound.routes.origins]]
+tag = "east-catalog"
+node = "east"
+peer = "origin"
+account = "team"
+site = "catalog"
+target = "127.0.0.1:19101"
+file = "run/east-catalog.state"
+key_file = "keys/east-catalog.key"
+```
+
+- 每条路由可列出 1 至 16 个同账号、同站点的来源。更多来源分别配置独立的隧道标签、授权、回环端口、快照和密钥。快照中的 `node` 指 PORT 服务端，`peer` 指发布端。网关仅向本地配置的固定回环目标直连，禁止动态改写目的地。
+- PORT 约每 200 毫秒采样，变化时更新，空闲时约每秒续签。EDGE 按需读取，每个监听器针对同一来源最多每 25 毫秒读一次。超过 2.5 秒、身份不符、签名错误、离线或没有空闲工作连接的来源退出选源。没有可用来源时返回 503，已发送的请求不会自动重试。
+- 候选按 `priority` 从小到大排序，同优先级先选与 EDGE 的 `node.region` 匹配的来源，再比较负载、并发占用、带宽和延迟。连续三次回源失败开始短暂冷却。并发计数和观测延迟按监听器维护。多个独立网关之间没有全局配额。
+- 每个请求先选源并检查路由授权，再查缓存。更新对象时同时递增 `revision` 和对象的 `version`，保留同站点版本下其他对象的记录。整站刷新时递增 `revision` 与 `site_version`。授权变化、重启、版本更新及过期均有独立处理，已失效版本不再命中。版本记录保存在进程内，尚未跨重启持久化。
+
+至少验证一次源站断线、整站和单个对象更新、错误密钥、撤回及回滚。密钥持有者也能签名，需隔离进程权限并保护回环端口。详见[节点授权](NODE_ACCESS.md)。
 
 ## 自动验证
 
-以下测试在 POSIX 环境中运行，使用临时回环端口和令牌。第一项验证双站认证、断源缓存、独立过期和恢复。第二项启动三个网关、三个 PORT 服务端和两个发布端，验证账号与站点隔离、租约到期、版本回退拒绝、手动切换和缓存隔离。
+以下测试在 POSIX 环境中运行，使用临时回环端口和令牌。第一项验证双站认证、断源缓存、独立过期和恢复。第二项启动三个网关、三个 PORT 服务端和两个发布端，验证账号与站点隔离、租约到期、版本回退拒绝、手动切换和缓存隔离。第三项覆盖签名绑定、状态过期、健康切换、版本变更及撤回。
 
 ```sh
 python3 -I -B scripts/e2e_distribution.py "$(command -v tauedge)" --server "$(command -v tauport-server)" --client "$(command -v tauport-client)"
 python3 -I -B scripts/e2e_directory.py "$(command -v tauedge)" --server "$(command -v tauport-server)" --client "$(command -v tauport-client)"
+python3 -I -B scripts/e2e_signed_directory.py "$(command -v tauedge)" --server "$(command -v tauport-server)" --client "$(command -v tauport-client)"
 ```
 
 ## 分机部署

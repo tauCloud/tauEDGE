@@ -1,7 +1,7 @@
-# Full build on Linux. The host provisions the two links before tauEDGE starts.
+# Standalone tauWAVE on Linux. Provision both VPN interfaces before starting the service.
 [node]
 id = "vpn-router"
-services = ["gateway", "proxy"]
+services = ["proxy"]
 
 [[account]]
 id = "team"

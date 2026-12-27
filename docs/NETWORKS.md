@@ -1,26 +1,35 @@
 # 服务端分流与账号组网
 
+`tauedge` 负责网站和 TCP/UDP 转发。`tauwave` 负责代理凭据、账号策略、VPN 和设备组网。两个程序可以在同一台主机运行，各自使用自己的配置和密钥。下表中的账号授权由 WAVE 执行。不同节点之间还需[单独授权](NODE_ACCESS.md)。
+
 | 需求 | 客户端 | 服务端 |
 | --- | --- | --- |
 | 多台设备分别访问内网 | 原有代理客户端 | [账号路由表](../examples/account-routing.toml)，响应沿每条原会话返回 |
-| 临时双向互访 | 每台机器运行 `tauedge vnet join` | `tauedge vnet serve` 为每条认证连接分配临时地址 |
+| 临时双向互访 | 每台机器运行 `tauwave vnet join` | `tauwave vnet serve` 为每条认证连接分配临时地址 |
 | 稳定地址、指定服务和多张上游网 | 每台设备导入自己的 sing-box 订阅 | 单个 WireGuard 入口、持久设备凭据和分级路由 |
 
 ## 同一节点发布网站与代理
 
-[组合配置](../examples/site-and-gateway.toml)在完整版 CLI 的同一个进程启动四个入站。TCP 18443 先看 TLS ClientHello 的 SNI。`localhost` 进入本机 HTTPS 反代再访问 8080 的 HTTP 服务，`proxy.example.org` 进入本机 AnyTLS。UDP 18443 由同一个 QUIC 监听器同时提供 Hysteria 2 和 HTTP/3 网站。示例证书只适合 localhost 回环测试，部署时按域名替换证书和口令，只有入口需要公开。代理后端看到的是前置连接的地址，不能用它确定用户。
+先准备一个监听 127.0.0.1:8080 的 HTTP 服务，再从仓库根目录分别启动 [WAVE](../examples/site-wave.toml) 与 [EDGE](../examples/site-and-gateway.toml)，每个进程使用一个终端。
 
-也可以在 Gateway [直接发布静态文件，或使用 HTTP/1.1、HTTP/2、HTTP/3 反代](WEB.md)。明文 HTTP 可单独用不带 TLS 的 `reverse_proxy`。SNI 要能被前置监听器读取，同 SNI 不能按此方式分流。WireGuard、IKEv2 仍需与 QUIC 分开监听。启用了 Salamander 的 Hysteria 2 需要独立 UDP 端口。精简版可直接发布网站，AnyTLS 等代理服务可部署到其他进程。
+```sh
+tauwave run -c examples/site-wave.toml
+tauedge run -c examples/site-and-gateway.toml
+```
+
+EDGE 在 TCP 18443 读取 TLS ClientHello 的 SNI。访问 `localhost` 时进入本机 HTTPS 反代，访问 `proxy.example.org` 时转到 WAVE 的 AnyTLS 入口。两个目标需用不同的可见 SNI 名称。示例只适合回环测试，部署时按域名替换证书和口令。WAVE 根据代理认证识别用户，前置连接的源地址不能代表账号。
+
+[网站部署](WEB.md#网站与独立代理)说明了 HTTP/3 与 Hysteria 2 的端口安排。独立端口可分别交给 EDGE 和 WAVE。采用[共享 QUIC 入口](NODE_ACCESS.md#共享-quic-入口)时，WAVE 终止 QUIC，将普通网站请求交给本机 EDGE。WireGuard、IKEv2 与启用 Salamander 的 Hysteria 2 仍需独立的 UDP 入口。
 
 ## 将 WireGuard 和 IPsec 作为上游
 
-[完整示例](../examples/vpn-upstreams.toml)将 team 账号的请求送入 private 表。去 10.77.1.0/24 走 wg0，去 10.77.2.0/24 走 ipsec0。其他目标拒绝。不同账号需要访问相同地址空间时，按账号分表，再指向不同接口。需要再经过一个 Gateway 时，给下一级配置独立的 AnyTLS 等代理入口，在本级指定对应代理出站。下一级根据它验证过的凭据重新确定账号。共享一份下游凭据会合并身份。
+[完整示例](../examples/vpn-upstreams.toml)将 team 账号的请求送入 private 表。去 10.77.1.0/24 走 wg0，去 10.77.2.0/24 走 ipsec0。其他目标拒绝。不同账号需要访问相同地址空间时，按账号分表，再指向不同接口。需要通过另一节点代理时，在下一级 WAVE 配置独立的 AnyTLS 等代理入口，在本级指定对应代理出站。下一级根据它验证过的凭据重新确定账号。共享一份下游凭据会合并身份。
 
-1. 系统出口支持 Linux 精简版和完整版。上面的 SOCKS 示例需要完整版，精简版可用 TCP、UDP 等 Gateway 入站选择同样的出站。宿主机创建 [WireGuard 接口](https://www.wireguard.com/netns/)和 [XFRM 接口](https://docs.strongswan.org/docs/latest/features/routeBasedVpn.html)，配置地址、AllowedIPs、SA、匹配的接口 ID、策略与路由。可用 `ip route get 10.77.1.2 oif wg0` 与 `ip route get 10.77.2.2 oif ipsec0` 检查选路。密钥和协商、换钥由外部工具管理。传统仅策略式 IPsec、VTI 和普通 TUN 都不能替代 XFRM 接口。
-2. 替换示例凭据。执行 `tauedge check -c examples/vpn-upstreams.toml` 离线检查结构，再执行 `tauedge run -c examples/vpn-upstreams.toml`。启动时核对接口类型与 UP 状态。新建 TCP、UDP 套接字时绑定并核对接口，绑定失败不回落直连。需要允许进程绑定设备，使用 `routing_mark` 时还要有设置标记的权限。接口 UP 不能证明远端在线。对端故障由内核隧道和连接超时处理。
+1. Linux 上的 WAVE 和 EDGE 都可绑定现有系统接口。上面的 SOCKS 示例由 WAVE 处理。EDGE 可为 TCP 或 UDP 转发入口单独配置同类出站。宿主机创建 [WireGuard 接口](https://www.wireguard.com/netns/)和 [XFRM 接口](https://docs.strongswan.org/docs/latest/features/routeBasedVpn.html)，配置地址、AllowedIPs、SA、匹配的接口 ID、策略与路由。可用 `ip route get 10.77.1.2 oif wg0` 与 `ip route get 10.77.2.2 oif ipsec0` 检查选路。密钥和协商、换钥由外部工具管理。传统仅策略式 IPsec、VTI 和普通 TUN 都不能替代 XFRM 接口。
+2. 替换示例凭据。执行 `tauwave check -c examples/vpn-upstreams.toml` 离线检查结构，再执行 `tauwave run -c examples/vpn-upstreams.toml`。启动时核对接口类型与 UP 状态。新建 TCP、UDP 套接字时绑定并核对接口，绑定失败不回落直连。需要允许进程绑定设备，使用 `routing_mark` 时还要有设置标记的权限。接口 UP 不能证明远端在线。对端故障由内核隧道和连接超时处理。
 3. 使用数字目标，或显式配置节点 DNS。解析器按其自己的路由工作，需要把内网 DNS 服务器设为数字地址并将其 `detour` 指向对应的 VPN 出口。代理业务套接字的接口绑定不会自动覆盖 DNS。避免将直连放在同一个故障切换组中。带 VPN 出口的节点禁用绕过路由表的直接上游探测。
 
-这里承载的是网关发起的 TCP 和 UDP 会话。若只需透传加密报文到远端 VPN 服务，直接用 UDP 转发即可。内置的 WireGuard 与 IKEv2 响应端可以独立启用。
+这里承载的是所选进程发起的 TCP 和 UDP 会话。若只需透传加密报文到远端 VPN 服务，直接用 UDP 转发即可。需要终止 WireGuard 或 IKEv2 时，在 WAVE 上配置相应的 VPN 服务。
 
 ## 单入口持久组网
 
@@ -28,21 +37,21 @@
 
 ```sh
 umask 077
-tauedge enroll init single.json
-tauedge enroll peers single.json access > access.peers
+tauwave enroll init single.json
+tauwave enroll peers single.json access > access.peers
 ```
 
-在接入节点使用 `services = ["vpn", "vnet"]`、[WireGuard 监听和私钥配置](WIREGUARD.md)，附加导出的 peer 表。保留[上游示例](../examples/vpn-upstreams.toml)的 outbound 和 route 部分，去掉 SOCKS 入站，将 team 换成实际授权的账号。按需增加其他服务和账号。先检查完整节点配置，再启动节点和注册服务。`upstream_routes` 同时写入订阅的 AllowedIPs、分流规则和导出端的 `node_routes`。每个入口最多 32 个互不重叠的 RFC 1918 IPv4 /24，不能和接入网或其他入口重叠。没有授权私网的默认出口仍排除私网。
+在 WAVE 接入节点使用 `services = ["vpn", "vnet"]`、[WireGuard 监听和私钥配置](WIREGUARD.md)，附加导出的 peer 表。保留[上游示例](../examples/vpn-upstreams.toml)的 outbound 和 route 部分，去掉 SOCKS 入站，将 team 换成实际授权的账号。按需增加其他服务和账号。先检查完整节点配置，再启动节点和注册服务。`upstream_routes` 同时写入订阅的 AllowedIPs、分流规则和导出端的 `node_routes`。每个入口最多 32 个互不重叠的 RFC 1918 IPv4 /24，不能和接入网或其他入口重叠。没有授权私网的默认出口仍排除私网。
 
 **明确指定拒绝出口。** 单独导出的 peer 表只授权目的网段，下一跳取决于节点路由。省略路由可能让节点经默认直连访问这些网段。不同账号的网段权限应在服务端收紧。更换下一跳只需调整服务端。改变网段时重新导出 peer、重启相关服务并刷新订阅，保留原状态库与接入地址。双网切换到单网需新库和重新注册。撤销旧设备需同步更新节点 peer 表。
 
 ## 临时组网
 
-这是独立的实验性 TLS 协议，适用于使用 tauEDGE 的桌面终端。只提供同账号的 IPv4 单播互访。设备不登记长期身份，地址不能用作长期授权依据。需要稳定地址、服务白名单或上游私网分流时用持久组网。
+这是独立的实验性 TLS 协议，由 tauWAVE 提供，适用于桌面终端。只提供同账号的 IPv4 单播互访。设备不登记长期身份，地址不能用作长期授权依据。需要稳定地址、服务白名单或上游私网分流时用持久组网。
 
 在服务端准备证书、私钥和每个账号独立的高熵令牌。示例用 `umask 077` 后执行 `openssl rand -hex 32 > alice.token`。通过受信渠道把该令牌交给这个账号的终端。令牌文件去除末尾换行后为 32 到 256 字节。账号内持有者彼此可达，请用终端防火墙限制可访问的服务。撤销共享令牌需要更换该账号的文件并重启服务端。
 
-服务端执行 `tauedge vnet serve server.json`。路径相对于 JSON 文件。
+服务端执行 `tauwave vnet serve server.json`。路径相对于 JSON 文件。
 
 ```json
 {
@@ -52,7 +61,7 @@ tauedge enroll peers single.json access > access.peers
 }
 ```
 
-每台终端执行 `tauedge vnet join client.json`，需要创建 TUN 和路由的权限。用实际服务器 IP 与证书域名替换示例地址。使用系统信任根时可省略 `ca_file`。接入网不能覆盖服务器地址或本机已有网络。进程退出时释放设备。断线后需重新运行命令。
+每台终端执行 `tauwave vnet join client.json`，需要创建 TUN 和路由的权限。用实际服务器 IP 与证书域名替换示例地址。使用系统信任根时可省略 `ca_file`。接入网不能覆盖服务器地址或本机已有网络。进程退出时释放设备。断线后需重新运行命令。
 
 ```json
 {
@@ -86,11 +95,11 @@ TLS 1.3 协商 ALPN `tau-vnet/1`，客户端对包含协议、子网和随机挑
 
 ## 跨节点互联
 
-两个 `tauedge vnet serve` 可以把同一账号的部分固定设备连起来。下面先演示两端共用一个私有 IPv4 /24。每个节点仍独立认证自己的设备。举例来说，`alice` 的电脑接入 west，手机接入 east。两边允许互访后，电脑访问 `10.77.0.21` 即可到达手机，手机访问 `10.77.0.20` 即可到达电脑。两台设备继续用原来的 `vnet join` 配置，跨节点数据经两个服务端转发。无需在服务端创建 TUN。
+两个 `tauwave vnet serve` 可以把同一账号的部分固定设备连起来。下面先演示两端共用一个私有 IPv4 /24。每个节点仍独立认证自己的设备。举例来说，`alice` 的电脑接入 west，手机接入 east。两边允许互访后，电脑访问 `10.77.0.21` 即可到达手机，手机访问 `10.77.0.20` 即可到达电脑。两台设备继续用原来的 `vnet join` 配置，跨节点数据经两个服务端转发。无需在服务端创建 TUN。
 
 在两台服务器上分别准备 TLS 证书和私钥。生成一份专用于这一对节点和这个账号的随机令牌，例如 `(umask 077 && openssl rand -hex 32 > west-east.token)`，通过受信渠道复制给另一台。设备各自使用独立的令牌。下列配置中的证书、地址和域名需要替换成实际值。路径相对于各自的 JSON 文件。
 
-在 west 运行 `tauedge vnet serve west.json`。此端在已有的 TCP 监听端口接受 east 的连接。
+在 west 运行 `tauwave vnet serve west.json`。此端在已有的 TCP 监听端口接受 east 的连接。
 
 ```json
 {
@@ -106,7 +115,7 @@ TLS 1.3 协商 ALPN `tau-vnet/1`，客户端对包含协议、子网和随机挑
 }
 ```
 
-在 east 运行 `tauedge vnet serve east.json`。此端主动连接 west，同时为本地设备提供接入。只要一端填写连接目标即可。主动端的 `host` 必须为子网外的数字 IP，`server_name` 必须匹配对端证书。省略 `ca_file` 时使用系统信任根。
+在 east 运行 `tauwave vnet serve east.json`。此端主动连接 west，同时为本地设备提供接入。只要一端填写连接目标即可。主动端的 `host` 必须为子网外的数字 IP，`server_name` 必须匹配对端证书。省略 `ca_file` 时使用系统信任根。
 
 ```json
 {
@@ -160,4 +169,4 @@ TLS 1.3 协商 ALPN `tau-vnet/1`，客户端对包含协议、子网和随机挑
 
 省略 `remote_subnet` 时按本地子网解释对端主机号。只允许私有 IPv4 /24。客户端最多配置 256 个不重复的远端设备地址，逐个安装 /32，排除本地 VNet 和接入服务器。避免与本机已有路由冲突。对端无法主动下发默认路由。服务端仍会校验每包的双边授权。异网段互访需要使用支持 `peer_routes` 的客户端。
 
-运行 `python3 -I -B scripts/e2e_vnet_mesh.py /path/to/tauedge` 可在 Linux 或 macOS 用三个本机进程验证账号隔离、互访、协议降级拒绝、租约过期、撤销和重连，无需管理员权限。
+运行 `python3 -I -B scripts/e2e_vnet_mesh.py /path/to/tauwave` 可在 Linux 或 macOS 用三个本机进程验证账号隔离、互访、协议降级拒绝、租约过期、撤销和重连，无需管理员权限。

@@ -1,6 +1,6 @@
 # 节点策略与用量上报
 
-tauEDGE 主动连接控制后端，无需开放管理端口。后端接口、字段和签名测试向量见 [OpenAPI 3.1 契约](../api/openapi.yaml)。如需本机查询用量、撤销会话或重载配置，可独立启用[回环管理接口](MANAGEMENT.md)。
+启用上报后，tauEDGE 网关和 tauWAVE 代理节点分别主动连接控制后端，无需开放管理端口。后端接口、字段和签名测试向量见 [OpenAPI 3.1 契约](../api/openapi.yaml)。如需本机查询用量、撤销会话或重载配置，可独立启用[回环管理接口](MANAGEMENT.md)。
 
 | 运行方式 | 配置 | 行为 |
 | --- | --- | --- |
@@ -9,9 +9,11 @@ tauEDGE 主动连接控制后端，无需开放管理端口。后端接口、字
 | 注册与上报 | 配置账本，设置 `backend.enabled = true` 和 `managed = []` | 保留本地策略，发送注册、心跳和用量 |
 | 后端托管 | 启用上报，在 `managed` 列出托管段 | 启动前取得可用策略，运行中定期同步 |
 
+每个进程使用独立的 `node.id`、签名密钥、账本与锁文件。在同一台主机运行时，也要分别登记节点。网关只能上报自己处理的会话，代理用户的认证和配额在 WAVE 执行。统计同一条经网关转发的业务流时，请先选定计量位置，避免把两个进程的流量重复相加。委托策略不会授予[本机管理权限](NODE_ACCESS.md)。
+
 ## 配置一个托管的 SOCKS 入口
 
-使用完整版 `tauedge`。为节点分配唯一的 `node.id` 和独立的随机签名密钥，在后端登记二者以及托管段。把相同密钥写入 `node.token`，限制该文件和账本目录的访问权限。将下面的 `url` 换成自己的后端地址，保存为 `node.toml`。相对路径按声明该字段的配置文件所在目录解析。
+下面以独立的 `tauwave` 为例。为节点分配唯一的 `node.id` 和独立的随机签名密钥，在后端登记二者以及托管段。把相同密钥写入 `node.token`，限制该文件和账本目录的访问权限。将下面的 `url` 换成自己的后端地址，保存为 `node.toml`。相对路径按声明该字段的配置文件所在目录解析。
 
 ```toml
 [node]
@@ -75,8 +77,8 @@ final = "deny"
 先检查本地配置和密钥文件，再启动节点。`check` 不联系后端，也不验证账本能否打开。
 
 ```sh
-tauedge check -c node.toml
-tauedge run -c node.toml
+tauwave check -c node.toml
+tauwave run -c node.toml
 ```
 
 ## 托管与生效
@@ -91,7 +93,7 @@ tauedge run -c node.toml
 
 ### 账号与子路由表
 
-[双上游示例](../examples/account-routing.toml)允许同一账号的多台客户端共用代理凭据。无需填写 `device_id` 或分配虚拟 IP。示例中的两个 SOCKS 出口需要独立运行，分别负责到达各自的网络。示例仅放行指定的数字网段，未配置公网出口。
+使用 `tauwave run -c examples/account-routing.toml` 启动[双上游示例](../examples/account-routing.toml)，允许同一账号的多台客户端共用代理凭据。无需填写 `device_id` 或分配虚拟 IP。示例中的两个 SOCKS 出口需要独立运行，分别负责到达各自的网络。示例仅放行指定的数字网段，未配置公网出口。
 
 - 不带 `table` 的规则组成主表。每张表按配置顺序匹配。主表未命中时使用 `route.final`，默认使用首个出站。限制访问时建议显式指定 `block` 出站。
 - `lookup = "team-networks"` 进入对应的表。该规则不能同时设置 `outbound` 或 `action`。目标表中的规则用 `table = "team-networks"` 标明归属，仍可继续查表。子表未命中直接拒绝，不能回到父表。空表名、未知引用、循环、不可达表和逻辑条件里的查表都会使配置校验失败。
@@ -154,12 +156,14 @@ tauedge run -c node.toml
 
 ### 离线归档并移除旧账期
 
+本节及后面的恢复、迁移命令沿用上面的 WAVE 节点。处理 EDGE 网关的账本时，使用 `tauedge` 和网关自己的配置、账本及归档路径。不要跨进程复用账本文件。
+
 **归档命令会从原账本移除指定旧账期的全部记录。** 只想查看历史数据时，请使用上面的管理接口。归档前先确认节点已成功切换到后续账期，再正常停机并备份账本。仅修改配置文件里的账期编号不会使当前账期变得可归档。
 
 例如，账本已进入 202612，以下命令将 202611 的记录写入新文件。请先创建权限受限的归档目录。
 
 ```sh
-tauedge archive -c /etc/tauedge/node.toml --period 202611 --output /var/lib/tauedge/history/202611.json
+tauwave archive -c /etc/tauwave/node.toml --period 202611 --output /var/lib/tauwave/history/202611.json
 ```
 
 - 账本路径由 `[accounting].state_file` 指定。节点 ID 和上报地址必须与账本一致。命令持有与运行节点相同的独占锁。节点运行时、账本不存在或损坏时，归档会失败。不要删除或替换锁文件。
@@ -175,7 +179,7 @@ tauedge archive -c /etc/tauedge/node.toml --period 202611 --output /var/lib/taue
 先正常停机并备份当前账本及同目录的 `.lock` 文件。输入路径相对于命令工作目录，账期取自文件。可先用 `--dry-run` 预检。
 
 ```sh
-tauedge restore -c /etc/tauedge/node.toml --input /var/lib/tauedge/history/202611.json --dry-run
+tauwave restore -c /etc/tauwave/node.toml --input /var/lib/tauwave/history/202611.json --dry-run
 ```
 
 预检独占已有锁文件，检查归档与收据，在内存中合并全部记录并按正式格式序列化。成功时显示账期、即将恢复的记录数与恢复后账本的总字节数。预检不会创建或改写文件，也不会消耗收据。锁文件缺失或为空时预检会拒绝，请核对备份。预检结束即释放锁，不预留磁盘空间，也无法确认目标目录的写入、替换和同步能否成功。
@@ -183,7 +187,7 @@ tauedge restore -c /etc/tauedge/node.toml --input /var/lib/tauedge/history/20261
 核对结果后，去掉 `--dry-run` 执行恢复。节点重新获取锁并完整校验当时的账本与归档。恢复成功后保留原归档文件。
 
 ```sh
-tauedge restore -c /etc/tauedge/node.toml --input /var/lib/tauedge/history/202611.json
+tauwave restore -c /etc/tauwave/node.toml --input /var/lib/tauwave/history/202611.json
 ```
 
 - 目标账本必须已存在、可独占且仍持有对应的未使用收据。只接受同一节点、同一完整上报地址或同为纯本机记账、早于账本当前账期且没有任何同账期记录的第 2 版归档。第 1 版归档没有足够的导出绑定信息，仅供离线查看，无法导入。另一份同名节点账本生成的归档也不能混用。
@@ -198,14 +202,14 @@ tauedge restore -c /etc/tauedge/node.toml --input /var/lib/tauedge/history/20261
 停机并备份配置、密钥、账本和同目录的锁文件。换钥时运行以下命令。
 
 ```sh
-tauedge migrate-backend -c node.toml --to next.toml --dry-run
-tauedge migrate-backend -c node.toml --to next.toml
-tauedge run -c next.toml
+tauwave migrate-backend -c node.toml --to next.toml --dry-run
+tauwave migrate-backend -c node.toml --to next.toml
+tauwave run -c next.toml
 ```
 
 - 预检和提交都独占现有账本。预检不创建文件，提交时重新验证。摘要只包含上次确认序号、在途序号、行数和缓存是否存在。
 - 有托管缓存时，用原密钥和原节点绑定校验缓存，按新配置重新加密后一次性替换账本。相同 URL 下，待重试批次的编号、内容和各账期统计保持原样。没有缓存可供验证时，命令不能证明后端已接受新密钥。先在后端安排换钥，并在重启后确认同步。
-- **切换 URL** 前先用原配置恢复所有尚未导回的归档，结清在途及未上报用量，并将策略版本、历史用量和去重记录同步到目标端。预检可省略序号。实际提交必须提供目标端最后确认的序号，例如 `tauedge migrate-backend -c node.toml --to next.toml --ack-seq 42`。该数字必须来自目标端的对账结果。命令只做本地比对，不能核实远端数据库是否正确。
+- **切换 URL** 前先用原配置恢复所有尚未导回的归档，结清在途及未上报用量，并将策略版本、历史用量和去重记录同步到目标端。预检可省略序号。实际提交必须提供目标端最后确认的序号，例如 `tauwave migrate-backend -c node.toml --to next.toml --ack-seq 42`。该数字必须来自目标端的对账结果。命令只做本地比对，不能核实远端数据库是否正确。
 - 预检或提交失败时检查诊断信息，保留两套配置。若已成功切换，不要再用原密钥启动旧配置。可在停机状态下对调两份配置重新迁移，切换 URL 时仍需重新对账。
 
 ## 离线运行和恢复
@@ -226,10 +230,10 @@ tauedge run -c next.toml
 
 ## 回环验收
 
-在 macOS 或 Linux 的仓库根目录运行 [端到端脚本](../scripts/e2e_backend.py)，参数为已构建的完整版二进制路径。只需要 Python 3 标准库，无需外部后端或管理员权限。
+在 macOS 或 Linux 的仓库根目录运行 [端到端脚本](../scripts/e2e_backend.py)，参数为独立构建的默认 `tauwave` 路径。只需要 Python 3 标准库，无需外部后端或管理员权限。
 
 ```sh
-python3 scripts/e2e_backend.py /path/to/tauedge
+python3 -I -B scripts/e2e_backend.py /path/to/tauwave
 ```
 
 脚本启动临时回环后端和 SOCKS 节点，检查签名、条件请求、密码、路由、账号封禁和错误确认后的重试。后端提交下一批用量但暂不回应时，脚本用 SIGKILL 结束自己创建的节点。重启后，脚本检查原批次逐字节重发、后端去重和确认落盘。最后关闭后端，验证节点能凭加密缓存启动、日志和账本未写入明文密码，并能响应 SIGTERM 正常退出。
@@ -239,7 +243,7 @@ python3 scripts/e2e_backend.py /path/to/tauedge
 [归档与恢复验收脚本](../scripts/e2e_archive.py) 仅在临时目录中使用本地回环 SOCKS 节点，检查跨期记账、独占锁、拒绝旧版或损坏的归档、一次性收据、预检大小与正式结果一致、重复导入保护及重启后用量。在 macOS 和 Linux 上还通过子进程的文件大小限制模拟短写，分别覆盖归档写入中断、归档已发布但账本替换失败、恢复写入中断。脚本检查原账本和收据不变，并在解除限制后重试。这些测试没有实际耗尽磁盘或模拟断电。
 
 ```sh
-python3 scripts/e2e_archive.py /path/to/tauedge
+python3 -I -B scripts/e2e_archive.py /path/to/tauwave
 ```
 
 独立校验接口规范时，在含 `openapi-spec-validator==0.7.2` 的 Python 虚拟环境中运行 `python -I scripts/check_openapi.py`。它会校验两份 OpenAPI 文件、其中的示例、本页的完整与增量策略示例和签名测试向量。
