@@ -42,7 +42,13 @@ tool=$root/scripts/interop_tool.py
 tls_dir=$root/edge/tests/data/tls
 work=$(mktemp -d "${TMPDIR:-/tmp}/tauedge-interop.XXXXXX")
 
-for binary in "$tauedge" "$sing_box" "$xray" "$hysteria"; do
+# A filtered run can target just one peer. The selected cases still check
+# each peer's configuration and process exit status when launching it.
+binaries=("$tauedge")
+if [ -z "${INTEROP_CASES:-}" ]; then
+    binaries+=("$sing_box" "$xray" "$hysteria")
+fi
+for binary in "${binaries[@]}"; do
     if [ ! -x "$binary" ] && ! command -v "$binary" >/dev/null 2>&1; then
         echo "not found or not executable: $binary" >&2
         exit 2
