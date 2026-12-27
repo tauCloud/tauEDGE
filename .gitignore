@@ -35,3 +35,12 @@ tauedge-*.managed.lock
 # Runtime high-water marks, service leases and Python caches.
 mesh.sqlite3*
 __pycache__/
+mesh.state
+mesh.state.tmp-*
+mesh.lock
+*.managed.toml.applied
+*.managed.toml.lock
+*.snapshot.replica
+*.snapshot.partial
+*.snapshot.receipt
+*.snapshot.*.tmp-*

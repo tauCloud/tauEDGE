@@ -2,7 +2,9 @@
 
 只需给分节点分发网关配置时，使用[原生配置中心](CLUSTER.md)。下文的进程处理跨节点服务发现、授权和流量转发。
 
-开发分支提供独立的 EDGE 分发进程，使用 Python 3.11+ 标准库中的 asyncio、TLS 1.3、tomllib 和 SQLite。普通 C++ 网关不依赖 Python。运行分发模式时，在每个节点部署 `apps/mesh/`。本机配置交付还需要 `scripts/deliver_config.py` 和接收节点安装的独立程序。命令从仓库根目录执行。macOS 的系统 Python 可能太旧，先确认 `python3 --version`。
+分发进程由默认 C++ 程序 `tauedge mesh` 提供，使用 PACE 的 TLS 1.3、TCP 和本机套接字。普通网关、配置中心、分发进程各自启动。本机交付只需安装所选的独立 PORT 或 WAVE 程序，无需 Python。
+
+从旧部署迁移时，先停止所有旧分发进程和适配器。备份节点私有目录，在旧环境执行一次 `python3 -I scripts/migrate_mesh.py west`，把 west 目录的 SQLite 版本记录导出为 `mesh.state`。脚本保留历史版本，停止原有租约，拒绝覆盖已有状态。随后递增策略 `revision`，核对证书名称，在所有相关节点切换程序再重新登记租约。发现未迁移的 `mesh.sqlite3` 时服务拒绝启动。新建节点可直接启动。
 
 ```text
 PORT client → EDGE west → mTLS → EDGE east → PORT server
@@ -20,7 +22,7 @@ PORT 和 WAVE 各自管理配置、服务身份与设备。服务适配器用自
 openssl x509 -in east.pem -outform der | openssl dgst -sha256
 ```
 
-每个节点独占一个私有目录，保留其中的 `mesh.sqlite3` 及其日志。以下示例的主机名和指纹占位符需要替换。分发监听器需允许本机适配器从 127.0.0.1 连接，跨机时同时放行指定对端。控制命令同时要求回环地址和登记过的本机服务证书。节点证书没有本机服务权限。
+每个节点独占一个私有目录，保留其中的 `mesh.state` 和 `mesh.lock`。以下示例的主机名和指纹占位符需要替换。分发监听器需允许本机适配器从 127.0.0.1 连接，跨机时同时放行指定对端。控制命令同时要求回环地址和登记过的本机服务证书。节点证书没有本机服务权限。
 
 `east/mesh.toml` 在服务端登记 PORT 的 TLS 控制端口。
 
@@ -36,6 +38,7 @@ key = "east.key"
 [[peer]]
 id = "west"
 host = "west.example.net"
+server_name = "west.example.net"
 port = 19443
 pins = ["<west-cert-sha256>"]
 
@@ -62,6 +65,7 @@ key = "west.key"
 [[peer]]
 id = "east"
 host = "east.example.net"
+server_name = "east.example.net"
 port = 19443
 pins = ["<east-cert-sha256>"]
 
@@ -95,6 +99,7 @@ expires = 1893456000
 ```toml
 port = 19443
 ca = "ca.pem"
+server_name = "west.example.net"
 cert = "client-adapter.pem"
 key = "client-adapter.key"
 pins = ["<west-cert-sha256>"]
@@ -103,17 +108,17 @@ pins = ["<west-cert-sha256>"]
 先检查并启动两端分发进程，以下以 west 为例。然后分别启动原有 PORT 程序，使用各自的 TOML。
 
 ```sh
-python3 -I -B apps/mesh check -c west/mesh.toml
-python3 -I -B apps/mesh serve -c west/mesh.toml
+tauedge mesh check -c west/mesh.toml
+tauedge mesh serve -c west/mesh.toml
 ```
 
 POSIX 主机上用每个适配器跟踪所在机器的服务进程。服务进程的 PID 由本地服务管理器提供。建议让管理器把适配器和对应服务放在同一生命周期中，避免旧 PID 被复用。适配器每 10 秒续租，正常退出或被跟踪进程退出时撤销，异常退出后 30 秒内过期。控制接口也允许有独立健康检查的服务管理器在确认服务就绪后主动提交绝对截止时间，最长 300 秒。
 
 ```sh
-python3 -I -B apps/mesh maintain -c west/adapter.toml --pid "$PORT_CLIENT_PID"
-python3 -I -B apps/mesh status -c west/adapter.toml
-python3 -I -B apps/mesh discover -c west/adapter.toml
-python3 -I -B apps/mesh monitor -c west/adapter.toml --route home
+tauedge mesh maintain -c west/adapter.toml --pid "$PORT_CLIENT_PID"
+tauedge mesh status -c west/adapter.toml
+tauedge mesh discover -c west/adapter.toml
+tauedge mesh monitor -c west/adapter.toml --route home
 ```
 
 `status` 查询本机租约和版本。手工管理时用 `publish --version N --until EPOCH`、`withdraw --version N`。同一版本只接受相同内容，不能用重复消息延长租约。不要同时使用手工和自动续租。`monitor --route home --since STAMP` 只返回该授权下的状态，未变更时返回 `unchanged` 和期限。`discover` 并发查询本实例获准监控的来源，返回当前在线的路由和期限。可带 `--since STAMP`，收到更新后用新列表替换旧列表，空列表表示全部下线。健康租约反映适配器的声明，业务可用性仍以实际连接结果为准。
@@ -126,24 +131,22 @@ python3 -I -B apps/mesh monitor -c west/adapter.toml --route home
 
 ```toml
 [local]
-program = "/usr/local/bin/tauedge"
 socket = "/var/run/tauedge/west.sock"
 ```
 
-本机适配器的 TOML 改用以下三个字段。这里的 `server_uid` 指运行分发进程的账号。客户端在发送请求前检查服务端 UID，服务端使用内核返回的 UID 选择对应服务。两端共享原有的租约、版本、授权和审计规则。
+本机适配器的 TOML 改用以下两个字段。这里的 `server_uid` 指运行分发进程的账号。客户端在发送请求前检查服务端 UID，服务端使用内核返回的 UID 选择对应服务。两端共享原有的租约、版本、授权和审计规则。
 
 ```toml
-program = "/usr/local/bin/tauedge"
 socket = "/var/run/tauedge/west.sock"
 server_uid = 501
 ```
 
-预先建立由服务账号持有、权限为 0700 的私有目录。示例假定适配器和分发进程由同一专用账号运行。套接字默认仅属主可使用。若需不同账号访问，管理员还要单独授予目录遍历和套接字访问权限。保持路径短，预留未占用的名字。分发进程启动本机的 `tauedge mesh-listen`，适配器使用 `tauedge mesh-call`。退出时监听器清理自己创建的路径，已有文件不会被覆盖。身份不匹配、平台不支持或端点不可用时拒绝操作，不自动切换成 TCP。业务数据入口和节点间流量均不经过这个控制通道。
+预先建立由服务账号持有、权限为 0700 的私有目录。示例假定适配器和分发进程由同一专用账号运行。套接字默认仅属主可使用。若需不同账号访问，管理员还要单独授予目录遍历和套接字访问权限。保持路径短，预留未占用的名字。两端直接使用 PACE 本机套接字。旧的 `program` 字段只为兼容配置保留，程序不会执行它。退出时监听器清理自己创建的路径，已有文件不会被覆盖。身份不匹配、平台不支持或端点不可用时拒绝操作，不自动切换成 TCP。业务数据入口和节点间流量均不经过这个控制通道。
 
 ## 信任、授权和撤销
 
-- TLS 使用专用 ALPN `tau-edge/1`。双方校验证书链后，还要匹配完整叶证书指纹。对端名来自本地登记表。握手成功不会自动授予资源访问权，未经授权的对端不能列出全站服务。相比站点 HTTPS 的 SPKI 读者，即使重签证书时沿用公钥，分发进程也需要更新指纹。
-- 每个身份最多配置两个指纹，便于先加新证书、切换、再删旧证书。配置变化时递增节点 `revision`，检查后重启分发进程，已有连接随进程停止。该版本下需重新授权租约。删除节点或父授权时同步删除涉及该节点或父授权的子路径。SQLite 保存策略版本、租约序号、撤销和对象失效下限。保持目录固定，禁止复制旧数据库覆盖当前状态。
+- TLS 使用专用 ALPN `tau-edge/1`。双方校验证书链后，还要匹配完整叶证书指纹。拨号端还会验证 DNS SAN。在 `[[peer]]` 和适配器配置中用 `server_name` 指定对端证书名，缺省为 `localhost`。握手成功不会自动授予资源访问权，未经授权的对端不能列出全站服务。相比站点 HTTPS 的 SPKI 读者，即使重签证书时沿用公钥，分发进程也需要更新指纹。
+- 每个身份最多配置两个指纹，便于先加新证书、切换、再删旧证书。配置变化时递增节点 `revision`，检查后重启分发进程，已有连接随进程停止。该版本下需重新授权租约。删除节点或父授权时同步删除涉及该节点或父授权的子路径。独占锁和原子替换的 `mesh.state` 保存策略版本、租约序号、撤销和对象失效下限。保持目录固定，禁止复制旧数据库覆盖当前状态。
 - 每一跳本地核对路径、方向、租户、资源、类型、操作及有效期。两端权限取交集。控制接口区分发布、撤回、监控、读、写、失效和转发。审计输出包含节点、角色对应的本机标识、资源、决策和策略版本，不记录证书、令牌、对象或 TOML 内容。
 - `bind` 和 `target` 都只允许配置固定的 IPv4 回环端口。业务入口是透明 TCP 或对象 HTTP 接口，访问者不直接提交节点证书。把入口放在可信主机或隔离网络命名空间内，限制本机进程的访问。PORT、WAVE 自己的认证继续生效。站点入口只应交给有授权检查的网关。不要把管理接口或任意可选目标暴露为业务服务。
 

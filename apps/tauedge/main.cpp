@@ -7,7 +7,7 @@
 #include <glaze/json.hpp>
 
 int tau_cluster_main(int argc, char** argv);
-int tau_local_main(int argc, char** argv);
+int tau_mesh_main(int argc, char** argv);
 int tau_node_main(int argc, char** argv);
 
 int main(int argc, char** argv)
@@ -16,9 +16,9 @@ int main(int argc, char** argv)
     {
         return tau_cluster_main(argc, argv);
     }
-    if (argc > 1 && (std::string_view(argv[1]) == "mesh-listen" || std::string_view(argv[1]) == "mesh-call"))
+    if (argc > 1 && std::string_view(argv[1]) == "mesh")
     {
-        return tau_local_main(argc, argv);
+        return tau_mesh_main(argc, argv);
     }
     // Emit only local delivery references. Loading the gateway must never
     // implicitly create files, run another binary or restart a service.

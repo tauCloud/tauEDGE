@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import socket
 import socketserver
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,7 @@ import time
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(sys.argv[1]).resolve()
-MESH = [sys.executable, "-I", "-B", ROOT / "apps/mesh"]
+MESH = [BIN / "tauedge", "mesh"]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.argv[1] = str(BIN / "tauwave")
 from mesh_cert import cert
@@ -163,13 +164,25 @@ def main(root, stack):
         files["b"].write_text(ambiguous)
         assert subprocess.run([*MESH, "check", "-c", files["b"]], capture_output=True).returncode
     files["b"].write_text(original)
+    with sqlite3.connect(root / "a/mesh.sqlite3") as db:
+        db.execute("CREATE TABLE state (key TEXT PRIMARY KEY, rev INTEGER, value TEXT)")
+        db.executemany("INSERT INTO state VALUES(?,?,?)", [("policy", 1, '["a","old"]'), ("lease/deleted", 9, "[1,0]")])
+    start(stack, files["a"], False)
+    subprocess.run([sys.executable, "-I", ROOT / "scripts/migrate_mesh.py", root / "a"], check=True)
+    start(stack, files["a"], False)
+    files["a"].write_text(files["a"].read_text().replace("revision=1", "revision=2"))
     running = {n: start(stack, conf) for n, conf in files.items()}
+    assert json.loads((root / "a/mesh.state").read_text())["entries"]["lease/deleted"]["version"] == 9
     ctl(root, "wrong", "status", success=False)
     assert not ctl(root, "siteb", "status")["active"]
     for actor in ("other", "rotated"):
         agent(actor, "a")
         ctl(root, actor, "status", success=False)
     agent("sitea", "a", "other")
+    ctl(root, "sitea", "status", success=False)
+    agent("sitea", "a")
+    adapter = root / "sitea.toml"
+    adapter.write_text(adapter.read_text() + 'server_name="wrong.example"\n')
     ctl(root, "sitea", "status", success=False)
     agent("sitea", "a")
     assert get(ingress["site"], "/")[0] == 503
@@ -240,6 +253,8 @@ def main(root, stack):
         s.sendall(b"ok")
         assert s.recv(2) == b"ok"
         ctl(root, "exita", "withdraw", "--version", 2)
+        # A new lease before the next guard tick must not rescue the old stream.
+        publish("exita", 3)
         assert s.recv(1) == b""
     print("PASS real PORT work streams, WAVE exit, VNet account isolation, established stream withdrawal")
     ctl(root, "sitea", "withdraw", "--version", 2)
@@ -267,7 +282,7 @@ def main(root, stack):
     assert get(ingress["site"], "/")[0] == 200
     stop(running["a"])
     original = files["a"].read_text()
-    files["a"].write_text(original.replace("revision=1", "revision=2").replace(identity["sitea"], identity["rotated"])
+    files["a"].write_text(original.replace("revision=2", "revision=3").replace(identity["sitea"], identity["rotated"])
                           .replace('["read","monitor"]', '["monitor"]'))
     files["a"].with_suffix(".log").write_text("")
     running["a"] = start(stack, files["a"])

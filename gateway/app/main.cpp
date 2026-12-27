@@ -36,7 +36,11 @@ namespace node = tau::edge::node;
 constexpr std::string_view usage =
     R"(usage:
   )" TAU_COMMAND R"( run -c <file>            run a node
-  )" TAU_COMMAND R"( cluster check|serve|sync|watch -c <cluster.toml>
+  )" TAU_COMMAND R"( cluster check|serve|sync|watch|status -c <cluster.toml>
+  )" TAU_COMMAND R"( mesh check|serve -c <mesh.toml>
+  )" TAU_COMMAND R"( mesh maintain -c <adapter.toml> --pid N
+  )" TAU_COMMAND R"( mesh status|discover|monitor|publish|withdraw|write|invalidate -c <adapter.toml>
+                                   [--route ID] [--since HASH] [--version N] [--until UNIX_TIME]
   )" TAU_COMMAND R"( migrate-backend -c <current> --to <next> [--ack-seq N] [--dry-run]
                                    rotate the token or move an offline ledger to a reconciled backend URL
   )" TAU_COMMAND R"( archive -c <file> --period N --output <new-file>
