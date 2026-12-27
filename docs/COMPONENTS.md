@@ -29,7 +29,7 @@ xmake run tauedge --features
 
 Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 EDGE，代理、设备和 VPN 交给 WAVE，隧道两端分别交给 PORT。参见[独立站点和代理](WEB.md#网站与独立代理)与[独立源站分发](DISTRIBUTION.md)。旧的 `--gateway_only=n` 和 `--tunnels=enabled` 不再用于组装 EDGE。需要保持旧部署的同端口 QUIC 交接或进程内目录时，先保留原版并验证迁移方案。
 
-准备全部组件后，`bash scripts/build_services.sh release` 分别执行各项目的独立构建，得到 `build-services/bin/` 下的 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client`。网站分发和多进程测试使用各自的配置，不能把它们拼接成一份配置。
+准备全部组件后，`python3 -I scripts/build_services.py release` 分别执行各项目的独立构建，得到 `build-services/bin/` 下的 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client`。网站分发和多进程测试使用各自的配置，不能把它们拼接成一份配置。
 
 标准构建不获取 PORT。它从 FIN 选取地址与路由工具，从 TIDE 选取传输接口，从 WAVE 选取配置、路由和节点运行时代码。它不编译 TUN 设备、用户态协议栈、代理协议或 VPN 服务端。Linux 仍可选用操作系统已有的 VPN 接口。FIN 的虚拟设备由 WAVE 的 TUN 功能使用，WAVE 的服务端还需要网络包处理和用户态出网能力。
 

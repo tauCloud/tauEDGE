@@ -114,13 +114,13 @@ jobs:
           xmake build -P registry/tests/fin -y
           xmake run -P registry/tests/fin fin-consumer
       - name: Build independent gateway, proxy and tunnel executables
-        shell: bash
-        run: bash scripts/build_services.sh debug ${{ matrix.toolchain }}
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I scripts/build_services.py debug ${{ matrix.toolchain }}
       - name: Configure WAVE SDK and protocol unit tests
+        id: configure-sdk
         run: xmake f -c -m debug --gateway=n -y ${{ matrix.toolchain }}
       # A failed package install only names its log file: retry verbosely to print the compiler's errors.
       - name: Package install diagnostics
-        if: failure()
+        if: failure() && steps.configure-sdk.outcome == 'failure'
         run: xmake f -m debug --gateway=n -y -vD ${{ matrix.toolchain }}
       - name: Build
         run: xmake build -a -y
@@ -335,15 +335,18 @@ jobs:
           xmake f -o build-release -m release --gateway=n -y ${{ matrix.toolchain }}
           xmake build -y tauedge_tun_bench
       # Use a clean default configuration, separate from the integration and TUN builds.
+      - name: Build native release CLI
+        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
+        run: |
+          xmake f -c -P deps -y
+          xmake build -P deps -y
+          xmake f -c -o build-publish -m release --tests=n -y ${{ matrix.toolchain }}
+          xmake build -y tauedge
       - name: Verify release CLI
         if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
         shell: bash
         run: |
-          xmake f -c -P deps -y
-          xmake build -P deps -y
           test "$(cat deps/src/PROFILE)" = gateway
-          xmake f -c -o build-publish -m release --tests=n -y ${{ matrix.toolchain }}
-          xmake build -y tauedge
           binary=$(find build-publish -type f \( -name tauedge -o -name tauedge.exe \) -print -quit)
           test -n "$binary"
           version=$("$binary" --version | tr -d '\r')
@@ -459,7 +462,7 @@ jobs:
       - name: Install GCC 14 and tools
         run: sudo apt-get update && sudo apt-get install -y g++-14 lsof iptables unzip
       - name: Build independent release executables
-        run: bash scripts/build_services.sh release --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
+        run: python3 -I scripts/build_services.py release --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
       - uses: actions/setup-go@v5
         with:
           go-version: '1.26.x'

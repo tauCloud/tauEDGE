@@ -56,7 +56,7 @@ the node default or a VPN listener requires a restart.
 
 For optional components, run `xmake f -c -P deps --components=all -y` and `xmake build -P deps -y` first.
 Configure the root with `xmake f -c -m release --tide=y -y` for the [outbound AnyTLS client](examples/gateway-anytls.toml).
-Run `bash scripts/build_services.sh release` to build each service separately for local testing.
+Run `python3 -I scripts/build_services.py release` to build each service separately for local testing.
 The component table below describes the full source set.
 See [upstream groups and probes](examples/gateway-pool.toml) and
 [HTTPS reverse proxying and TLS passthrough](examples/gateway-web.toml).
