@@ -245,11 +245,40 @@ void check_publishing(
         }
         return;
     }
+    const bool restricted =
+        std::ranges::any_of(*inbound.routes, [](const auto& route) { return route.readers.has_value(); });
+    if (restricted && (inbound.type != "reverse_proxy" || !inbound.client_ca_file || inbound.target || inbound.files))
+    {
+        out.push_back({path + ".routes", "readers require client_ca_file on an HTTP listener without fallback"});
+    }
     std::set<std::pair<std::string, std::string_view>> seen;
     for (std::size_t i = 0; i < inbound.routes->size(); ++i)
     {
         const auto& route = (*inbound.routes)[i];
         const auto field = std::format("{}.routes[{}]", path, i);
+        if (restricted)
+        {
+            if (!route.readers || route.readers->empty() || route.readers->size() > 256)
+            {
+                out.push_back({field + ".readers", "set 1 to 256 readers on every route of a restricted listener"});
+            }
+            else
+            {
+                for (const auto& reader : *route.readers)
+                {
+                    if (reader.node.empty() || reader.node.size() > 128 || reader.node == config.node.id
+                        || std::ranges::any_of(reader.node, [](unsigned char c) { return c <= 32 || c == 127; })
+                        || reader.certificate_path.empty() || reader.certificate_path.contains('\0')
+                        || (reader.expires_at && *reader.expires_at <= 0))
+                    {
+                        out.push_back(
+                            {field + ".readers",
+                             "expected a remote node, certificate_path and optional positive Unix expiry"}
+                        );
+                    }
+                }
+            }
+        }
         if (route.origins)
         {
             const auto& entries = *route.origins;
@@ -465,6 +494,29 @@ void check_forwarding(
 
 void check_gateway(std::vector<problem>& out, const edge_config& config)
 {
+    if (config.delivery)
+    {
+        std::set<std::pair<std::string, std::string>> instances;
+        for (const auto& entry : *config.delivery)
+        {
+            // The operator selects the service directory. Documents can name
+            // only ordinary sibling TOML files, never executable or output paths.
+            constexpr std::string_view allowed = "abcdefghijklmnopqrstuvwxyz0123456789-_";
+            if ((entry.service != "wave" && entry.service != "port-server" && entry.service != "port-client")
+                || entry.instance.empty() || entry.instance.size() > 64
+                || entry.instance.find_first_not_of(allowed) != std::string::npos || !entry.revision
+                || entry.source.size() <= 5 || entry.source.size() > 128 || !entry.source.ends_with(".toml")
+                || std::string_view(entry.source).substr(0, entry.source.size() - 5).find_first_not_of(allowed)
+                       != std::string::npos
+                || !instances.emplace(entry.service, entry.instance).second)
+            {
+                out.push_back(
+                    {"delivery",
+                     "expected a unique service and instance, positive revision and a simple TOML source name"}
+                );
+            }
+        }
+    }
     const bool proxy = has_proxy_egress(config);
     const bool tun = std::ranges::find(config.inbound, "tun", &inbound_config::type) != config.inbound.end();
     const bool vpn = config.outbound

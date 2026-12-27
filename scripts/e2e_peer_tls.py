@@ -12,14 +12,15 @@ import tempfile
 
 # python -I omits the script directory.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from e2e_distribution import HOST, node, ready, unavailable
+from e2e_distribution import HOST, get, node, ready, unavailable
+from e2e_management import wait_for
 sys.path.pop(0)
 
 TLS = Path(__file__).resolve().parents[1] / "examples/tls"
 ASSET = "/peer.txt"
 
 
-def client_identity(root, name):
+def client_identity(root, name, issuer=None):
     # Use throwaway client roots independent of the sample server's root.
     def openssl(*args):
         subprocess.run(["openssl", *args], cwd=root, check=True, stdout=subprocess.DEVNULL)
@@ -36,13 +37,15 @@ keyUsage=critical,keyCertSign,cRLSign
 keyUsage=critical,digitalSignature
 extendedKeyUsage=clientAuth
 """)
-    for key in (f"{name}.key", f"{name}-ca.key"):
+    for key in ([f"{name}.key"] if issuer else [f"{name}.key", f"{name}-ca.key"]):
         openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", key)
-    openssl("req", "-config", "ca.cnf", "-new", "-x509", "-key", f"{name}-ca.key",
-            "-subj", f"/CN={name}-ca", "-days", "1", "-sha256", "-out", f"{name}-ca.pem")
+    if not issuer:
+        issuer = name
+        openssl("req", "-config", "ca.cnf", "-new", "-x509", "-key", f"{name}-ca.key",
+                "-subj", f"/CN={name}-ca", "-days", "1", "-sha256", "-out", f"{name}-ca.pem")
     openssl("req", "-new", "-key", f"{name}.key", "-subj", f"/CN={name}", "-out", f"{name}.csr")
-    openssl("x509", "-req", "-days", "1", "-sha256", "-in", f"{name}.csr", "-CA", f"{name}-ca.pem",
-            "-CAkey", f"{name}-ca.key", "-set_serial", "2", "-extfile", "client.cnf", "-out", f"{name}.pem")
+    openssl("x509", "-req", "-days", "1", "-sha256", "-in", f"{name}.csr", "-CA", f"{issuer}-ca.pem",
+            "-CAkey", f"{issuer}-ca.key", "-set_serial", "2" if issuer == name else "3", "-extfile", "client.cnf", "-out", f"{name}.pem")
 
 
 def run(binary, root):
@@ -52,9 +55,10 @@ def run(binary, root):
             sock.bind((HOST, 0))
             return sock.getsockname()[1]
 
-        origin, https, h2, missing, wrong, untrusted = (port() for _ in range(6))
+        origin, https, h2, missing, wrong, untrusted, other = (port() for _ in range(7))
     for name in ("east", "west"):
         client_identity(root, name)
+    client_identity(root, "north", "east")
     trust = root / "clients.pem"
     trust.write_bytes((root / "east-ca.pem").read_bytes())
     (root / "www").mkdir()
@@ -92,7 +96,23 @@ upstream_key_path="{peer}.key"
     config = root / "edge.toml"
     config.write_text('[node]\nid="edge"\nservices=["gateway"]\n' +
                       listener(https, "east") + listener(h2, "east", "h2") + listener(missing, None) +
-                      listener(wrong, "west") + listener(untrusted, "east", ca="east-ca.pem"))
+                      listener(wrong, "west") + listener(untrusted, "east", ca="east-ca.pem") +
+                      listener(other, "north", "h2"))
+    # Every route on a restricted listener needs an explicit read grant.
+    base = origin_config.read_text().replace('files={root="www"}', '')
+    grant = 'readers=[{node="east",certificate_path="east.pem"}]'
+    north = grant.replace("east", "north")
+    def route(path, readers):
+        return f'[[inbound.routes]]\npath="{path}"\nfiles={{root="www"}}\n{readers}\n'
+
+    restricted = base + route("/", grant) + route("/north", north)
+    for bad in (base + route("/", "readers=[]"), base + route("/", grant) + route("/north", ""),
+                restricted.replace('client_ca_file="clients.pem"', ''),
+                restricted.replace('north.pem', 'east.pem'), restricted.replace('east.pem', 'missing.pem')):
+        invalid = root / "invalid.toml"
+        invalid.write_text(bad)
+        if not subprocess.run([binary, "check", "-c", invalid], capture_output=True).returncode:
+            raise RuntimeError("invalid peer grant accepted")
     for settings in [origin_config, config]:
         subprocess.run([binary, "check", "-c", settings], check=True)
     with subprocess.Popen([binary, "run", "-c", origin_config]) as proc:
@@ -121,6 +141,30 @@ upstream_key_path="{peer}.key"
                     response.read()
                 unavailable(https, ASSET)
                 unavailable(h2, ASSET)
+                trust.write_bytes((root / "east-ca.pem").read_bytes())
+                origin_config.write_text(restricted)
+                proc.send_signal(signal.SIGHUP)
+                wait_for(lambda: get(https, ASSET)[0] == 200, "reader pin activation")
+                ready(h2, ASSET, b"shared")
+                ready(other, "/north/peer.txt", b"shared")
+                for port, path in [(other, ASSET), (h2, "/north/peer.txt"), (https, "/north/peer.txt")]:
+                    if get(port, path, {"X-Node-ID": "east"})[0] != 403:
+                        raise RuntimeError("same-CA peer crossed the selected route")
+                with contextlib.closing(http.client.HTTPConnection(HOST, https, timeout=3)) as conn:
+                    for method, status in [("HEAD", 200), ("POST", 403)]:
+                        conn.request(method, ASSET)
+                        response = conn.getresponse()
+                        response.read()
+                        if response.status != status:
+                            raise RuntimeError(f"{method} returned {response.status}")
+                expired = grant.replace('node=', 'expires_at=1,node=')
+                origin_config.write_text(base + route("/", expired) + route("/north", north))
+                proc.send_signal(signal.SIGHUP)
+                wait_for(lambda: get(h2, ASSET)[0] == 403, "expired grant rejection")
+                if get(https, ASSET)[0] != 403:
+                    raise RuntimeError("expired grant remained active")
+                ready(other, "/north/peer.txt", b"shared")
+                print("PASS same-CA public key bindings, route isolation, expiry and read-only methods")
         finally:
             proc.terminate()
             try:

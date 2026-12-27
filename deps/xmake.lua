@@ -55,9 +55,8 @@ target("components")
         -- Keep source releases of the default gateway free of device, stack, tunnel,
         -- proxy and VPN implementations. Include the original license and build metadata.
         local gateway = {
-            tauFIN = {"net", "include/tau/net", "include/tau/tun/address.hpp", "include/tau/tun/device.hpp",
-                      "include/tau/tun/route.hpp", "src/address.cpp", "src/prefix.cpp", "src/prefix_mask.hpp",
-                      "src/route*.cpp", "src/route_impl.hpp", "src/windows_ip_helper.hpp", "src/device_impl.hpp", "src/bsd_route.hpp", "src/netlink_linux.hpp"},
+            tauFIN = {"net/endpoint.lua", "net/endpoint.cpp", "net/listen.cpp", "net/normalize.cpp",
+                      "include/tau/net", "include/tau/tun/address.hpp", "src/address.cpp", "src/prefix.cpp", "src/prefix_mask.hpp"},
             tauTIDE = {"tau_transfer", "LICENSING.md", "PORT-LINKING-LICENSE.md"},
             tauWAVE = {"LICENSING.md", "app/main.cpp", "app/command.hpp", "runtime/xmake.lua",
                        "runtime/edge/backend", "runtime/edge/route", "runtime/edge/config/*.hpp",

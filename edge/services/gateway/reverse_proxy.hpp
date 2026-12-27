@@ -4,6 +4,8 @@
 #include <pace/gateway/services.hpp>
 #include <pace/net/tcp.hpp>
 
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -30,6 +32,14 @@ struct tunnel_origin
     mutable std::shared_ptr<const web_proxy> proxy{};
 };
 
+using peer_key = std::array<std::byte, 32>;
+
+struct site_reader
+{
+    std::string node;
+    std::optional<std::int64_t> expires_at;
+};
+
 struct http_destination
 {
     target address;
@@ -42,6 +52,7 @@ struct http_destination
     std::vector<std::string> tags{};
     mutable std::string last_tunnel{};
     std::vector<directory_entry::pointer> directory{};
+    std::map<peer_key, site_reader> readers{};
 };
 
 struct http_route

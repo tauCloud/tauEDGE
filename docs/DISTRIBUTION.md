@@ -37,7 +37,7 @@ upstream_certificate_path = "east.pem"
 upstream_key_path = "east.key"
 ```
 
-客户端 CA 定义信任组。需要按节点隔离时，为各组设置独立监听器和专用 CA。双向认证只用于 TCP 上的 TLS，不能在该监听器开启 HTTP/3 或 Alt-Svc。回源客户端身份只允许一个固定的加密目标，可以通过单条路由指定。信任根轮换后重载配置，原先的连接将无法继续访问。用 `python3 -I scripts/e2e_peer_tls.py /path/to/tauedge` 在回环验证。
+客户端 CA 定义信任组。需要按节点隔离时，可为各组设置独立监听器和专用 CA，或[在同一 CA 下为各条路由绑定节点公钥](NODE_ACCESS.md#只让-east-获取商品目录)。双向认证只用于 TCP 上的 TLS，不能在该监听器开启 HTTP/3 或 Alt-Svc。回源客户端身份只允许一个固定的加密目标，可以通过单条路由指定。信任根轮换后重载配置，原先的连接将无法继续访问。用 `python3 -I scripts/e2e_peer_tls.py /path/to/tauedge` 在回环验证。
 
 ## 一个源站，两个边缘站点
 

@@ -86,14 +86,14 @@ public:
 private:
     pace::task<void> handle_connection(pace::tcp::stream client) override
     {
-        auto handle = requests(client.remote_endpoint());
+        const auto remote = client.remote_endpoint();
         pace::http2::server_options h2;
         h2.request_timeout = 5min;
         h2.send_timeout = 30s;
         h2.bounds.max_concurrent_handlers = 8;
         if (options_.h2c)
         {
-            co_await pace::http2::serve_connection(std::move(client), std::move(handle), h2);
+            co_await pace::http2::serve_connection(std::move(client), requests(remote), h2);
             co_return;
         }
         pace::http1::server_options server;
@@ -103,14 +103,15 @@ private:
         server.send_timeout = 30s;
         if (!options_.credentials)
         {
-            co_await pace::http1::serve_connection(std::move(client), std::move(handle), std::move(server));
+            co_await pace::http1::serve_connection(std::move(client), requests(remote), std::move(server));
             co_return;
         }
         pace::tls::config tls;
         tls.identity = options_.credentials;
-        if (options_.client_trust)
+        auto trust = options_.client_trust;
+        if (trust)
         {
-            tls.trust = options_.client_trust;
+            tls.trust = trust;
             tls.client_auth = pace::tls::client_authentication::require;
         }
         tls.alpn = options_.alpn;
@@ -119,6 +120,17 @@ private:
             pace::deadline::after(10s),
             pace::tls::accept(std::move(client), std::move(tls))
         );
+        // A handshake may span a trust-store reload. Never assign its peer to the new policy.
+        if (trust != options_.client_trust)
+        {
+            co_return;
+        }
+        std::optional<peer_key> identity;
+        if (trust && secured.peer_verified() && !secured.peer_certificates().empty())
+        {
+            identity = pace::crypto::spki_sha256(secured.peer_certificates().front());
+        }
+        auto handle = requests(remote, identity);
         if (secured.selected_protocol() == "h2")
         {
             co_await pace::http2::serve_connection(std::move(secured), std::move(handle), h2);

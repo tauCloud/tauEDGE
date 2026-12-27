@@ -1,12 +1,12 @@
 # tauEDGE
 
-**[0.1.0-alpha.5](RELEASE_NOTES.md)** is a preview for testing. Start with the loopback [gateway example](examples/gateway.toml).
+**Development branch.** [Alpha 5 notes](RELEASE_NOTES.md) describe the pending preview. Start with the loopback [gateway example](examples/gateway.toml).
 Configuration and APIs may change. The included sample credentials are public. Replace them before using
 any listener outside a private test environment. Native OS IKEv2 client compatibility is still under test.
 
 tauEDGE is a distributed edge gateway and content server. A node can serve its own site, forward TCP and
 UDP traffic and publish selected services from authenticated peers. Use standalone [WAVE](https://github.com/tauCloud/tauWAVE) for proxy and VPN access and [PORT](https://github.com/tauCloud/tauPORT) for reverse tunnels.
-Built with C++23, xmake and [PACE 1.3.4](https://github.com/TabNahida/PACE/releases/tag/v1.3.4).
+Built with C++23, xmake and [PACE 1.3.7](https://github.com/TabNahida/PACE/releases/tag/v1.3.7).
 
 **Independent services.** The desktop downloads and the default source build run the gateway.
 Use `tauedge --features` to inspect a binary. A standard build prints `tauedge gateway`. Use
@@ -17,7 +17,9 @@ processes can run behind the gateway. Split combined configurations before upgra
 WAVE can handle HTTP/3 and Hysteria 2 on one UDP port and forward web traffic to EDGE.
 The [three-node example](docs/DISTRIBUTION.md) uses PORT for origins that dial out. Enable
 [signed directory updates](docs/DISTRIBUTION.md#签名目录与自动选源) for automatic failover and cache invalidation.
-See [node permissions](docs/NODE_ACCESS.md) for trust boundaries and revocation behavior.
+For private origins, [bind route readers to mTLS keys](docs/NODE_ACCESS.md#只让-east-获取商品目录).
+Each program owns its TOML. Operators can opt into [versioned local configuration delivery](docs/COMPONENTS.md#本机配置交付).
+The [roadmap](docs/PLAN.md#147-节点授权与依赖边界) assigns future inter-node distribution to EDGE.
 
 **Access services.** [VNet links](docs/NETWORKS.md#跨节点互联) connect explicitly authorized devices belonging to
 the same account across nodes, including sites with different IPv4 subnets. With the directory enabled,
@@ -83,7 +85,7 @@ its original ledger using the matching unused receipt.
 [The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Use the [AnyTLS client example](examples/gateway-anytls.toml) only with `--tide=y`.
 
-The [component lock](deps/0.1.0-alpha.3.lock) selects source packages from
+The [component lock](deps/0.1.0-dev.2.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles, separate deployment and rollback](docs/COMPONENTS.md).
 A gateway can forward to standalone services while serving Web traffic.

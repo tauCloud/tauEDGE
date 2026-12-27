@@ -38,6 +38,15 @@ def verify(deps):
     wanted = set(manifest["components"])
     if profile == "gateway":
         wanted.remove("tau_port")
+        fin = src / "tau_tun"
+        # Reject device and route sources even if somebody refreshed the digest.
+        def entries(path):
+            return {p.name for p in path.iterdir() if p.name != ".DS_Store"}
+
+        if entries(fin / "src") != {"address.cpp", "prefix.cpp", "prefix_mask.hpp"}:
+            raise ValueError("gateway must only stage FIN address codecs")
+        if entries(fin / "include/tau/tun") != {"address.hpp"}:
+            raise ValueError("unexpected TUN headers in gateway profile")
     if {p.name for p in src.iterdir() if p.is_dir()} != wanted:
         raise ValueError("component set does not match profile")
     for name in sorted(wanted):

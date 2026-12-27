@@ -26,3 +26,8 @@ single-state.json.tmp-*
 /deps/src/
 /deps/stage/
 /deps/previous/
+
+# Local service delivery copies may contain private settings.
+tauedge-*.managed.toml
+tauedge-*.managed.lock
+.tauedge-*.tmp

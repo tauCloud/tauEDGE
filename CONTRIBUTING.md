@@ -37,7 +37,7 @@ xmake test
 
 Windows CI uses the runner's default MSVC toolset. PACE 1.3.4 includes the [optimized reverse proxy build fix](https://github.com/TabNahida/PACE/issues/72).
 
-If an existing package repository cannot find PACE 1.3.4, run `xmake repo -u tau-repo -P deps` and configure again.
+If a cached package repository cannot find PACE 1.3.7 or the development packages, run `xmake repo -P deps -u tau-repo` and `xmake repo -u tau-repo` before configuring again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
 The mobile SDK builds the WAVE client runtime without gateway services. Run the host steps before selecting a cross toolchain.

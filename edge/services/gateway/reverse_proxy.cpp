@@ -132,14 +132,28 @@ struct request_policy
     // The incoming request may have been moved or destroyed by the time the response finishes.
     std::string origin_path;
     directory_entry::pointer entry;
+    const std::shared_ptr<const pace::crypto::trust_store>& active_trust;
+    std::shared_ptr<const pace::crypto::trust_store> accepted_trust;
+    std::optional<std::int64_t> reader_expiry;
     std::optional<std::chrono::steady_clock::time_point> started{};
     bool completed = false;
     bool failed = false;
     bool denied = false;
     asset_exchange* exchange = nullptr;
 
+    bool authorized() const
+    {
+        using namespace std::chrono;
+        return active_trust == accepted_trust
+               && (!reader_expiry || floor<seconds>(system_clock::now()).time_since_epoch().count() < *reader_expiry);
+    }
+
     bool current() const
     {
+        if (!authorized())
+        {
+            return false;
+        }
         return !origin || (entry ? entry->current(*origin, origin_path) : handler.origin_current(*origin, origin_path));
     }
 
@@ -228,7 +242,12 @@ struct request_policy
         try
         {
             const auto scope = co_await handler.authorize_http(session, host);
-            // Awaiting the request body or policy can cross a withdrawal or invalidation.
+            // The policy check or request body may span a reload or the end of a grant.
+            if (!authorized())
+            {
+                route.rejection = pace::http::text("Forbidden\n", 403);
+                co_return route;
+            }
             if (!current())
             {
                 route.rejection = pace::http::text("Origin changed\n", 503);
@@ -451,14 +470,14 @@ void http_publisher::publish(reverse_proxy_options options) noexcept
     options_ = std::move(options);
 }
 
-pace::http::handler http_publisher::requests(const pace::tcp::endpoint& peer)
+pace::http::handler http_publisher::requests(const pace::tcp::endpoint& peer, std::optional<peer_key> identity)
 {
     const target source{detail::unmap_ipv4(peer.address), peer.port};
-    return [this, source, connection = next_connection_id(), client_trust = options_.client_trust](
+    return [this, source, identity, connection = next_connection_id(), client_trust = options_.client_trust](
                pace::http::request request,
                pace::http::body_reader& input,
                pace::http::body_writer& output
-           ) { return dispatch(std::move(request), source, connection, client_trust, input, output); };
+           ) { return dispatch(std::move(request), source, connection, identity, client_trust, input, output); };
 }
 
 const http_destination* http_publisher::match(std::string_view host, std::string_view path) const
@@ -481,6 +500,7 @@ pace::task<void> http_publisher::dispatch(
     pace::http::request request,
     target source,
     std::uint64_t connection,
+    std::optional<peer_key> identity,
     std::shared_ptr<const pace::crypto::trust_store> client_trust,
     pace::http::body_reader& input,
     pace::http::body_writer& output
@@ -528,6 +548,21 @@ pace::task<void> http_publisher::dispatch(
     }
     using enum detail::backend_protocol;
     const bool websocket = request.headers.find("upgrade") != request.headers.end();
+    // Grants apply to the matched route. Never fall through to a broader route after a denial.
+    std::optional<std::int64_t> reader_expiry;
+    if (!backend->readers.empty())
+    {
+        const auto reader = identity ? backend->readers.find(*identity) : backend->readers.end();
+        const auto now =
+            std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now()).time_since_epoch().count();
+        if (reader == backend->readers.end() || (reader->second.expires_at && now >= *reader->second.expires_at)
+            || (request.method != "GET" && request.method != "HEAD") || websocket)
+        {
+            co_await reply(pace::http::text("Forbidden\n", 403));
+            co_return;
+        }
+        reader_expiry = reader->second.expires_at;
+    }
     const auto protocol = backend->protocol;
     const bool grpc = grpc_content_type(request.header("content-type"));
     if ((websocket && (backend->files || (protocol != http && protocol != https)))
@@ -606,7 +641,10 @@ pace::task<void> http_publisher::dispatch(
         limit,
         origin,
         origin ? std::string(*path) : std::string{},
-        backend->directory.empty() ? nullptr : options_.subscriptions.at(origin->tag)
+        backend->directory.empty() ? nullptr : options_.subscriptions.at(origin->tag),
+        options_.client_trust,
+        std::move(client_trust),
+        reader_expiry
     };
     auto cache = backend->cache;
     const bool eligible = cache && asset_exchange::eligible(request);
@@ -685,9 +723,28 @@ void prepare(reverse_proxy_options& options)
     {
         prepare_backend(*options.fallback);
     }
+    const auto restricted =
+        std::ranges::any_of(options.routes, [](const auto& route) { return !route.destination.readers.empty(); });
+    if ((options.fallback && !options.fallback->readers.empty())
+        || (restricted && (!options.client_trust || options.fallback)))
+    {
+        throw std::invalid_argument("reverse_proxy: reader grants require a dedicated mTLS route");
+    }
+    std::map<peer_key, std::string> identities;
     std::set<std::pair<std::string, std::string>> seen;
     for (auto& route : options.routes)
     {
+        if (restricted && route.destination.readers.empty())
+        {
+            throw std::invalid_argument("reverse_proxy: a restricted listener requires readers on every route");
+        }
+        for (const auto& [key, reader] : route.destination.readers)
+        {
+            if (identities.emplace(key, reader.node).first->second != reader.node)
+            {
+                throw std::invalid_argument("reverse_proxy: one public key cannot identify two nodes");
+            }
+        }
         prepare_backend(route.destination);
         auto host = route.host.empty() ? std::optional(std::string{}) : detail::canonical_route_host(route.host);
         const auto path = detail::canonical_route_path(route.path);

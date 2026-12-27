@@ -105,7 +105,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 9dec5e70519e4a7a06bad4edc75115546514ca53
+          ref: d8af707437da23099a1bb742fcf55d8c2195835e
           path: registry
           persist-credentials: false
       - name: Install and run the tauFIN consumer
@@ -153,6 +153,7 @@ jobs:
           test -n "$binary"
           python3 -I scripts/e2e_dual_stack.py build-services/bin/tauedge
           python3 -I scripts/e2e_site_gateway.py build-services/bin/tauedge "$binary"
+          python3 -I -B scripts/e2e_delivery.py build-services/bin
           python3 -I scripts/e2e_backend.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary"
           python3 -I scripts/e2e_archive.py "$binary" --history
@@ -712,7 +713,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 9dec5e70519e4a7a06bad4edc75115546514ca53
+          ref: d8af707437da23099a1bb742fcf55d8c2195835e
           path: registry
           persist-credentials: false
       - name: Build and test in a FreeBSD VM
@@ -780,7 +781,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 9dec5e70519e4a7a06bad4edc75115546514ca53
+          ref: d8af707437da23099a1bb742fcf55d8c2195835e
           path: registry
           persist-credentials: false
       - name: Install and run the tauFIN consumer

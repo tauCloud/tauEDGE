@@ -40,8 +40,10 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 
 -- PACE's package recipe lives in tauCloud/tauRepo. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
-add_repositories("tau-repo https://github.com/tauCloud/tauRepo.git")
-add_requires("pace 1.3.4", {configs = {
+local checkout = os.getenv("TAUCLOUD_LOCAL")
+add_repositories(checkout and ("tau-local " .. path.join(checkout, "tauRepo"))
+                          or "tau-repo https://github.com/tauCloud/tauRepo.git")
+add_requires("pace 1.3.7", {configs = {
     -- Optimize across QUIC transport and runtime boundaries on desktop macOS.
     lto = is_plat("macosx") and is_mode("release") or nil,
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.
@@ -98,7 +100,7 @@ end
 includes("deps/src/tau_tide/tau_transfer")
 if gateway_only then
     add_defines("TAUEDGE_GATEWAY_ONLY")
-    includes("deps/src/tau_tun/net")
+    includes("deps/src/tau_tun/net/endpoint.lua")
     if with_tide then
         -- Do not bring in the protocol servers or VPN adapters for one outgoing transport.
         add_defines("TAU_GATEWAY_TIDE")

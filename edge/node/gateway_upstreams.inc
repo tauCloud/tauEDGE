@@ -142,6 +142,21 @@ services::gateway::reverse_proxy_options make_web_options(const config::inbound_
             {
                 destination = web_destination(route.path, route.target, route.files);
             }
+            if (route.readers)
+            {
+                for (const auto& reader : *route.readers)
+                {
+                    const auto chain =
+                        pace::crypto::certificates_from_pem(read_file(reader.certificate_path, "peer certificate"));
+                    const auto key = pace::crypto::spki_sha256(chain.front());
+                    if (!destination.readers
+                             .emplace(key, services::gateway::site_reader{reader.node, reader.expires_at})
+                             .second)
+                    {
+                        throw std::invalid_argument("duplicate reader public key on a route");
+                    }
+                }
+            }
             if (route.cache)
             {
                 destination.cache = std::make_shared<services::gateway::asset_cache>(

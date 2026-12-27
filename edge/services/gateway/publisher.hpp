@@ -17,7 +17,7 @@ public:
     /// Snapshot only on the owning context.
     [[nodiscard]] site_statistics statistics() const;
 
-    pace::http::handler requests(const pace::tcp::endpoint& peer);
+    pace::http::handler requests(const pace::tcp::endpoint& peer, std::optional<peer_key> identity = {});
 
 protected:
     reverse_proxy_options options_;
@@ -28,6 +28,7 @@ private:
         pace::http::request request,
         target source,
         std::uint64_t connection,
+        std::optional<peer_key> identity,
         std::shared_ptr<const pace::crypto::trust_store> client_trust,
         pace::http::body_reader& input,
         pace::http::body_writer& output

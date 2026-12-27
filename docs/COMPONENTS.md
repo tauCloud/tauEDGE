@@ -3,7 +3,7 @@
 从 Alpha 4 起，官方桌面版和新建构建目录都默认只运行网关。已发布的 Alpha 3 包保持原有组合。
 升级前运行 `tauedge --features` 确认能力，再用 `tauedge check -c 现有配置.toml` 检查配置。若配置要求未编译的服务，启动会失败。可以保留现有节点，把代理或隧道迁移到独立进程，再切换入口。
 
-EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，配方版本 `0.1.0-alpha.3` 选取 WAVE 和 PORT Alpha 3，保留 FIN 和 TIDE Alpha 2 的源码提交。官方源码压缩包预置网关子集。从 Git 检出时，在项目根目录执行下列命令。前两步在构建主机运行，交叉编译参数从第四步开始传入。
+EDGE 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，开发配方 `0.1.0-dev.2` 固定 WAVE 开发提交，保留原有 PORT、FIN 和 TIDE 提交。官方源码压缩包预置网关子集。从 Git 检出时，在项目根目录执行下列命令。前两步在构建主机运行，交叉编译参数从第四步开始传入。
 
 ```sh
 xmake f -c -P deps -y
@@ -31,9 +31,9 @@ Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 ED
 
 准备全部组件后，`python3 -I scripts/build_services.py release` 分别执行各项目的独立构建，得到 `build-services/bin/` 下的 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client`。网站分发和多进程测试使用各自的配置，不能把它们拼接成一份配置。
 
-标准构建不获取 PORT。它从 FIN 选取地址与路由工具，从 TIDE 选取传输接口，从 WAVE 选取配置、路由和节点运行时代码。它不编译 TUN 设备、用户态协议栈、代理协议或 VPN 服务端。Linux 仍可选用操作系统已有的 VPN 接口。FIN 的虚拟设备由 WAVE 的 TUN 功能使用，WAVE 的服务端还需要网络包处理和用户态出网能力。
+标准构建不获取 PORT。它从 FIN 选取端点与地址工具，从 TIDE 选取传输接口，从 WAVE 选取配置、路由和节点运行时代码。它不编译 TUN 设备、用户态协议栈、代理协议或 VPN 服务端。Linux 仍可选用操作系统已有的 VPN 接口。FIN 的虚拟设备由 WAVE 的 TUN 功能使用，WAVE 的服务端还需要网络包处理和用户态出网能力。
 
-网关使用 FIN 的 `tau_endpoint` 解析 `host:port`、`[IPv6]:port` 与 CIDR 前缀，统一 IPv4 和 IPv6 地址的比较。指定 UDP 出站网卡时还会调用 `tau_net` 的接口绑定工具。这些功能与创建 TUN 设备无关。WAVE 的 `runtime` 同时承载配置加载、路由、DNS、重载、管理 API 和会话调度，网关还复用其命令行入口。只运行网关时不需要安装或启动 WAVE。
+网关使用 FIN 的 `tau_endpoint` 解析 `host:port`、`[IPv6]:port` 与 CIDR 前缀，统一 IPv4 和 IPv6 地址的比较。出站网卡绑定使用 PACE，Windows 和 macOS 双栈 UDP 还会为映射地址补设 IPv4 网卡选项。这些功能与创建 TUN 设备无关。WAVE 的 `runtime` 同时承载配置加载、路由、DNS、重载、管理 API 和会话调度，网关还复用其命令行入口。只运行网关时不需要安装或启动 WAVE。
 
 后续先将主机网络工具与虚拟设备适配拆成独立构建目标，再把共享运行时与代理服务的编译清单分开。是否需要独立仓库取决于实际复用需求。详见[拆分计划](PLAN.md#147-节点授权与依赖边界)。
 
@@ -48,6 +48,38 @@ python3 -I scripts/e2e_components.py --server /path/to/tauport-server \
   --client /plain/tauport-client --tide-client /linked/tauport-client \
   --wave /path/to/tauwave --edge /path/to/tauedge
 ```
+
+## 本机配置交付
+
+默认让 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client` 分别以 `run -c` 读取自己的文件。以下开发功能由本机运维人员显式执行。仅在需要按版本向某个服务交付配置时，在正常工作的 EDGE 配置中添加引用。EDGE 不读取子服务的源文件内容。不同实例使用各自受保护的目录，不要放在站点根目录中。
+
+```toml
+[[delivery]]
+service = "wave"
+instance = "west"
+revision = 1
+source = "wave.toml"
+
+[[delivery]]
+service = "port-server"
+instance = "west"
+revision = 1
+source = "port.toml"
+```
+
+`source` 相对于操作员为该实例指定的目录。文件名主体和实例名只接受小写字母、数字、下划线和连字符。服务可选 `wave`、`port-client` 或 `port-server`。对应实例的源文件、托管文件和相对路径引用的证书应在同一私有目录下解析。二进制目录和目标目录都由本机操作员提供，不能由清单指定。
+
+```sh
+bin="$PWD/build-services/bin"
+"$bin/tauedge" deliveries -c edge.toml
+python3 -I scripts/deliver_config.py -c edge.toml --bin-dir "$bin" \
+  --service wave --instance west --directory /etc/tauwave/west
+"$bin/tauwave" run -c /etc/tauwave/west/tauedge-wave-west.managed.toml
+```
+
+第一条程序命令打印验证后的 JSON 清单。脚本将一个不超过 4 MiB 的完整 TOML 文件交给指定程序执行 `check`，通过后才发布同目录的托管副本，保留独立源文件。首次发布要求文件系统支持同目录硬链接，更新使用原子替换。相同版本与内容重复执行不写盘。内容改变或回滚都须提高版本号。托管文件首行保存版本，请勿手动修改。保留上一次的源文件备份，避免删除托管文件后丢失版本记录。
+
+`published` 表示本机文件已更新。进程启动、重载和确认生效仍由各自的服务管理器负责。多个实例逐一交付，当前没有跨实例事务。网关启动或重载不会自动运行部署脚本。脚本不发送远端配置，不自动授予节点访问权。使用 `python3 -I scripts/e2e_delivery.py build-services/bin` 验证。
 
 ## 发布前检查
 
