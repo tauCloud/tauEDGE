@@ -29,8 +29,8 @@ def bridge():
     run("ip", "link", "set", "lan", "up")
     for node in "bc":
         run("ip", "tuntap", "add", "dev", node, "mode", "tap")
-        run("ip", "link", "set", node, "master", "lan")
-        run("ip", "link", "set", node, "up")
+        run("ip", "link", "set", "dev", node, "master", "lan")
+        run("ip", "link", "set", "dev", node, "up")
 
 
 def prepare(root, edge, version):

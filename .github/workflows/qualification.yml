@@ -10,7 +10,7 @@ permissions:
   actions: read
 # A regular push or a new CI run must not cancel an ongoing experiment.
 concurrency:
-  group: qualification-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'recheck:') }}
+  group: qualification-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'recheck:') && github.run_id || 'full' }}
   cancel-in-progress: false
 
 jobs:
@@ -31,10 +31,11 @@ jobs:
           run=$GITHUB_RUN_ID
           profiles='["anytls","vless","vision","reality","hysteria2"]'
           if [[ "$TITLE" == recheck:* ]]; then
-            [[ "$TITLE" =~ ^recheck:[[:space:]]+([0-9]+)[[:space:]]+(anytls|vless|vision|reality|hysteria2|all)([[:space:]]|$) ]]
+            [[ "$TITLE" =~ ^recheck:[[:space:]]+([0-9]+)[[:space:]]+(anytls|vless|vision|reality|hysteria2|all|recovery)([[:space:]]|$) ]]
             run=${BASH_REMATCH[1]}
             profile=${BASH_REMATCH[2]}
-            if [[ "$profile" != all ]]; then profiles=$(jq -cn --arg p "$profile" '[$p]'); fi
+            if [[ "$profile" == recovery ]]; then profiles='[]'
+            elif [[ "$profile" != all ]]; then profiles=$(jq -cn --arg p "$profile" '[$p]'); fi
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" |
               jq -e --arg ref "$GITHUB_REF_NAME" --arg repo "$GITHUB_REPOSITORY" \
               '.head_repository.full_name == $repo and .head_branch == $ref and
@@ -107,7 +108,7 @@ jobs:
   link:
     needs: [source, build]
     if: >-
-      !cancelled() && needs.source.result == 'success' &&
+      !cancelled() && needs.source.result == 'success' && needs.source.outputs.protocols != '[]' &&
       (needs.build.result == 'success' || startsWith(github.event.head_commit.message, 'recheck:'))
     runs-on: ubuntu-24.04
     timeout-minutes: 150
