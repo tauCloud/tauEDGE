@@ -167,6 +167,7 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--mib", type=int, default=2)
     parser.add_argument("--datagrams", type=int, default=64)
+    parser.add_argument("--keep-going", action="store_true", help="collect independent cases before failing the job")
     args = parser.parse_args()
     impaired = any(c != "clean" for c in args.cases)
     if impaired and (not sys.platform.startswith("linux") or not shutil.which("tc")):
@@ -190,10 +191,19 @@ def main():
         if shutil.which("ethtool"):
             command("ethtool", "-K", "lo", "tso", "off", "gso", "off", "gro", "off")
     emit(kernel=platform.release(), cases=CASES, runs=args.runs, mib=args.mib, offloads_disabled=impaired and bool(shutil.which("ethtool")))
+    failures = []
     with tempfile.TemporaryDirectory() as tmp, origin() as endpoints:
         for profile in args.profiles:
             for case in args.cases:
-                measure(args, Path(tmp), profile, endpoints, case)
+                try:
+                    measure(args, Path(tmp), profile, endpoints, case)
+                except (RuntimeError, OSError) as exc:
+                    if not args.keep_going:
+                        raise
+                    emit(profile=profile, case=case, error=str(exc))
+                    failures.append(f"{profile}/{case}: {exc}")
+    if failures:
+        raise RuntimeError("failed cases: " + ", ".join(failures))
 
 
 if __name__ == "__main__":

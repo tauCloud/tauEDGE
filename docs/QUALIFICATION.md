@@ -1,6 +1,6 @@
 # 发布前长测和压力测试
 
-[Linux Release 工作流](../.github/workflows/qualification.yml)在开发分支推送修改工作流的 `qualify:` 提交时启动。工作流进入默认分支后也可手动触发。普通 CI 不取消长测，不推送标签或发布包。下载的测试二进制均核对同一构建生成的 SHA-256。
+[Linux Release 工作流](../.github/workflows/qualification.yml)在开发分支推送修改工作流的 `qualify:` 提交时启动。工作流进入默认分支后也可手动触发。推送包含工作流文件或受监测测试脚本变更的 `benchmark:` 提交时，仅重建协议测试程序并重跑五种链路测试。单项工况出错后继续收集独立工况样本，最后统一判失败。普通 CI 不取消长测，不推送标签或发布包。下载的测试二进制均核对同一构建生成的 SHA-256。
 
 ## 三中心并发负载
 
@@ -38,3 +38,12 @@ python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400
 Linux 托管运行器的混合测试将默认接收缓冲上限和默认大小至少设为 8 MiB，结束时恢复。每轮保存缺失序号与网络命名空间内 UDP 错误增量。干净回环任何丢包仍判失败。首次采用系统默认参数的 Hysteria 2 测试出现漏包，此轮调优结果需要和默认参数结果区分。
 
 PACE 1.3.10 后，Mac 模拟 160 ms RTT 和 100 Mbit/s、4 条 QUIC 连接、每方向 2 MiB 连跑 5 轮。直接启动 8 并发的上传中位数为 5.979 MiB/s，先跑单流再转 8 并发为 0.918 MiB/s。独立控制器测试复现 probe_bw 下的带宽估计衰减，已提交 [PACE #90](https://github.com/TabNahida/PACE/issues/90)。
+
+开发配方 `0.1.0-dev.7` 使用 CUBIC 作为网关 Hysteria 2 出站的自动上传控制器。用锁定依赖重新构建并重复上述单流转 8 并发实验，上传中位数为 5.978 MiB/s，下载中位数为 5.941 MiB/s。[原始数据](benchmarks/hysteria2-1310.jsonl)中同一组分段使用相同的客户端池。重现命令如下。
+
+```sh
+python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hysteria2 \
+  --cases delay --clients 1 8 --quic-connections 4 --runs 5 --mib 2
+```
+
+本机干净回环混合测试使用 1、8、32 并发，每个方向每组 16 MiB、3 轮。1152 个 UDP 数据报全部返回。Linux 内核队列下的长流、短连接和 UDP 混合压力另行验收，不能从此处的短测推断。

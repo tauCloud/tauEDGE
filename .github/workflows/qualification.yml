@@ -10,12 +10,12 @@ permissions:
   actions: read
 # A regular push or a new CI run must not cancel an ongoing experiment.
 concurrency:
-  group: qualification-${{ github.ref }}-${{ startsWith(github.event.head_commit.message, 'recheck:') && github.run_id || 'full' }}
+  group: qualification-${{ github.ref }}-${{ (startsWith(github.event.head_commit.message, 'recheck:') || startsWith(github.event.head_commit.message, 'benchmark:')) && github.run_id || 'full' }}
   cancel-in-progress: false
 
 jobs:
   source:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'qualify:') || startsWith(github.event.head_commit.message, 'recheck:')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'qualify:') || startsWith(github.event.head_commit.message, 'benchmark:') || startsWith(github.event.head_commit.message, 'recheck:')
     runs-on: ubuntu-24.04
     outputs:
       run: ${{ steps.select.outputs.run }}
@@ -31,6 +31,7 @@ jobs:
         run: |
           run=$GITHUB_RUN_ID
           profile=all
+          if [[ "$TITLE" == benchmark:* ]]; then profile=links; fi
           profiles='["anytls","vless","vision","reality","hysteria2"]'
           if [[ "$TITLE" == recheck:* ]]; then
             [[ "$TITLE" =~ ^recheck:[[:space:]]+([0-9]+)[[:space:]]+(anytls|vless|vision|reality|hysteria2|all|recovery|links)([[:space:]]|$) ]]
@@ -48,11 +49,11 @@ jobs:
           echo "protocols=$profiles" >> "$GITHUB_OUTPUT"
 
   build:
-    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'qualify:')
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'qualify:') || startsWith(github.event.head_commit.message, 'benchmark:')
     strategy:
       fail-fast: false
       matrix:
-        target: [gateway, protocols]
+        target: ${{ fromJSON(startsWith(github.event.head_commit.message, 'benchmark:') && '["protocols"]' || '["gateway","protocols"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -99,6 +100,7 @@ jobs:
           overwrite: true
 
   endurance:
+    if: ${{ !startsWith(github.event.head_commit.message, 'benchmark:') }}
     needs: build
     strategy:
       fail-fast: false
@@ -136,7 +138,7 @@ jobs:
           (cd bin && sha256sum -c SHA256SUMS && chmod +x tau*)
           bash scripts/ci_netem.sh --edge "$PWD/bin/tauedge" --wave "$PWD/bin/tauwave" \
             --profiles "${{ matrix.protocol }}" --clients 1 8 32 --mib 16 --runs 3 \
-            --cases clean delay weak loss reorder | tee samples.jsonl
+            --keep-going --cases clean delay weak loss reorder | tee samples.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
