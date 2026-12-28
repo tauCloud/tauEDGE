@@ -166,7 +166,19 @@ target = "{HOST}:{target}"
                 for n in args.clients:
                     fields = {}
                     for mode, key in [(b"D", "down"), (b"U", "up")]:
-                        rates = [await asyncio.to_thread(bulk, tcp, n, args.mib, mode) for _ in range(args.runs)]
+                        rates, latencies = [], []
+                        for _ in range(args.runs):
+                            transfer = asyncio.create_task(asyncio.to_thread(bulk, tcp, n, args.mib, mode))
+                            try:
+                                if args.probes:
+                                    while not transfer.done():
+                                        await asyncio.sleep(.05)
+                                        if not transfer.done():
+                                            latencies.append(await asyncio.to_thread(ping, tcp, 10))
+                            finally:
+                                rates.append(await transfer)
+                        if latencies:
+                            fields[key+"_probe_ms"] = metrics(latencies)
                         fields[key+"_mib_s"] = metrics(rates)
                     if args.quic_connections and profile == "hysteria2":
                         if len(link.flows) > args.quic_connections:
@@ -184,6 +196,7 @@ async def main():
         parser.add_argument("--"+name, required=True, type=Path)
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, default=PROFILES)
     parser.add_argument("--cases", nargs="+", choices=CASES, default=list(CASES))
+    parser.add_argument("--probes", action="store_true", help="open short TCP sessions during bulk transfers")
     parser.add_argument("--seed", type=int, default=37)
     parser.add_argument("--clients", type=int, nargs="+", default=[1, 8])
     parser.add_argument("--mib", type=int, default=2)

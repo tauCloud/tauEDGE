@@ -167,10 +167,11 @@ def main():
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--mib", type=int, default=2)
     parser.add_argument("--datagrams", type=int, default=64)
+    parser.add_argument("--isolate", action="store_true", help="use an isolated Linux loopback even for clean-only runs")
     parser.add_argument("--keep-going", action="store_true", help="collect independent cases before failing the job")
     args = parser.parse_args()
-    impaired = any(c != "clean" for c in args.cases)
-    if impaired and (not sys.platform.startswith("linux") or not shutil.which("tc")):
+    isolated = args.isolate or any(c != "clean" for c in args.cases)
+    if isolated and (not sys.platform.startswith("linux") or not shutil.which("tc")):
         parser.error("Linux with iproute2 required")
     if any(p != "raw" for p in args.profiles) and not args.edge:
         parser.error("supply --edge")
@@ -178,7 +179,7 @@ def main():
         parser.error("supply --wave")
     if min(*args.clients, args.runs, args.mib, args.datagrams) < 1 or any(4*args.mib % n for n in args.clients):
         parser.error("positive counts and whole 256 KiB blocks per stream required")
-    if impaired:
+    if isolated:
         ns = os.readlink("/proc/self/ns/net")
         if "TAU_NETEM_PARENT" not in os.environ:
             flags = [] if os.geteuid() == 0 else ["--map-root-user"]
@@ -190,7 +191,7 @@ def main():
         command("ip", "link", "set", "lo", "mtu", "1500", "up")
         if shutil.which("ethtool"):
             command("ethtool", "-K", "lo", "tso", "off", "gso", "off", "gro", "off")
-    emit(kernel=platform.release(), cases=CASES, runs=args.runs, mib=args.mib, offloads_disabled=impaired and bool(shutil.which("ethtool")))
+    emit(kernel=platform.release(), cases=CASES, runs=args.runs, mib=args.mib, offloads_disabled=isolated and bool(shutil.which("ethtool")))
     failures = []
     with tempfile.TemporaryDirectory() as tmp, origin() as endpoints:
         for profile in args.profiles:

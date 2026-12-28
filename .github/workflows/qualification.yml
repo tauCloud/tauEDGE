@@ -46,7 +46,10 @@ jobs:
           fi
           if [[ "$profile" == all || "$profile" == recovery ]]; then echo "recovery=yes" >> "$GITHUB_OUTPUT"; fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
-          echo "protocols=$profiles" >> "$GITHUB_OUTPUT"
+          matrix=$(jq -c '[.[] | if . == "hysteria2" then
+            {protocol: ., scenario: ("clean","delay","weak","loss","reorder")}
+            else {protocol: ., scenario: "all"} end]' <<< "$profiles")
+          echo "protocols=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'qualify:') || startsWith(github.event.head_commit.message, 'benchmark:')
@@ -120,7 +123,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        protocol: ${{ fromJSON(needs.source.outputs.protocols) }}
+        include: ${{ fromJSON(needs.source.outputs.protocols) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -136,13 +139,15 @@ jobs:
         shell: bash
         run: |
           (cd bin && sha256sum -c SHA256SUMS && chmod +x tau*)
+          cases=(clean delay weak loss reorder)
+          if [[ "${{ matrix.scenario }}" != all ]]; then cases=("${{ matrix.scenario }}"); fi
           bash scripts/ci_netem.sh --edge "$PWD/bin/tauedge" --wave "$PWD/bin/tauwave" \
             --profiles "${{ matrix.protocol }}" --clients 1 8 32 --mib 16 --runs 3 \
-            --keep-going --cases clean delay weak loss reorder | tee samples.jsonl
+            --keep-going --isolate --cases "${cases[@]}" | tee samples.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: release-netem-${{ matrix.protocol }}
+          name: release-netem-${{ matrix.protocol }}-${{ matrix.scenario }}
           path: samples.jsonl
           overwrite: true
 
