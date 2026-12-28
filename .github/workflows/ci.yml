@@ -69,7 +69,9 @@ jobs:
         run: |
           edge=$(find build-default -type f -name tauedge -print -quit)
           sudo unshare --mount --propagation private python3 -I -B scripts/e2e_recovery.py --edge "$edge" --tmpfs
-          python3 -I -B scripts/soak_cluster.py --edge "$edge" | tee "$RUNNER_TEMP/cluster.jsonl"
+          python3 -I -B scripts/soak_cluster.py --edge "$edge" --seconds 28 --period 4 --clients 16 \
+            --crash-interval 12 | tee "$RUNNER_TEMP/cluster.jsonl"
+          python3 -I -B scripts/soak_report.py "$RUNNER_TEMP/cluster.jsonl" --seconds 28 >> "$GITHUB_STEP_SUMMARY"
       - name: Test the TIDE clients and standalone WAVE and PORT processes
         run: |
           xmake f -c -P deps --components=all -y

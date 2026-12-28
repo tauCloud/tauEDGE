@@ -4,21 +4,42 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import re
 
 PROFILES = {"steady": (4, 60, 0, 0), "failover": (16, 30, 900, 0), "snapshots": (32, 45, 3600, 240)}
 SEGMENTS = 5
 SEGMENT_SECONDS = 86400 // SEGMENTS
 
 
-def resource_stats(applied):
+def resource_stats(applied, changes, require_pids):
+    # Only the center deliberately stopped at a takeover may get a new PID.
+    # Historical CI samples have no PIDs, but do record each restart boundary.
+    restarted = {row["revision"]: row["recovered"] for row in changes}
     result = {}
+    for row in applied:
+        pids = [row["processes"][name].get("pid") for name in ("a", "b", "c", "watch", "gateway")]
+        if require_pids or any(pid is not None for pid in pids):
+            if any(type(pid) is not int or pid <= 0 for pid in pids) or len(set(pids)) != 5:
+                raise ValueError("missing or invalid process identity")
     for process in ("a", "b", "c", "watch", "gateway"):
-        result[process] = {}
-        for key in ("fds", "rss_kib"):
-            values = [row["processes"][process][key] for row in applied]
-            if min(values) <= 0:
-                raise ValueError(f"invalid {process} {key} sample")
-            result[process][key] = dict(first=values[0], last=values[-1], peak=max(values))
+        lifetimes = []
+        for row in applied:
+            revision = row["revision"]
+            sample = row["processes"][process]
+            pid = sample.get("pid")
+            if not lifetimes or restarted.get(revision - 1) == process:
+                lifetimes.append(dict(first_revision=revision, pid=pid))
+            current = lifetimes[-1]
+            if current["pid"] != pid:
+                raise ValueError(f"unexpected {process} restart at revision {revision}")
+            current["last_revision"] = revision
+            for key in ("fds", "rss_kib"):
+                value = sample[key]
+                if type(value) is not int or value <= 0:
+                    raise ValueError(f"invalid {process} {key} sample")
+                stats = current.setdefault(key, dict(first=value, peak=value))
+                stats.update(last=value, peak=max(stats["peak"], value))
+        result[process] = lifetimes
     return result
 
 
@@ -32,7 +53,11 @@ def validate(path, seconds):
     if (seconds <= 0 or start["duration"] != seconds or end["measured_seconds"] < seconds
             or not math.isclose(elapsed, end["measured_seconds"], abs_tol=1.001)):
         raise ValueError(f"{path}: inconsistent segment duration")
-    if any(x["seconds"] > y["seconds"] or x["sync_retries"] > y["sync_retries"]
+    binary = start.get("binary_sha256")
+    if binary is not None and not re.fullmatch(r"[0-9a-f]{64}", binary):
+        raise ValueError(f"{path}: invalid executable digest")
+    if any(not math.isfinite(row["seconds"]) for row in events) or any(
+           x["seconds"] > y["seconds"] or x["sync_retries"] > y["sync_retries"]
            for x, y in zip(events, events[1:])):
         raise ValueError(f"{path}: non-monotonic time or retry count")
 
@@ -56,10 +81,14 @@ def validate(path, seconds):
             probes, datagrams = row["total_probes"], row["total_datagrams"]
             traffic.append(row)
         elif kind == "takeover":
-            if (not receipts or row["revision"] != len(receipts) or row["recovered"] != leader
+            if (not receipts or len(traffic) != len(receipts) - 1
+                    or changes and changes[-1]["revision"] == row["revision"]
+                    or row["revision"] != len(receipts) or row["recovered"] != leader
                     or row["leader"] == leader or row["leader"] not in ("a", "b", "c")
                     or row["crashes"] != len(changes) + 1):
                 raise ValueError(f"{path}: inconsistent takeover")
+            if binary is not None and not 0 < row.get("resync_ms", 0) <= row["elapsed_ms"]:
+                raise ValueError(f"{path}: inconsistent resync time")
             leader = row["leader"]
             changes.append(row)
         else:
@@ -69,24 +98,48 @@ def validate(path, seconds):
     if (bool(start["crash_interval"]) != bool(changes) or end["crashes"] != len(changes)
             or sorted({x["recovered"] for x in changes}) != end["rotated"]):
         raise ValueError(f"{path}: inconsistent crash or rotation record")
-    resources = resource_stats(receipts)
+    timeline = [start, *receipts, end]
+    gap = max(b["seconds"] - a["seconds"] for a, b in zip(timeline, timeline[1:]))
+    # Bound missing evidence even if the timestamps and final duration agree.
+    # Allow for takeover, three publication waits and process sampling.
+    if start["period"] <= 0 or gap > start["period"] + 120 or end["seconds"] - receipts[-1]["seconds"] > 10:
+        raise ValueError(f"{path}: missing receipt coverage")
+    if changes:
+        interval = start["crash_interval"]
+        if changes[0]["revision"] != 1 or changes[-1]["revision"] >= len(receipts):
+            raise ValueError(f"{path}: missing initial takeover or post-takeover receipt")
+        # A crash is scheduled from the preceding recovery, after the next
+        # publication. Do not accept a single crash followed by hours of inactivity.
+        delays = [b["seconds"] - a["seconds"] for a, b in zip(changes, changes[1:])]
+        if (any(d + .001 < interval for d in delays)
+                or max([*delays, end["seconds"] - changes[-1]["seconds"]]) > interval + start["period"] + 120):
+            raise ValueError(f"{path}: inconsistent takeover schedule")
+    resources = resource_stats(receipts, changes, binary is not None)
     latencies = sorted(x["confirmed_ms"] for x in receipts)
     return dict(profile=(start["clients"], start["period"], start["crash_interval"], start["snapshot_kib"]),
+                binary_sha256=binary, max_receipt_gap_s=round(gap, 3),
                 sha256=hashlib.sha256(raw).hexdigest(), seconds=end["measured_seconds"], revisions=len(receipts),
                 crashes=len(changes), sync_retries=end["sync_retries"], rotated=end["rotated"],
+                slowest_resync_ms=max((x["resync_ms"] for x in changes if "resync_ms" in x), default=None),
                 slowest_takeover_ms=max((x["elapsed_ms"] for x in changes), default=0),
                 p95_confirmation_ms=latencies[math.ceil(len(receipts)*.95)-1], slowest_confirmation_ms=latencies[-1],
                 total_bytes=sum(t["verified_bytes"] for t in traffic), probes=probes, datagrams=datagrams,
-                peak_gateway_rss_kib=resources["gateway"]["rss_kib"]["peak"],
-                peak_gateway_fds=resources["gateway"]["fds"]["peak"], resources=resources)
+                peak_gateway_rss_kib=resources["gateway"][0]["rss_kib"]["peak"],
+                peak_gateway_fds=resources["gateway"][0]["fds"]["peak"], resources=resources)
 
 
-def segments(paths, seconds, profile=None):
-    if profile:
+def segments(paths, seconds, profile=None, continuous=False):
+    if continuous:
+        if not profile or seconds != 86400 or len(paths) != 1:
+            raise ValueError("continuous qualification requires one 86400s sample and a load profile")
+    elif profile:
         expected = {f"soak-{profile}-{i}" for i in range(1, SEGMENTS + 1)}
         if seconds != SEGMENT_SECONDS or len(paths) != SEGMENTS or {p.parent.name for p in paths} != expected:
             raise ValueError(f"{profile}: expected five numbered segments")
     results = [validate(path, seconds) for path in sorted(paths)]
+    binaries = {r["binary_sha256"] for r in results}
+    if len(binaries) != 1 or continuous and None in binaries:
+        raise ValueError("missing or inconsistent executable identity")
     if len({r["sha256"] for r in results}) != len(results):
         raise ValueError("duplicate segment contents")
     if len({r["profile"] for r in results}) != 1 or profile and results[0]["profile"] != PROFILES[profile]:
@@ -98,19 +151,33 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--seconds", required=True, type=int)
-    parser.add_argument("--profile", choices=PROFILES, help="require a full numbered 24-hour CI set")
+    parser.add_argument("--profile", choices=PROFILES, help="require 24 hours of the selected load profile")
+    parser.add_argument("--continuous", action="store_true", help="require one 24-hour deployment with PID evidence")
     args = parser.parse_args()
-    results = segments(args.paths, args.seconds, args.profile)
-    print(f"### Verified load ({args.profile or 'individual samples'})")
+    results = segments(args.paths, args.seconds, args.profile, args.continuous)
+    mode = "continuous 24h" if args.continuous else "segmented 24h" if args.profile else "individual samples"
+    print(f"### Verified load ({mode}{' / ' + args.profile if args.profile else ''})")
     print()
     print(f"Total {sum(r['seconds'] for r in results)} s across {len(results)} fresh deployments. "
           f"Longest single deployment {max(r['seconds'] for r in results)} s.")
+    if results[0]["binary_sha256"]:
+        print(f"Executable SHA-256 `{results[0]['binary_sha256']}`")
+    else:
+        print("Legacy samples lack executable and PID evidence. They cannot qualify as a continuous run.")
     print()
-    print("| Segment | Revisions | Takeovers | Retries | Confirm p95 ms | Max takeover ms | GiB | TCP probes | UDP |")
-    print("|---|---|---|---|---|---|---|---|---|")
+    print("| Segment | Revisions | Takeovers | Retries | Confirm p95 ms | Max resync ms | Max takeover ms | GiB | TCP probes | UDP |")
+    print("|---|---|---|---|---|---|---|---|---|---|")
     for i, r in enumerate(results, 1):
         print(f"| {i} | {r['revisions']} | {r['crashes']} | {r['sync_retries']} | {r['p95_confirmation_ms']} |"
-              f" {r['slowest_takeover_ms']} | {r['total_bytes']/2**30:.2f} | {r['probes']} | {r['datagrams']} |")
+              f" {r['slowest_resync_ms'] or '–'} | {r['slowest_takeover_ms']} | {r['total_bytes']/2**30:.2f} |"
+              f" {r['probes']} | {r['datagrams']} |")
+    print("\n| Segment | Longest receipt gap (s) | Gateway RSS KiB (first / last / peak) | Gateway FDs (first / last / peak) |")
+    print("|---|---|---|---|")
+    for i, r in enumerate(results, 1):
+        gateway = r["resources"]["gateway"][0]
+        cells = [" / ".join(str(gateway[key][field]) for field in ("first", "last", "peak"))
+                 for key in ("rss_kib", "fds")]
+        print(f"| {i} | {r['max_receipt_gap_s']} | {cells[0]} | {cells[1]} |")
     print("\n<details><summary>Per-process RSS and descriptor counts, sample digests</summary>\n\n```json")
     print(json.dumps(results, indent=2))
     print("```\n</details>\n")

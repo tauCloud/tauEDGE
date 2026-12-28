@@ -52,6 +52,61 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     soak.validate(write(self.root / "sample.jsonl", rows), 20)
 
+    def test_process_lifetimes(self):
+        rows = fixture()
+        rows[0]["binary_sha256"] = "a" * 64
+        rows[2]["resync_ms"] = 5400
+        for i in (1, 4):
+            rows[i]["processes"] = {key: dict(stats, pid=n) for n, (key, stats) in
+                                    enumerate(rows[i]["processes"].items(), 10)}
+        rows[4]["processes"]["a"].update(pid=91, rss_kib=3000)
+        path = write(self.root / "first", rows)
+        result = soak.validate(path, 20)
+        self.assertEqual(result["slowest_resync_ms"], 5400)
+        rows[2]["resync_ms"] = 6100
+        with self.assertRaisesRegex(ValueError, "resync"):
+            soak.validate(write(self.root / "late", rows), 20)
+        rows[2]["resync_ms"] = 5400
+        self.assertEqual([s["rss_kib"]["last"] for s in result["resources"]["a"]], [16000, 3000])
+        self.assertEqual(len(result["resources"]["gateway"]), 1)
+        rows[0]["binary_sha256"] = "b" * 64
+        with self.assertRaisesRegex(ValueError, "executable identity"):
+            soak.segments([path, write(self.root / "second", rows)], 20)
+        for name in ("gateway", "watch", "b"):
+            process = rows[4]["processes"][name]
+            old = process["pid"]
+            process["pid"] = 99
+            with self.assertRaisesRegex(ValueError, "unexpected .* restart"):
+                soak.validate(write(self.root / "changed", rows), 20)
+            process["pid"] = old
+
+    def test_continuous_evidence(self):
+        path = self.root / "continuous.jsonl"
+        resources = {key: dict(pid=n, fds=10, rss_kib=16000) for n, key in
+                     enumerate(("a", "b", "c", "watch", "gateway"), 1)}
+        rows = [dict(event="started", seconds=0, duration=86400, clients=4, period=60,
+                     crash_interval=0, snapshot_kib=0, binary_sha256="a" * 64)]
+        for i in range(1441):
+            if i:
+                rows.append(dict(event="traffic", seconds=i*60, revision=i+1, errors=0, verified_bytes=100,
+                                 total_probes=i, total_datagrams=i))
+            rows.append(dict(event="applied", seconds=i*60, leader="a", revision=i+1, confirmed_ms=100,
+                             processes=resources))
+        rows.append(dict(event="complete", revision=1441, crashes=0, rotated=[], measured_seconds=86400,
+                         seconds=86400))
+        write(path, rows)
+        self.assertEqual(soak.segments([path], 86400, "steady", continuous=True)[0]["max_receipt_gap_s"], 60)
+        with self.assertRaises(ValueError):
+            soak.segments([path, path], 86400, "steady", continuous=True)
+        with self.assertRaises(ValueError):
+            soak.segments([path], 86400, "steady")
+        with self.assertRaisesRegex(ValueError, "receipt coverage"):
+            soak.validate(write(path, rows[:2] + [dict(rows[-3], revision=2), dict(rows[-2], revision=2),
+                                                  dict(rows[-1], revision=2)]), 86400)
+        del rows[0]["binary_sha256"]
+        with self.assertRaisesRegex(ValueError, "executable identity"):
+            soak.segments([write(path, rows)], 86400, "steady", continuous=True)
+
     def test_release(self):
         meta = dict(cases=links.CASES, runs=3, mib=16, offloads_disabled=True)
         udp = dict(sent=64, received=64, missing=[], rtt_ms=dict(samples=[1]*64))

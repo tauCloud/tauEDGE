@@ -16,12 +16,28 @@
 
 ```sh
 python3 -I -B scripts/soak_cluster.py --edge "$edge" --seconds 86400 --clients 16 --period 30 --crash-interval 900 > continuous.jsonl
-python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400
+python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400 --profile failover --continuous
 ```
 
 下载同一配置的 5 个 Actions 产物到分别命名的目录后，可用 `python3 -I -B scripts/soak_report.py soak-failover-*/sample.jsonl --seconds 17280 --profile failover` 核验每段及合计时长。缺少任一片段不能判为 24 小时通过。控制面 sync_retries 是接管期间的重试次数，业务流校验独立统计。
 
 [报告工作流](../.github/workflows/qualification-report.yml)在验收工作流结束后按原运行编号下载样本。三个负载配置分别检查，即使同时运行的其他任务失败也能核验已完成的长测。每个配置需要五个编号不同、内容不同、参数匹配的片段。检查时间、版本、回执、切主双方、流量进度和换钥记录。报告包含确认延迟 P95、最长接管时间、同步重试、TCP/UDP 计数和各进程的 RSS、描述符首值、末值及峰值。报告保留 30 天。
+
+连续验收要求一份完整的 86,400 秒样本。采集器启动和结束时核对网关二进制摘要，每次应用后记录进程编号。仅主动切主时允许原主换进程。网关与 watch 必须保持同一进程。报告按中心每次重新启动拆分资源记录。首轮和最后一轮之间不能缺少超过发布间隔加 120 秒的观测，最后一次确认与结束间隔不得超过 10 秒。计划切主的配置还须覆盖首次接管和后续接管周期。生成的测试数据只用于校验报告逻辑，不能作为验收记录。
+
+`resync_ms` 从终止当选中心开始，计至分节点首次同步成功。`elapsed_ms` 还包括验证版本、必要时换钥以及发起原主重启，后续发布会等待原主副本追平。早期样本没有进程编号、可执行文件摘要或首次同步耗时。它们可以核对分段运行，不能与新样本拼接或用于连续验收。
+
+### 分段长测记录
+
+2026-12-28 复核每组最先完成的两段。每段至少 17,280 秒，表内确认延迟为每段 P95，文件描述符为每段网关的首值和末值。各段业务流均未报错。
+
+| 工况 | 已核对版本数 | 切主次数 | 确认 P95（ms） | 网关文件描述符 |
+| --- | ---: | ---: | --- | --- |
+| [稳态，旧构建](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 271 + 272 | 0 | 4067 / 4073 | 20 → 20 / 20 → 20 |
+| [周期切主](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 526 + 526 | 38 | 6449 / 6472 | 44 → 44 / 44 → 44 |
+| [大快照，首次修复后](https://github.com/tauCloud/tauEDGE/actions/runs/52210953726) | 338 + 339 | 10 | 7009 / 6942 | 76 → 76 / 76 → 76 |
+
+[稳态第三段](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161631519022)在第 21 次确认后遇到 `invalid lock file`。原子替换后仍打开的旧文件可能已没有目录项。Mac 上并发替换 240 KiB 快照，修复前 80 次离线查询有 29 次失败，修复后全部成功。这个问题与[早期大快照组](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371548)的短时互斥锁竞争不同。稳态旧段不折算入新一轮。可以在[验收工作流](https://github.com/tauCloud/tauEDGE/actions/workflows/qualification.yml)按 `steady` 查看从 main 发起的新运行。
 
 ## Linux Release 链路
 

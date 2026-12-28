@@ -1,6 +1,7 @@
 """Local three-center crash recovery and key rotation. Outputs JSON Lines without credentials."""
 import argparse
 from contextlib import ExitStack
+import hashlib
 import json
 from pathlib import Path
 import signal
@@ -27,6 +28,7 @@ def sample(pid):
 
 
 def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
+    binary_sha256 = hashlib.sha256(edge.read_bytes()).hexdigest()
     branch, target = fixture(root, 3)
     nodes = {n: root / f"{n}.toml" for n in "abc"}
     pins = {m["id"]: m["membership_pin"] for m in map(json.loads, check(edge, branch, "members").splitlines())}
@@ -109,13 +111,13 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
             if started is None:
                 started = time.monotonic()
                 emit("started", duration=seconds, period=period, crash_interval=crash_interval,
-                     snapshot_kib=snapshot_kib, clients=clients)
+                     snapshot_kib=snapshot_kib, clients=clients, binary_sha256=binary_sha256)
             processes = {**servers, "watch": watcher, "gateway": gateway}
             if any(p.poll() is not None for p in processes.values()):
                 raise RuntimeError("unexpected process exit")
             emit("applied", leader=leader, install_ms=round(1000*(installed-stamp)),
                  confirmed_ms=round(1000*(time.monotonic()-stamp)),
-                 processes={n: sample(p.pid) for n, p in processes.items()})
+                 processes={n: dict(pid=p.pid, **sample(p.pid)) for n, p in processes.items()})
             now = time.monotonic()
             if (crashes or not crash_interval) and now - started >= seconds:
                 break
@@ -125,6 +127,7 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
                 servers[old].wait(timeout=4)
                 crashes += 1
                 wait(sync, 25)
+                resync_ms = round(1000 * (time.monotonic() - now))
                 leader = check(edge, branch).split()[-1]
                 if leader == old or status(edge, branch)["revision"] != revision:
                     raise RuntimeError("takeover did not preserve the active revision")
@@ -139,7 +142,8 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
                     check(edge, path, "check")
                     rotated.add(old)
                 servers[old] = start(stack, edge, "serve", path)
-                emit("takeover", leader=leader, recovered=old, elapsed_ms=round(1000*(time.monotonic()-now)))
+                emit("takeover", leader=leader, recovered=old, resync_ms=resync_ms,
+                     elapsed_ms=round(1000*(time.monotonic()-now)))
                 next_crash = time.monotonic() + crash_interval
             else:
                 time.sleep(min(period, max(0, seconds - (now-started))))
@@ -148,6 +152,8 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
             load.close()
             if load.errors:
                 raise RuntimeError(str(load.errors))
+        if hashlib.sha256(edge.read_bytes()).hexdigest() != binary_sha256:
+            raise RuntimeError("gateway executable changed during the run")
         emit("complete", rotated=sorted(rotated), measured_seconds=int(time.monotonic() - started))
 
 
