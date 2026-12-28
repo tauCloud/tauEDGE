@@ -42,4 +42,6 @@ python3 -I -B scripts/e2e_deploy.py --edge "$edge" --tide "$tide"
 
 从可信来源下载对应平台的独立网关归档。解压后在归档目录运行 `sha256sum -c SHA256SUMS`（macOS 用 `shasum -a 256 -c SHA256SUMS`），核对 `manifest.json` 中的 Git 提交、CLI 版本、功能、PACE 版本和依赖锁摘要。默认 CLI 只显示 `tauedge gateway`。清单只用于核对内容，不能单独证明来源。
 
+在对应提交的干净工作树运行 `python3 -I -B scripts/check_components.py --verify-archive 解压目录`，可跨平台核对归档。命令核对三个文件、二进制与清单摘要、源码提交、依赖锁、版本和默认功能，不执行下载的程序，也无需安装可选组件。CI 先在原平台运行程序核对实际输出，上传后再下载复核。
+
 在临时目录验证旧版升级及回退可运行 `python3 -I scripts/e2e_deploy.py --previous "$previous" --edge "$edge" --tide "$tide"`。三个路径分别指向可信的旧网关、新网关和带可选 TIDE 出站的新网关。测试使用示例配置，不会启动生产服务。

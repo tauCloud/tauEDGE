@@ -1,0 +1,24 @@
+name: Resolve the locked tauRepo registry
+description: Use the same Git snapshot for the component recipes and the independent FIN consumer.
+runs:
+  using: composite
+  steps:
+    - id: lock
+      shell: bash
+      run: |
+        set -euo pipefail
+        revision=$(jq -er '.tauRepo | select(type == "string" and test("^[0-9a-f]{40}$"))' deps/components.lock)
+        echo "revision=$revision" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        repository: tauCloud/tauRepo
+        ref: ${{ steps.lock.outputs.revision }}
+        path: registry
+        persist-credentials: false
+    - shell: bash
+      env:
+        REVISION: ${{ steps.lock.outputs.revision }}
+        REGISTRY: ${{ github.workspace }}/registry
+      run: |
+        test "$(git -C registry rev-parse HEAD)" = "$REVISION"
+        echo "TAUCLOUD_REGISTRY=$REGISTRY" >> "$GITHUB_ENV"

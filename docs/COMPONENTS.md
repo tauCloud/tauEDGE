@@ -84,7 +84,7 @@ python3 -I scripts/deliver_config.py -c edge.toml --bin-dir "$bin" \
 
 ## 更新与回退
 
-1. 在所属仓库推送变更，将 `deps/xmake.lua` 和 `deps/components.lock` 中对应组件的提交更新为完整的 40 位 Git ID。其他组件无需改版。仅在配方变化时更新锁中的 tauRepo 提交和 CI 的 FIN 消费程序引用。
+1. 在所属仓库推送变更，将 `deps/xmake.lua` 和 `deps/components.lock` 中对应组件的提交更新为完整的 40 位 Git ID。其他组件无需改版。仅在配方变化时更新锁中的 tauRepo 提交。CI 按锁检出同一份配方，供 EDGE、可选源码包和 FIN 消费程序使用。只固定配方而仍从公开仓库获取组件时，可设置 `TAUCLOUD_REGISTRY` 指向该提交的本地 tauRepo 目录。`TAUCLOUD_LOCAL` 优先。
 2. 重新安装，核对相应源码提交和许可文件，用 `scripts/check_components.py` 的 digest 函数更新该包的源码摘要，再执行校验。缓存以锁文件的 SHA-256 和构建组合区分。
 3. 验证上表组合、历史配置、独立进程和移动端 ABI 后一起提交适配代码和版本锁。分发时保留[各组件许可和对应源码](../LICENSING.md)。
 4. 回退时在独立工作树检出原 EDGE 提交。若旧版使用数字版本配方，请在独立目录按照旧锁的 `tauRepo` 提交检出配方，设置 `TAUCLOUD_LOCAL` 指向包含它和四个组件仓库的父目录。切换后重新运行上述命令，上一套生成目录保存在 `deps/previous`。回到拆分前的提交 `2049693` 时改用 `git submodule update --init --recursive`，再使用该版本的构建命令。先用 `tauedge check -c` 验证原配置，避免覆盖运行中的部署。

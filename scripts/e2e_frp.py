@@ -250,7 +250,7 @@ def process(binary, root, role, native):
             proc.wait()
             raise
     if proc.returncode and (native or proc.returncode != -signal.SIGTERM):
-        raise RuntimeError(f"{binary.name} exited with code {proc.returncode}")
+        raise RuntimeError(f"{role} ({binary.name}) exited with code {proc.returncode}")
 
 
 def wait_log(root, role, marker, *peers, count=1, timeout=10):
@@ -743,7 +743,7 @@ bindPort = {port}
     print("PASS", network, port_role, failure or "transfer", flush=True)
 
 
-def private_cases(programs, frp):
+def private_cases(programs, frp, native_rounds=0):
     with contextlib.ExitStack() as stack:
         echo = stack.enter_context(socketserver.ThreadingTCPServer((HOST, 0), Echo))
         echo.resume, echo.keepalive, echo.received = None, False, threading.Event()
@@ -755,10 +755,11 @@ def private_cases(programs, frp):
             server.other = stun[1-i]
         for service in [echo, *servers]:
             stack.enter_context(serve(service))
-        for network in ("stcp", "xtcp"):
-            roles = ["server", "client", "visitor"]
-            if network == "xtcp":
-                roles.append("all")
+        roles = ("server", "client", "visitor")
+        matrix = [("stcp", roles), ("xtcp", (*roles, "all"))]
+        if native_rounds:
+            matrix = [("xtcp", ("all",) * native_rounds)]
+        for network, roles in matrix:
             for port_role in roles:
                 cases = [None, "secret"] if port_role == "visitor" else [None]
                 if port_role == "visitor" and network == "xtcp":
@@ -796,12 +797,18 @@ def main():
     mode.add_argument("--stress", type=int, metavar="N", help="exercise capacity, N reconnects and silent loss")
     mode.add_argument("--keepalive", action="store_true", help="run only the 95-second idle multiplexing checks")
     mode.add_argument("--private", action="store_true")
+    mode.add_argument("--native-xtcp", type=int, metavar="N",
+                      help="repeat the standalone XTCP transfer and shutdown test N times")
     args = parser.parse_args()
     programs = Programs(args.tauedge.resolve(strict=True), args.server.resolve(strict=True),
                         args.client.resolve(strict=True))
     frp = args.frp_dir.resolve(strict=True)
     if args.private:
         return private_cases(programs, frp)
+    if args.native_xtcp is not None:
+        if args.native_xtcp < 1:
+            parser.error("--native-xtcp must be positive")
+        return private_cases(programs, frp, args.native_xtcp)
     if args.stress is not None:
         if args.stress < 1:
             parser.error("--stress must be positive")

@@ -1,6 +1,6 @@
 # tauEDGE
 
-**Development branch.** [Alpha 5 notes](RELEASE_NOTES.md) describe the pending preview. Start with the loopback [gateway example](examples/gateway.toml).
+**Development branch.** The next target is [Beta 1](docs/releases/beta1-candidate.md). Start with the loopback [gateway example](examples/gateway.toml).
 Configuration and APIs may change. The included sample credentials are public. Replace them before using
 any listener outside a private test environment. Native OS IKEv2 client compatibility is still under test.
 

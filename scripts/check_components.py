@@ -82,36 +82,69 @@ def verify_release(deps, cli):
         raise ValueError(f"expected tauedge {version}, got {cli!r}")
 
 
-def archive_gateway(deps, binary):
-    """Describe the staged, runnable default gateway, independently of optional sources."""
-    binary = binary.resolve(strict=True)
+def gateway_manifest(deps, binary):
     root = deps.parent
-    cli = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip()
-    verify_release(deps, cli)
-    features = subprocess.check_output([binary, "--features"], text=True, timeout=15).strip()
-    if features != "tauedge gateway":
-        raise ValueError(f"unexpected gateway features: {features}")
+    if binary.name not in ("tauedge", "tauedge.exe"):
+        raise ValueError("expected tauedge or tauedge.exe")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     pace, = re.findall(r'add_requires\("pace ([0-9.]+)"', (root / "xmake.lua").read_text(encoding="utf-8"))
     lock = deps / "components.lock"
-    info = {
-        "commit": commit, "cli": cli, "features": features, "pace": pace,
+    return {
+        "commit": commit, "cli": "tauedge " + release_version("tauEDGE", root),
+        "features": "tauedge gateway", "pace": pace,
         "filename": binary.name, "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
         "components_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
     }
+
+
+def archive_checksums(info, manifest):
+    return (f"{info['sha256']}  {info['filename']}\n"
+            f"{hashlib.sha256(manifest.read_bytes()).hexdigest()}  {manifest.name}\n").encode()
+
+
+def verify_archive(deps, directory):
+    """Compare an extracted artifact with this checkout without executing its contents."""
+    files = list(directory.iterdir())
+    if len(files) != 3 or any(f.is_symlink() or not f.is_file() for f in files):
+        raise ValueError("expected exactly three regular gateway files")
+    binary, = [f for f in files if f.name in ("tauedge", "tauedge.exe")]
+    manifest = directory / "manifest.json"
+    info = gateway_manifest(deps, binary)
+    if json.loads(manifest.read_bytes()) != info:
+        raise ValueError("gateway manifest disagrees with binary or checkout")
+    if (directory / "SHA256SUMS").read_bytes() != archive_checksums(info, manifest):
+        raise ValueError("gateway checksum list mismatch")
+    print(f"Verified {binary.name} at {info['commit']} ({info['sha256']})")
+
+
+def archive_gateway(deps, binary):
+    """Describe the staged, runnable default gateway, independently of optional sources."""
+    binary = binary.resolve(strict=True)
+    info = gateway_manifest(deps, binary)
+    cli = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip()
+    verify_release(deps, cli)
+    features = subprocess.check_output([binary, "--features"], text=True, timeout=15).strip()
+    if features != info["features"]:
+        raise ValueError(f"unexpected gateway features: {features}")
     manifest = binary.with_name("manifest.json")
     manifest.write_bytes((json.dumps(info, indent=2, sort_keys=True) + "\n").encode())
-    checksums = (f"{info['sha256']}  {binary.name}\n"
-                 f"{hashlib.sha256(manifest.read_bytes()).hexdigest()}  {manifest.name}\n")
-    binary.with_name("SHA256SUMS").write_bytes(checksums.encode())
+    binary.with_name("SHA256SUMS").write_bytes(archive_checksums(info, manifest))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", metavar="CLI_VERSION", help="also verify release notes and the CLI version string")
-    parser.add_argument("--archive-gateway", type=Path, metavar="BINARY",
-                        help="check a trusted staged gateway and write manifest.json and SHA256SUMS alongside it")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--archive-gateway", type=Path, metavar="BINARY",
+                      help="check a trusted staged gateway and write manifest.json and SHA256SUMS alongside it")
+    mode.add_argument("--verify-archive", type=Path, metavar="DIRECTORY",
+                      help="check an extracted gateway against this checkout without running it or staging dependencies")
     arguments = parser.parse_args()
+    if arguments.verify_archive is not None:
+        if arguments.release is not None:
+            parser.error("--release requires staged dependencies and cannot be used with --verify-archive")
+        verify_archive(DEPS, arguments.verify_archive)
+        raise SystemExit(0)
     verify(DEPS)
     if arguments.release is not None:
         verify_release(DEPS, arguments.release)

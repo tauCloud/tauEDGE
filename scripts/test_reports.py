@@ -8,6 +8,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import netem_report as links
 import soak_report as soak
+import check_components as components
 sys.path.pop(0)
 
 
@@ -125,12 +126,48 @@ class Evidence(unittest.TestCase):
         path = self.root / "samples.jsonl"
         records = links.matrix([write(path, rows)])
         self.assertEqual((len(records), records[0]["down"]), (75, 15))
+        loss = next(r for r in rows if r.get("case") == "loss" and "udp" in r)
+        loss["udp"] = dict(sent=64, received=62, missing=[1, 3], rtt_ms=dict(samples=[1]*62))
+        normal, injected = links.delivery(links.matrix([write(path, rows)]))
+        self.assertIn("23,040/23,040", normal)
+        self.assertIn("5,758/5,760", injected)
+        for invalid in ([1, 1], [-1, 1], [1, 64]):
+            loss["udp"]["missing"] = invalid
+            with self.assertRaisesRegex(ValueError, "invalid UDP"):
+                links.matrix([write(path, rows)])
+        loss["udp"] = udp
         for invalid in (rows[:-1], rows + [rows[-1]], rows[:2] + rows[3:]):
             with self.assertRaises(ValueError):
                 links.matrix([write(path, invalid)])
         rows[2]["udp"] = dict(sent=64, received=63, missing=[2], rtt_ms=dict(samples=[1]*63))
         with self.assertRaises(ValueError):
             links.matrix([write(path, rows)])
+
+    def test_gateway_archive(self):
+        # The offline verifier must also work for foreign binaries.
+        binary = self.root / "tauedge.exe"
+        binary.write_bytes(b"fixture")
+        manifest = self.root / "manifest.json"
+        sums = self.root / "SHA256SUMS"
+        info = components.gateway_manifest(components.DEPS, binary)
+
+        def stage(fields):
+            manifest.write_text(json.dumps(fields))
+            sums.write_bytes(components.archive_checksums(fields, manifest))
+
+        stage(info)
+        components.verify_archive(components.DEPS, self.root)
+        sums.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            components.verify_archive(components.DEPS, self.root)
+        for field in ("commit", "features", "cli", "pace", "components_lock_sha256"):
+            stage({**info, field: "other"})
+            with self.assertRaisesRegex(ValueError, "manifest"):
+                components.verify_archive(components.DEPS, self.root)
+        stage(info)
+        binary.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "manifest"):
+            components.verify_archive(components.DEPS, self.root)
 
 
 if __name__ == "__main__":

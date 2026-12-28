@@ -23,13 +23,13 @@
     },
     "tau_port": {
       "repo": "tauPORT",
-      "revision": "f7361afa3d591cc1651f69938a0b144193552701",
+      "revision": "c14801856b959df7aea04576836730e7a4d12f8b",
       "license": "Apache-2.0",
       "notices": [
         "LICENSE",
         "NOTICE"
       ],
-      "sha256": "a135b4c5cd1198f562a29f45b2ce423c002185b6d5455d250ea3b3189edac0e6"
+      "sha256": "b5c68c3b40e29e8fa6a65ac8ef73018149d36d46e31063d51044b46ce38a3534"
     },
     "tau_wave": {
       "repo": "tauWAVE",

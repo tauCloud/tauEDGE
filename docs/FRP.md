@@ -161,4 +161,4 @@ tauPORT 控制端验证访问签名后，核对两端各自的两次 STUN 观测
 
 每次最多向同一映射 IP 尝试 1000 个随机端口，间隔至少 15 毫秒。每个服务最多同时进行 4 次扩展协商，共用 256 个额外监听名额。只接受会话标识匹配的加密打洞消息，选定后关闭其他套接字，在胜出的原端口上启动 QUIC。地址限制、资源上限或错误凭据导致的失败不会触发 STCP 降级。两端均为严格 NAT 时仍可能超时。
 
-用 `python3 -I scripts/e2e_frp.py /path/to/tauedge /path/to/frp-bin --server /path/to/tauport-server --client /path/to/tauport-client --private` 验证与官方 0.72.1 的互通，包括三种角色、错误访问密钥、UDP 黑洞和 STUN 无响应时的回退。另有三端均为 tauPORT 的模拟映射变化测试。
+用 `python3 -I scripts/e2e_frp.py /path/to/tauedge /path/to/frp-bin --server /path/to/tauport-server --client /path/to/tauport-client --private` 验证与官方 0.72.1 的互通，包括三种角色、错误访问密钥、UDP 黑洞和 STUN 无响应时的回退。将末尾的 `--private` 换成 `--native-xtcp 5`，可单独重复五轮三端均为 tauPORT 的映射变化测试。每轮验证 32 KiB 回显和三个进程的正常退出。客户端和访问端使用同一个程序，退出异常时按角色分别报告。

@@ -29,17 +29,19 @@ python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400 --profile 
 
 ### 分段长测记录
 
-2026-12-28 复核每组最先完成的两段。每段至少 17,280 秒，表内确认延迟为每段 P95，文件描述符为每段网关的首值和末值。各段业务流均未报错。
+2026-12-28 21:35 UTC 前完成的分段已逐段复核。下表每组分别来自同一运行编号，尚未合并为全天结果。共 3,391 次应用确认、91 次切主，未记录业务流错误。切主与大快照的旧样本只记录完整接管时间。三组构建均早于候选版本的提前确认优化。
 
-| 工况 | 已核对版本数 | 切主次数 | 确认 P95（ms） | 网关文件描述符 |
-| --- | ---: | ---: | --- | --- |
-| [稳态，旧构建](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 271 + 272 | 0 | 4067 / 4073 | 20 → 20 / 20 → 20 |
-| [周期切主](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 526 + 526 | 38 | 6449 / 6472 | 44 → 44 / 44 → 44 |
-| [大快照，首次修复后](https://github.com/tauCloud/tauEDGE/actions/runs/52210953726) | 338 + 339 | 10 | 7009 / 6942 | 76 → 76 / 76 → 76 |
+| 运行 | 已完成 | 确认次数 | 各段确认 P95（ms） | 最长接管（ms） | 每段网关 FD 首值 → 末值 |
+| --- | ---: | ---: | --- | ---: | --- |
+| [稳态重跑](https://github.com/tauCloud/tauEDGE/actions/runs/52308238732) | 1/5 | 271 | 4121 | 无 | 20 → 20 |
+| [周期切主](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 4/5 | 2105 | 6449 / 6472 / 6343 / 5921 | 6686 | 44 → 44 |
+| [大快照](https://github.com/tauCloud/tauEDGE/actions/runs/52210953726) | 3/5 | 1015 | 7009 / 6942 / 6992 | 6741 | 76 → 76 |
 
-[稳态第三段](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161631519022)在第 21 次确认后遇到 `invalid lock file`。原子替换后仍打开的旧文件可能已没有目录项。Mac 上并发替换 240 KiB 快照，修复前 80 次离线查询有 29 次失败，修复后全部成功。这个问题与[早期大快照组](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371548)的短时互斥锁竞争不同。稳态旧段不折算入新一轮。可以在[验收工作流](https://github.com/tauCloud/tauEDGE/actions/workflows/qualification.yml)按 `steady` 查看从 main 发起的新运行。
+[旧构建](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803)稳态前两段分别确认 271 和 272 版，确认 P95 为 4067 和 4073 ms。[稳态第三段](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161631519022)在第 21 次确认后遇到 `invalid lock file`。原子替换后仍打开的旧文件可能已没有目录项。Mac 上并发替换 240 KiB 快照，修复前 80 次离线查询有 29 次失败，修复后全部成功。这个问题与[早期大快照组](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371548)的短时互斥锁竞争不同。稳态旧段不折算入新一轮。可以在[验收工作流](https://github.com/tauCloud/tauEDGE/actions/workflows/qualification.yml)按 `steady` 查看从 main 发起的新运行。
 
 ## Linux Release 链路
+
+[候选提交 a79b6cc 的 Linux 复测](https://github.com/tauCloud/tauEDGE/actions/runs/52382828921)和[独立样本校验](https://github.com/tauCloud/tauEDGE/actions/runs/52389239197)覆盖 75 组工况。450 次长流传输通过，21,401 次短请求均在 8 秒内完成。无主动丢包的四组链路收到 23,040/23,040 个 UDP 回显。双向各注入 2% 丢包时收到 5,719/5,760 个，缺失的 41 个均来自 Hysteria 2。两类工况的 RcvbufErrors 都为 0。此结果只覆盖该次链路测试。三进程 XTCP 退出由独立互通任务检查。
 
 另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.3.10 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
 

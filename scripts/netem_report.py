@@ -24,10 +24,14 @@ def summary(key, samples):
             raise ValueError(f"{key}: idle queue")
     for row in bursts:
         udp = row["udp"]
+        missing = udp["missing"]
+        timings = udp["rtt_ms"]["samples"]
         if (udp["sent"] != 64 or not 0 < udp["received"] <= 64
-                or udp["received"] != len(udp["rtt_ms"]["samples"])
-                or udp["received"] + len(udp["missing"]) != 64
-                or case == "clean" and udp["missing"]):
+                or udp["received"] != len(timings)
+                or any(not math.isfinite(t) or t < 0 for t in timings)
+                or udp["received"] + len(missing) != 64
+                or any(type(i) is not int or not 0 <= i < 64 for i in missing)
+                or len(set(missing)) != len(missing) or case == "clean" and missing):
             raise ValueError(f"{key}: invalid UDP sample")
     if any(len(end[k]["samples"]) != 3 or any(not math.isfinite(x) or x <= 0 for x in end[k]["samples"])
            for k in ("up_mib_s", "down_mib_s")):
@@ -39,7 +43,8 @@ def summary(key, samples):
                 down=statistics.median(end["down_mib_s"]["samples"]),
                 up=statistics.median(end["up_mib_s"]["samples"]),
                 p95_ms=probes[math.ceil(.95*len(probes))-1],
-                over_8s=sum(x > 8000 for x in probes),
+                probes=len(probes), over_8s=sum(x > 8000 for x in probes),
+                sent=sum(b["udp"]["sent"] for b in bursts),
                 lost=sum(len(b["udp"]["missing"]) for b in bursts),
                 rcvbuf_errors=sum(b["kernel_udp_errors"]["RcvbufErrors"] for b in bursts),
                 rss_kib=end["peak"]["edge"]["rss_kib"], fds=end["peak"]["edge"]["fds"])
@@ -73,12 +78,25 @@ def matrix(paths):
     return [summary(key, groups[key]) for key in keys]
 
 
+def delivery(records):
+    # Classify by the configured packet loss, independently of observed delivery.
+    for injected, label in [(False, "No loss injected"), (True, "Loss injected")]:
+        rows = [r for r in records if bool(CASES[r["case"]][3]) == injected]
+        sent = sum(r["sent"] for r in rows)
+        missed = sum(r["lost"] for r in rows)
+        yield (f"- {label} — {sent - missed:,}/{sent:,} UDP echoes, {missed:,} missing, "
+               f"{sum(r['rcvbuf_errors'] for r in rows):,} RcvbufErrors, "
+               f"{sum(r['probes'] for r in rows):,} short requests "
+               f"({sum(r['over_8s'] for r in rows):,} over 8 s).")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("paths", nargs="+", type=Path)
     args = parser.parse_args()
     records = matrix(args.paths)
     print("### Linux Release — 3 × 16 MiB per direction, 384 UDP datagrams per row\n")
+    print(*delivery(records), sep="\n", end="\n\n")
     print("| Protocol | Link | Streams | Down MiB/s | Up MiB/s | Probe p95 ms | >8s | UDP missing | "
           "RcvbufErrors | EDGE RSS KiB | FDs |")
     print("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")

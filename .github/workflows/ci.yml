@@ -19,6 +19,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -42,6 +43,7 @@ jobs:
       TOOLCHAIN: --cc=gcc-14 --cxx=g++-14 --ld=g++-14 --sh=g++-14 --ar=gcc-ar-14
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -82,6 +84,7 @@ jobs:
           xmake test -v
           edge=$(find build-default -type f -name tauedge -print -quit)
           tide=$(find build-tide -type f -name tauedge -print -quit)
+          python3 -I -B scripts/check_components.py --release "$("$edge" --version)"
           test "$("$tide" --features)" = "tauedge gateway anytls-outbound vless-tls-outbound vision reality-client hysteria2-outbound"
           export TAU_NETEM_RESULT="$RUNNER_TEMP/netem.jsonl"
           TAU_TIDE_GATEWAY="$PWD/$tide" bash scripts/test_components.sh "$PWD/$edge" $TOOLCHAIN
@@ -109,6 +112,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -123,13 +127,6 @@ jobs:
           sudo apt-get update
           sudo systemctl mask --runtime coturn.service
           sudo apt-get install -y --no-install-recommends g++-14 wireguard-tools iproute2 iputils-ping util-linux coturn nftables
-      - name: Check out the independent FIN consumer
-        uses: actions/checkout@v4
-        with:
-          repository: tauCloud/tauRepo
-          ref: d4f70840088e32777a25ac3055f47b0371a45ca7
-          path: registry
-          persist-credentials: false
       - name: Install and run the tauFIN consumer
         run: |
           xmake f -P registry/tests/fin -m release -y ${{ matrix.toolchain }}
@@ -401,6 +398,7 @@ jobs:
           cp "$binary" release-cli/
           "$py" -I scripts/check_components.py --archive-gateway "release-cli/${binary##*/}"
       - name: Collect release CLI
+        id: gateway_archive
         if: >-
           startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:') ||
           startsWith(github.event.head_commit.message, 'benchmark: candidate')
@@ -410,6 +408,15 @@ jobs:
           path: release-cli/
           if-no-files-found: error
           retention-days: 7
+      - name: Download the archived gateway
+        if: steps.gateway_archive.outcome == 'success'
+        uses: actions/download-artifact@v4
+        with:
+          name: tauedge-${{ runner.os }}-${{ runner.arch }}
+          path: downloaded-cli
+      - name: Check archived gateway against the source commit
+        if: steps.gateway_archive.outcome == 'success'
+        run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -B scripts/check_components.py --verify-archive downloaded-cli
       - name: TUN engine throughput (POSIX)
         if: runner.os != 'Windows'
         run: |
@@ -485,6 +492,7 @@ jobs:
       HYSTERIA_SHA256: fc25edff9948708cb00a4ff01f3bccde677660aca050133bb1ad46c6860362d2
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -634,6 +642,7 @@ jobs:
           binary=build-services/bin/tauwave
           test -n "$binary"
           python3 -I scripts/e2e_frp.py build-services/bin/tauedge interop-bin --server build-services/bin/tauport-server --client build-services/bin/tauport-client --private
+          python3 -I scripts/e2e_frp.py build-services/bin/tauedge interop-bin --server build-services/bin/tauport-server --client build-services/bin/tauport-client --native-xtcp 5
           python3 -I scripts/e2e_frp.py build-services/bin/tauedge interop-bin --server build-services/bin/tauport-server --client build-services/bin/tauport-client --stress 3
       - name: Interop
         timeout-minutes: 30
@@ -653,6 +662,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -692,6 +702,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -734,6 +745,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -741,13 +753,6 @@ jobs:
         run: |
           xmake f -c -P deps --components=all -y
           xmake build -P deps -y
-      - name: Check out the independent FIN consumer
-        uses: actions/checkout@v4
-        with:
-          repository: tauCloud/tauRepo
-          ref: d4f70840088e32777a25ac3055f47b0371a45ca7
-          path: registry
-          persist-credentials: false
       - name: Build and test in a FreeBSD VM
         uses: vmactions/freebsd-vm@v1
         with:
@@ -798,6 +803,7 @@ jobs:
         arch: [arm64-v8a, x86_64]
     steps:
       - uses: actions/checkout@v4
+      - uses: ./.github/actions/registry
       - uses: xmake-io/github-action-setup-xmake@v1
         with:
           xmake-version: latest
@@ -809,13 +815,6 @@ jobs:
         id: ndk
         with:
           ndk-version: r28c
-      - name: Check out the independent FIN consumer
-        uses: actions/checkout@v4
-        with:
-          repository: tauCloud/tauRepo
-          ref: d4f70840088e32777a25ac3055f47b0371a45ca7
-          path: registry
-          persist-credentials: false
       - name: Install and run the tauFIN consumer
         run: |
           xmake f -P registry/tests/fin -m release -y -p android -a ${{ matrix.arch }} --ndk=${{ steps.ndk.outputs.ndk-path }} --ndk_sdkver=30

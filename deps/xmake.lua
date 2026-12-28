@@ -2,17 +2,15 @@
 set_project("tau-components")
 set_xmakever("3.0.0")
 local checkout = os.getenv("TAUCLOUD_LOCAL")
-if checkout then
-    add_repositories("tau-local " .. path.join(checkout, "tauRepo"))
-else
-    add_repositories("tau-repo https://github.com/tauCloud/tauRepo.git")
-end
+local registry = checkout and path.join(checkout, "tauRepo") or os.getenv("TAUCLOUD_REGISTRY")
+add_repositories(registry and ("tau-local " .. registry)
+                          or "tau-repo https://github.com/tauCloud/tauRepo.git")
 option("components", {default = "gateway", values = {"gateway", "all"}, showmenu = true,
                       description = "Stage the gateway or all optional services and SDKs"})
 if get_config("components") == "all" then
     add_requires("taufin d70aa094fdcb4401d7f848c3ceaffc6a7a54f060", {configs = {source_only = true}})
     add_requires("tautide 6cacdb3b6c6e45e1e3a1002f4406889ad12cf0e2")
-    add_requires("tauport f7361afa3d591cc1651f69938a0b144193552701")
+    add_requires("tauport c14801856b959df7aea04576836730e7a4d12f8b")
     add_requires("tauwave 29e0ce29e36ce403bfcdebe883198650086dc720")
 end
 

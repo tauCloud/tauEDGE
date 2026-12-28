@@ -41,7 +41,8 @@ option("fuzz", {default = false, showmenu = true, description = "Build the libFu
 -- PACE's package recipe lives in tauCloud/tauRepo. For a local checkout set
 -- PACE_PACKAGE_SOURCEDIR=/path/to/PACE before `xmake f`.
 local checkout = os.getenv("TAUCLOUD_LOCAL")
-add_repositories(checkout and ("tau-local " .. path.join(checkout, "tauRepo"))
+local registry = checkout and path.join(checkout, "tauRepo") or os.getenv("TAUCLOUD_REGISTRY")
+add_repositories(registry and ("tau-local " .. registry)
                           or "tau-repo https://github.com/tauCloud/tauRepo.git")
 add_requires("pace 1.3.10", {configs = {
     -- Optimize across QUIC transport and runtime boundaries on desktop macOS.
