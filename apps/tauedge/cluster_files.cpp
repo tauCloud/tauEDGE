@@ -3,8 +3,10 @@
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
 #include <set>
 #include <stdexcept>
+#include <thread>
 
 #include <edge/backend/signature.hpp>
 #include <edge/config/config.hpp>
@@ -29,6 +31,32 @@ void require(bool condition, const char* error)
 std::string read_file(const fs::path& path)
 {
     return local_file(path, local_file::mode::reader, "cluster").read(max_config);
+}
+
+std::string read_status_file(const fs::path& path)
+{
+    // Only the offline status command waits. An editor can atomically replace the
+    // file while holding its old inode, so reopen the path on every attempt.
+    for (unsigned attempt = 0;; ++attempt)
+    {
+        try
+        {
+            return read_file(path);
+        }
+        catch (const std::system_error& e)
+        {
+#ifdef _WIN32
+            const bool busy = e.code() == std::error_code(ERROR_SHARING_VIOLATION, std::system_category());
+#else
+            const bool busy = e.code() == std::errc::operation_would_block;
+#endif
+            if (!busy || attempt >= 10)
+            {
+                throw;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1u << std::min(attempt, 6u)));
+        }
+    }
 }
 
 std::string digest(std::string_view text)
@@ -178,6 +206,13 @@ bool install(const settings& s, const std::string& text)
     std::optional<local_file> current;
     if (fs::exists(fs::symlink_status(s.output)))
     {
+        // The sibling writer lock serializes syncs. Identical snapshots need
+        // only a shared read, including the normal periodic watch refresh.
+        if (read_file(s.output) == text)
+        {
+            return false;
+        }
+        // Recheck under the exclusive handle before replacing a changed file.
         current.emplace(s.output, local_file::mode::editor, "cluster");
         auto old = inspect(s, s.node, current->read(max_config));
         require(next.revision >= old.revision, "revision rollback");

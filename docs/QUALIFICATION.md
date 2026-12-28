@@ -33,6 +33,16 @@ python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400
 
 [虚拟机测试](../scripts/e2e_vm_recovery.py)在全新的无外网 Linux 网络命名空间内建立私有桥。宿主和两台 QEMU 客机各运行一个中心，客机使用各自的内核和 ext4 数据盘。副本写入一部分后强制终止一台虚拟机，检查剩余多数能否继续发布。换钥启动原磁盘，检查未完成的前缀能否恢复并追平。再终止宿主中心，要求两台客机独立接管、分节点仍持有原快照。临时材料只包括测试身份，退出时回收虚拟机和磁盘。[首次通过的运行记录](https://github.com/tauCloud/tauEDGE/actions/runs/52191295079/job/161391431129)使用 PACE 1.3.10。该实验覆盖虚拟机突然失电，不覆盖真实硬件缓存和整站断电。
 
+## 单组重跑
+
+手动运行 Linux release qualification 时，`profile` 默认 `full`。选择 `steady`、`failover` 或 `snapshots` 时只构建当前提交的默认网关，从第一段开始跑这一组的五个片段。其他组继续执行。验收报告始终按同一次运行编号取样，失败任务的部分时长不结转。
+
+```sh
+gh workflow run qualification.yml --ref main -f profile=snapshots
+```
+
+[初次 32 并发快照测试](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371548)完成 190 次确认和 3 次接管。第 191 版应用后，状态读取与 watch 的独占编辑锁竞争，测试提前结束。现在相同内容的同步只需要共享读锁。发布新内容仍需独占锁，状态命令遇到临时冲突时会重新打开文件，退避等待合计上限 319 ms。持续占锁和文件错误仍会失败。复现脚本见 `scripts/e2e_recovery.py`。
+
 ## 复核失败的测试
 
 工作流调整后，可在同一分支用 `recheck: 52189070803 hysteria2` 格式的提交标题复测指定协议。数字是仍有构建产物的原始 Release 验收运行编号，也可选 links 复测五种协议、recovery 仅复测虚拟机或 all 复测两项。仅接受同仓库同分支的 push 验收产物，沿用原二进制和摘要。该入口不替换正在执行的长测。应用代码修改后需要重新构建。

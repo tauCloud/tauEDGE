@@ -22,7 +22,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: ${{ fromJSON(startsWith(github.event.workflow_run.head_commit.message, 'benchmark:') && github.event.workflow_run.event == 'push' && '["links"]' || '["links","steady","failover","snapshots"]') }}
+        suite: >-
+          ${{ fromJSON(
+            github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'steady' && '["steady"]' ||
+            github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'failover' && '["failover"]' ||
+            github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.display_title == 'snapshots' && '["snapshots"]' ||
+            github.event.workflow_run.event == 'push' && startsWith(github.event.workflow_run.head_commit.message, 'benchmark:') && '["links"]' ||
+            '["links","steady","failover","snapshots"]') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

@@ -2,6 +2,7 @@
 import argparse
 from contextlib import ExitStack
 import errno
+import fcntl
 import json
 from pathlib import Path
 import resource
@@ -9,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from e2e_cluster import cert, check, fixture, snapshot, start, status, stop, successful, wait
@@ -39,6 +41,34 @@ def rotate(edge, root):
         wait(lambda: successful(edge, branch))
         assert status(edge, branch)["revision"] == 1
     print("PASS retired voting key rejected, membership preserved")
+
+
+def status_contention(edge, root):
+    branch, output = fixture(root, 1)
+    (root / "a.snapshot").write_text(snapshot(1))
+    with ExitStack() as stack:
+        start(stack, edge, "serve", root / "a.toml")
+        wait(lambda: successful(edge, branch))
+        with output.open("rb") as reader:
+            fcntl.flock(reader, fcntl.LOCK_SH)
+            assert check(edge, branch).startswith("current 1 ")
+    cmd = [edge, "cluster", "status", "-c", branch]
+    with output.open("rb") as editor:
+        fcntl.flock(editor, fcntl.LOCK_EX)
+        with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            time.sleep(.1)
+            assert proc.poll() is None, "status must wait for an in-progress publication"
+            new = output.with_suffix(".new")
+            new.write_text(snapshot(2))
+            new.replace(output)
+            fcntl.flock(editor, fcntl.LOCK_UN)
+            out, err = proc.communicate(timeout=3)
+            assert proc.returncode == 0 and json.loads(out)["revision"] == 2, (out, err)
+    with output.open("rb") as editor:
+        fcntl.flock(editor, fcntl.LOCK_EX)
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=3)
+        assert result.returncode == 1 and "lock file" in result.stderr, result
+    print("PASS unchanged sync shares reads, status reopens replacements and persistent contention fails")
 
 
 def rolling_rotation(edge, root):
@@ -164,6 +194,8 @@ if __name__ == "__main__":
     parser.add_argument("--tmpfs", action="store_true", help="Linux private mount namespace only")
     args = parser.parse_args()
     edge = args.edge.resolve()
+    with tempfile.TemporaryDirectory() as directory:
+        status_contention(edge, Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         rotate(edge, Path(directory))
     with tempfile.TemporaryDirectory() as directory:

@@ -1,6 +1,13 @@
 name: Linux release qualification
+run-name: ${{ inputs.profile || github.event.head_commit.message }}
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Run full qualification or rebuild only the gateway for one fresh endurance series
+        type: choice
+        options: [full, steady, failover, snapshots]
+        default: full
   push:
     branches: [m0-scaffold-tun-stack, main]
     paths: [.github/workflows/qualification.yml, .github/workflows/soak.yml, scripts/ci_netem.sh, scripts/bench_netem.py, scripts/bench_gateway.py, scripts/bench_links.py, scripts/e2e_vm_recovery.py, deps/*.lock]
@@ -10,7 +17,7 @@ permissions:
   actions: read
 # A regular push or a new CI run must not cancel an ongoing experiment.
 concurrency:
-  group: qualification-${{ github.ref }}-${{ (startsWith(github.event.head_commit.message, 'recheck:') || startsWith(github.event.head_commit.message, 'benchmark:')) && github.run_id || 'full' }}
+  group: qualification-${{ github.ref }}-${{ (startsWith(github.event.head_commit.message, 'recheck:') || startsWith(github.event.head_commit.message, 'benchmark:')) && github.run_id || inputs.profile || 'full' }}
   cancel-in-progress: false
 
 jobs:
@@ -20,20 +27,31 @@ jobs:
     outputs:
       run: ${{ steps.select.outputs.run }}
       protocols: ${{ steps.select.outputs.protocols }}
+      targets: ${{ steps.select.outputs.targets }}
+      loads: ${{ steps.select.outputs.loads }}
       recovery: ${{ steps.select.outputs.recovery }}
     steps:
       - id: select
         name: Select current or previously verified Release binaries
         shell: bash
         env:
+          ONLY: ${{ inputs.profile }}
           TITLE: ${{ github.event.head_commit.message }}
           GH_TOKEN: ${{ github.token }}
         run: |
           run=$GITHUB_RUN_ID
           profile=all
-          if [[ "$TITLE" == benchmark:* ]]; then profile=links; fi
+          targets='["gateway","protocols"]'
+          loads='["steady","failover","snapshots"]'
+          if [[ "$TITLE" == benchmark:* ]]; then profile=links; targets='["protocols"]'; fi
           profiles='["anytls","vless","vision","reality","hysteria2"]'
-          if [[ "$TITLE" == recheck:* ]]; then
+          if [[ -n "$ONLY" && "$ONLY" != full ]]; then
+            [[ "$ONLY" =~ ^(steady|failover|snapshots)$ ]]
+            profile=$ONLY
+            targets='["gateway"]'
+            loads=$(jq -cn --arg p "$profile" '[$p]')
+            profiles='[]'
+          elif [[ "$TITLE" == recheck:* ]]; then
             [[ "$TITLE" =~ ^recheck:[[:space:]]+([0-9]+)[[:space:]]+(anytls|vless|vision|reality|hysteria2|all|recovery|links)([[:space:]]|$) ]]
             run=${BASH_REMATCH[1]}
             profile=${BASH_REMATCH[2]}
@@ -45,6 +63,8 @@ jobs:
                .path == ".github/workflows/qualification.yml" and .event == "push"' >/dev/null
           fi
           if [[ "$profile" == all || "$profile" == recovery ]]; then echo "recovery=yes" >> "$GITHUB_OUTPUT"; fi
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+          echo "loads=$loads" >> "$GITHUB_OUTPUT"
           echo "run=$run" >> "$GITHUB_OUTPUT"
           matrix=$(jq -c '[.[] | if . == "hysteria2" then
             {protocol: ., scenario: ("clean","delay","weak","loss","reorder")}
@@ -52,11 +72,12 @@ jobs:
           echo "protocols=$matrix" >> "$GITHUB_OUTPUT"
 
   build:
+    needs: source
     if: github.event_name == 'workflow_dispatch' || startsWith(github.event.head_commit.message, 'qualify:') || startsWith(github.event.head_commit.message, 'benchmark:')
     strategy:
       fail-fast: false
       matrix:
-        target: ${{ fromJSON(startsWith(github.event.head_commit.message, 'benchmark:') && '["protocols"]' || '["gateway","protocols"]') }}
+        target: ${{ fromJSON(needs.source.outputs.targets) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 75
     steps:
@@ -104,11 +125,11 @@ jobs:
 
   endurance:
     if: ${{ !startsWith(github.event.head_commit.message, 'benchmark:') }}
-    needs: build
+    needs: [source, build]
     strategy:
       fail-fast: false
       matrix:
-        profile: [steady, failover, snapshots]
+        profile: ${{ fromJSON(needs.source.outputs.loads) }}
     uses: ./.github/workflows/soak.yml
     with:
       profile: ${{ matrix.profile }}

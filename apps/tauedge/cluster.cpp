@@ -604,14 +604,14 @@ public:
             receipt state{s.node, {}};
             if (fs::exists(fs::symlink_status(s.output)))
             {
-                auto value = inspect(s, s.node, read_file(s.output));
+                auto value = inspect(s, s.node, read_status_file(s.output));
                 state = {
                     s.node,
                     value.digest,
                     value.revision,
                     true,
                     fs::exists(fs::symlink_status(s.output + ".applied"))
-                        && read_file(s.output + ".applied") == value.digest
+                        && read_status_file(s.output + ".applied") == value.digest
                 };
             }
             std::println("{}", glz::write_json(state).value());
