@@ -5,7 +5,7 @@
 从 Alpha 4 起，官方桌面版和新建构建目录都默认只运行网关。已发布的 Alpha 3 包保持原有组合。
 升级前运行 `tauedge --features` 确认能力，再用 `tauedge check -c 现有配置.toml` 检查配置。若配置要求未编译的服务，启动会失败。可以保留现有节点，把代理或隧道迁移到独立进程，再切换入口。
 
-默认网关可以直接从 Git 检出构建。它只需要通用构建依赖和 PACE。若使用可选协议或移动 SDK，通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，开发配方 `0.1.0-dev.11` 将 EDGE、TIDE、WAVE 和 PORT 的独立构建统一到 PACE 1.3.10，FIN 维持原提交。
+默认网关可以直接从 Git 检出构建。它只需要通用构建依赖和 PACE。若使用可选协议或移动 SDK，通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，[锁定的 Git 提交](../deps/components.lock) 将 EDGE、TIDE、WAVE 和 PORT 的独立构建统一到 PACE 1.3.10，FIN 维持原提交。
 
 ```sh
 xmake f -c -m release -o build-gateway -y
@@ -84,7 +84,7 @@ python3 -I scripts/deliver_config.py -c edge.toml --bin-dir "$bin" \
 
 ## 更新与回退
 
-1. 在所属仓库提交并推送，向 tauRepo 添加新的不可变版本，未改动的组件沿用原提交。保留旧版本。
-2. 将唯一的 `deps/*.lock` 文件改名为新版本，填写配方提交、四个源码提交和许可文件列表。重新安装，核对安装文件与相应源码提交，用 `scripts/check_components.py` 的 digest 函数计算每个包的摘要。同步更新 CI 中的 FIN 消费程序提交和文档链接。
+1. 在所属仓库推送变更，将 `deps/xmake.lua` 和 `deps/components.lock` 中对应组件的提交更新为完整的 40 位 Git ID。其他组件无需改版。仅在配方变化时更新锁中的 tauRepo 提交和 CI 的 FIN 消费程序引用。
+2. 重新安装，核对相应源码提交和许可文件，用 `scripts/check_components.py` 的 digest 函数更新该包的源码摘要，再执行校验。缓存以锁文件的 SHA-256 和构建组合区分。
 3. 验证上表组合、历史配置、独立进程和移动端 ABI 后一起提交适配代码和版本锁。分发时保留[各组件许可和对应源码](../LICENSING.md)。
-4. 回退时在独立工作树检出原 EDGE 提交。包版本间切换后重新运行上述命令，上一套生成目录保存在 `deps/previous`。回到拆分前的提交 `2049693` 时改用 `git submodule update --init --recursive`，再使用该版本的构建命令。先用 `tauedge check -c` 验证原配置，避免覆盖运行中的部署。
+4. 回退时在独立工作树检出原 EDGE 提交。若旧版使用数字版本配方，请在独立目录按照旧锁的 `tauRepo` 提交检出配方，设置 `TAUCLOUD_LOCAL` 指向包含它和四个组件仓库的父目录。切换后重新运行上述命令，上一套生成目录保存在 `deps/previous`。回到拆分前的提交 `2049693` 时改用 `git submodule update --init --recursive`，再使用该版本的构建命令。先用 `tauedge check -c` 验证原配置，避免覆盖运行中的部署。

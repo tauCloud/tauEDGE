@@ -127,7 +127,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 50bb161afff34b56d682345859e44db7d9a9ea05
+          ref: d4f70840088e32777a25ac3055f47b0371a45ca7
           path: registry
           persist-credentials: false
       - name: Install and run the tauFIN consumer
@@ -364,14 +364,18 @@ jobs:
           xmake build -y tauedge_tun_bench
       # Use a clean default configuration, separate from the integration and TUN builds.
       - name: Build native release CLI
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:') ||
+          startsWith(github.event.head_commit.message, 'benchmark: candidate')
         run: |
           xmake f -c -P deps -y
           xmake build -P deps -y
           xmake f -c -o build-publish -m release --tests=n -y ${{ matrix.toolchain }}
           xmake build -y tauedge
       - name: Verify release CLI
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:') ||
+          startsWith(github.event.head_commit.message, 'benchmark: candidate')
         shell: bash
         run: |
           test "$(cat deps/src/PROFILE)" = gateway
@@ -381,7 +385,6 @@ jobs:
           echo "$version"
           py=python3
           if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
-          "$py" -I scripts/check_components.py --release "$version"
           if [[ "$GITHUB_REF_TYPE" == tag ]]; then
             test "$version" = "tauedge ${GITHUB_REF_NAME#v}"
           fi
@@ -396,8 +399,11 @@ jobs:
           done
           mkdir release-cli
           cp "$binary" release-cli/
+          "$py" -I scripts/check_components.py --archive-gateway "release-cli/${binary##*/}"
       - name: Collect release CLI
-        if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:')
+        if: >-
+          startsWith(github.ref, 'refs/tags/v') || startsWith(github.event.head_commit.message, 'release:') ||
+          startsWith(github.event.head_commit.message, 'benchmark: candidate')
         uses: actions/upload-artifact@v4
         with:
           name: tauedge-${{ runner.os }}-${{ runner.arch }}
@@ -739,7 +745,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 50bb161afff34b56d682345859e44db7d9a9ea05
+          ref: d4f70840088e32777a25ac3055f47b0371a45ca7
           path: registry
           persist-credentials: false
       - name: Build and test in a FreeBSD VM
@@ -807,7 +813,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: tauCloud/tauRepo
-          ref: 50bb161afff34b56d682345859e44db7d9a9ea05
+          ref: d4f70840088e32777a25ac3055f47b0371a45ca7
           path: registry
           persist-credentials: false
       - name: Install and run the tauFIN consumer

@@ -3,6 +3,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 from pathlib import Path
 
 DEPS = Path(__file__).resolve().parents[1] / "deps"
@@ -25,15 +26,19 @@ def digest(root):
 
 
 def verify(deps):
-    lock, = deps.glob("*.lock")
+    lock = deps / "components.lock"
     manifest = json.loads(lock.read_text(encoding="utf-8"))
+    fingerprint = hashlib.sha256(lock.read_bytes()).hexdigest()
+    for rev in [manifest["tauRepo"], *(entry["revision"] for entry in manifest["components"].values())]:
+        if not re.fullmatch("[0-9a-f]{40}", rev):
+            raise ValueError("expected a full Git commit")
     src = deps / "src"
     if set(manifest["components"]) != {"tau_tun", "tau_port", "tau_tide", "tau_wave"}:
         raise ValueError("incomplete component manifest")
     profile = (src / "PROFILE").read_text()
     if profile not in ("gateway", "all"):
         raise ValueError("unknown component profile")
-    if (src / "VERSION").read_text() != lock.stem or not (src / f"{lock.stem}.{profile}.ready").is_file():
+    if (src / "VERSION").read_text() != fingerprint or not (src / f"{fingerprint}.{profile}.ready").is_file():
         raise ValueError("stale component packages")
     wanted = set(manifest["components"])
     if profile == "gateway":
@@ -59,13 +64,14 @@ def release_version(project, directory):
     pattern = r'^local edge_version = "([^"]+)"' if project == "tauEDGE" else r'^\s*set_version\("([^"]+)"\)'
     version, = re.findall(pattern, build, re.MULTILINE)
     title = (directory / "RELEASE_NOTES.md").read_text(encoding="utf-8").splitlines()[0]
-    if title != f"# {project} {version.replace('-alpha.', ' Alpha ')}":
+    label = version.replace("-alpha.", " Alpha ").replace("-beta.", " Beta ")
+    if title != f"# {project} {label}":
         raise ValueError(f"{project} release notes disagree with {version}")
     return version
 
 
 def verify_release(deps, cli):
-    lock, = deps.glob("*.lock")
+    lock = deps / "components.lock"
     manifest = json.loads(lock.read_text(encoding="utf-8"))
     for name, entry in manifest["components"].items():
         if (deps / "src/PROFILE").read_text() == "gateway":
@@ -76,10 +82,38 @@ def verify_release(deps, cli):
         raise ValueError(f"expected tauedge {version}, got {cli!r}")
 
 
+def archive_gateway(deps, binary):
+    """Describe the staged, runnable default gateway, independently of optional sources."""
+    binary = binary.resolve(strict=True)
+    root = deps.parent
+    cli = subprocess.check_output([binary, "--version"], text=True, timeout=15).strip()
+    verify_release(deps, cli)
+    features = subprocess.check_output([binary, "--features"], text=True, timeout=15).strip()
+    if features != "tauedge gateway":
+        raise ValueError(f"unexpected gateway features: {features}")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    pace, = re.findall(r'add_requires\("pace ([0-9.]+)"', (root / "xmake.lua").read_text(encoding="utf-8"))
+    lock = deps / "components.lock"
+    info = {
+        "commit": commit, "cli": cli, "features": features, "pace": pace,
+        "filename": binary.name, "sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+        "components_lock_sha256": hashlib.sha256(lock.read_bytes()).hexdigest(),
+    }
+    manifest = binary.with_name("manifest.json")
+    manifest.write_bytes((json.dumps(info, indent=2, sort_keys=True) + "\n").encode())
+    checksums = (f"{info['sha256']}  {binary.name}\n"
+                 f"{hashlib.sha256(manifest.read_bytes()).hexdigest()}  {manifest.name}\n")
+    binary.with_name("SHA256SUMS").write_bytes(checksums.encode())
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--release", metavar="CLI_VERSION", help="also verify release notes and the CLI version string")
+    parser.add_argument("--archive-gateway", type=Path, metavar="BINARY",
+                        help="check a trusted staged gateway and write manifest.json and SHA256SUMS alongside it")
     arguments = parser.parse_args()
     verify(DEPS)
     if arguments.release is not None:
         verify_release(DEPS, arguments.release)
+    if arguments.archive_gateway is not None:
+        archive_gateway(DEPS, arguments.archive_gateway)

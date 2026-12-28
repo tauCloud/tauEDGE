@@ -7,21 +7,13 @@ if checkout then
 else
     add_repositories("tau-repo https://github.com/tauCloud/tauRepo.git")
 end
-local locks = os.files(path.join(os.scriptdir(), "*.lock"))
-if #locks ~= 1 then
-    target("missing-lock")
-        set_kind("phony")
-        on_load(function () raise("Expected exactly one tauCloud package lock") end)
-    target_end()
-    return
-end
-local revision = path.basename(locks[1])
 option("components", {default = "gateway", values = {"gateway", "all"}, showmenu = true,
                       description = "Stage the gateway or all optional services and SDKs"})
 if get_config("components") == "all" then
-    add_requires("taufin " .. revision, {configs = {source_only = true}})
-    add_requires("tautide " .. revision, "tauwave " .. revision)
-    add_requires("tauport " .. revision)
+    add_requires("taufin d70aa094fdcb4401d7f848c3ceaffc6a7a54f060", {configs = {source_only = true}})
+    add_requires("tautide 6cacdb3b6c6e45e1e3a1002f4406889ad12cf0e2")
+    add_requires("tauport f7361afa3d591cc1651f69938a0b144193552701")
+    add_requires("tauwave 29e0ce29e36ce403bfcdebe883198650086dc720")
 end
 
 target("components")
@@ -37,8 +29,16 @@ target("components")
         if profile == "all" then
             modules = {tauFIN = "tau_tun", tauTIDE = "tau_tide", tauWAVE = "tau_wave", tauPORT = "tau_port"}
         end
-        local lock = os.files(path.join(os.projectdir(), "*.lock"))[1]
-        local version = path.basename(lock)
+        import("core.base.json")
+        local lock = path.join(os.projectdir(), "components.lock")
+        local version = hash.sha256(lock)
+        local pinned = json.loadfile(lock).components
+        for component, name in pairs(modules) do
+            local pkg = project.required_package(component:lower())
+            local pin = pinned[name]
+            assert(pin.repo == component and #pin.revision == 40 and pin.revision:match("^[0-9a-f]+$")
+                and pkg:requirestr() == component:lower() .. " " .. pin.revision, "inconsistent Git pin: " .. component)
+        end
         if os.isfile(path.join(root, ".generated")) and os.isfile(path.join(root, version .. "." .. profile .. ".ready"))
             and os.isfile(path.join(root, "PROFILE")) and io.readfile(path.join(root, "PROFILE")) == profile
             and os.isfile(path.join(root, "VERSION")) and io.readfile(path.join(root, "VERSION")) == version then
@@ -55,7 +55,6 @@ target("components")
         io.writefile(path.join(stage, ".generated"), version)
         for component, name in pairs(modules) do
             local pkg = project.required_package(component:lower())
-            assert(tostring(pkg:version()) == version)
             local src = path.join(pkg:installdir(), "share", component)
             assert(os.isfile(path.join(src, "LICENSE")))
             assert(os.isfile(path.join(src, "xmake.lua")))

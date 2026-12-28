@@ -1,1 +1,2 @@
 *.sh text eol=lf
+/deps/components.lock text eol=lf

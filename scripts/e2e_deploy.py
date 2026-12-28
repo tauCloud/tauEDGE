@@ -10,7 +10,7 @@ def digest(binary):
     return hashlib.sha256(binary.read_bytes()).hexdigest()
 
 
-def exercise(root, edge, tide):
+def exercise(root, edge, tide, previous=None):
     prefix = root / "isolated gateway"
     current = prefix / "current"
     binary = current / "tauedge"
@@ -27,6 +27,18 @@ def exercise(root, edge, tide):
 
     first, second = digest(edge), digest(tide)
     assert first != second
+    if previous:
+        prior = digest(previous)
+        assert prior != first
+        run("install", previous, prior, toml)
+        run("upgrade", edge, first)
+        assert digest(binary) == first and toml.read_bytes() == config
+        run("rollback")
+        assert digest(binary) == prior and toml.read_bytes() == config
+        print("PASS previous gateway upgrade and rollback with unchanged configuration")
+        prefix = root / "fresh gateway"
+        current = prefix / "current"
+        binary = current / "tauedge"
     run("install", edge, first, toml)
     initial = current.resolve(strict=True)
     assert initial.parent == prefix / "releases" and digest(binary) == first
@@ -63,6 +75,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--edge", type=Path, required=True)
     parser.add_argument("--tide", type=Path, required=True)
+    parser.add_argument("--previous", type=Path, help="also exercise an earlier default gateway binary")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as work:
-        exercise(Path(work).resolve(), args.edge.resolve(), args.tide.resolve())
+        exercise(Path(work).resolve(), args.edge.resolve(), args.tide.resolve(), args.previous)

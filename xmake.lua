@@ -88,9 +88,9 @@ if get_config("gateway") == nil then
 end
 if with_tide or not gateway_only then
     local root = os.projectdir()
-    local locks = os.files(path.join(root, "deps/*.lock"))
+    local lock = path.join(root, "deps/components.lock")
     local staged = path.join(root, "deps/src")
-    if #locks ~= 1 or not os.isfile(path.join(staged, path.basename(locks[1]) .. ".all.ready")) then
+    if not os.isfile(lock) or not os.isfile(path.join(staged, hash.sha256(lock) .. ".all.ready")) then
         return missing_components("Optional components require: xmake f -c -P deps --components=all -y && xmake build -P deps -y")
     end
 end

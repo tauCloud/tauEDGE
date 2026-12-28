@@ -111,3 +111,18 @@ Hysteria 2 的 1200 字节 UDP 载荷在部分路径上需要分片。TIDE 允�
 ```sh
 python3 -I -B scripts/bench_udp_burst.py --edge "$tide" --wave "$wave"
 ```
+
+## 配置生效延迟
+
+macOS ARM64 Release 回环对照，基线 `4391c4a`，相同的 3 秒空闲轮询间隔。使用 `scripts/soak_cluster.py --edge "$edge" --seconds 42 --period 3 --crash-interval 0 --clients 4`。第二组将最后的参数改成 `--clients 32 --snapshot-kib 240`。统计全部 applied 事件，包括首次发布。确认耗时从源文件发布开始，包括等待副本和网关应用。最后一列是逐次计算差值后取中位数。
+
+| 负载 | 构建 | 发布次数 | 安装中位数 ms | 确认中位数 ms | 安装到确认中位数 ms |
+|---|---|---:|---:|---:|---:|
+| 4 个长连接 | 基线 | 6 | 2916 | 5936 | 3022 |
+| 4 个长连接 | 优化后 | 8 | 2914 | 3097 | 188 |
+| 32 个长连接，240 KiB | 基线 | 6 | 2923 | 5922 | 3017 |
+| 32 个长连接，240 KiB | 优化后 | 8 | 2912 | 3102 | 191 |
+
+短测仅用于检查轮询等待，样本量不足以推断长尾或跨机房延迟。M39 长测按二进制摘要分开记录。
+
+以 `benchmark: candidate` 为提交标题前缀并命中 qualification 工作流路径时，CI 重新构建默认网关、可选协议网关与独立 WAVE，复测 75 组链路和虚拟机断电恢复，同时生成 Linux 与 Windows 的[网关归档清单](DEPLOY.md#候选构建核对)。不启动额外长测，不发布版本。

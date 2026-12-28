@@ -43,7 +43,12 @@ jobs:
           profile=all
           targets='["gateway","protocols"]'
           loads='["steady","failover","snapshots"]'
-          if [[ "$TITLE" == benchmark:* ]]; then profile=links; targets='["protocols"]'; fi
+          # A candidate also exercises the standalone gateway in the recovery VMs.
+          # Neither benchmark mode starts duplicate endurance series.
+          if [[ "$TITLE" == benchmark:* && "$TITLE" != "benchmark: candidate"* ]]; then
+            profile=links
+            targets='["protocols"]'
+          fi
           profiles='["anytls","vless","vision","reality","hysteria2"]'
           if [[ -n "$ONLY" && "$ONLY" != full ]]; then
             [[ "$ONLY" =~ ^(steady|failover|snapshots)$ ]]
