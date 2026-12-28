@@ -53,7 +53,9 @@ library are omitted. The binary rejects disabled services even when reading lega
   Keep listeners on a trusted interface or restrict access upstream. Anyone reaching a listener can use it.
 - TCP accepts up to 1,024 simultaneous connections per listener. UDP maps each client endpoint to an
   independent session, up to 1,024 per listener. A full queue drops new packets at 32 datagrams or 64 KiB
-  per client. The default relay idle timeout is one minute for UDP. Direct UDP pins a resolved endpoint
+  per client. Before the first read, up to 32 clients can buffer 64 datagrams or 96 KiB each to cover the
+  outbound handshake. The extra payload budget is capped at 1 MiB per listener. The default relay idle
+  timeout is one minute for UDP. Direct UDP pins a resolved endpoint
   for the session and filters replies by address and port. Upstreams see the gateway's source address.
   `edge_node::udp_status(tag)` on context 0 reports active mappings, incoming packets, and drops due to
   queue saturation and the client limit.

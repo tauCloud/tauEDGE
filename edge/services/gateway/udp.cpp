@@ -29,6 +29,11 @@ namespace
 {
 constexpr std::size_t max_packets = 32;
 constexpr std::size_t max_queued_bytes = 65536;
+// An outbound TCP + TLS handshake can take several RTTs before the first read.
+// Lend at most 1 MiB of extra payload per listener, never per connected client.
+constexpr std::size_t startup_slots = 32;
+constexpr std::size_t startup_packets = 64;
+constexpr std::size_t startup_bytes = max_queued_bytes + 32768;
 
 [[noreturn]] void throw_canceled()
 {
@@ -48,22 +53,48 @@ struct association
     association(pace::io_context& io, const target& peer)
         : destination(peer)
         , numeric(detail::is_numeric_host(peer.host))
-        , inbox(io, max_packets)
+        , inbox(io, startup_packets)
     {
     }
 
-    [[nodiscard]] bool enqueue(std::span<const std::byte> payload)
+    [[nodiscard]] bool enqueue(std::span<const std::byte> payload, std::size_t& available)
     {
-        if (payload.size() > max_queued_bytes - queued || inbox.size() >= max_packets)
+        const auto next = queued + payload.size();
+        const bool extra = next > max_queued_bytes || inbox.size() >= max_packets;
+        if (next > startup_bytes || inbox.size() >= startup_packets
+            || (extra && (reading || (!borrowed && available == 0))))
         {
             return false;
         }
         if (inbox.try_send(std::vector<std::byte>(payload.begin(), payload.end())) == pace::send_status::sent)
         {
-            queued += payload.size();
+            if (extra && !borrowed)
+            {
+                --available;
+                borrowed = true;
+            }
+            queued = next;
             return true;
         }
         return false;
+    }
+
+    void release_slot(std::size_t& available)
+    {
+        if (std::exchange(borrowed, false))
+        {
+            ++available;
+        }
+    }
+
+    void consumed(std::size_t size, std::size_t& available)
+    {
+        reading = true;
+        queued -= size;
+        if (queued <= max_queued_bytes && inbox.size() <= max_packets)
+        {
+            release_slot(available);
+        }
     }
 
     [[nodiscard]] bool accepts(const target& peer) const
@@ -84,6 +115,8 @@ struct association
     const bool numeric;
     pace::channel<std::vector<std::byte>> inbox;
     std::size_t queued = 0;
+    bool reading = false;
+    bool borrowed = false;
 };
 
 /// Serialize all replies on the shared UDP socket. Each sender borrows its own relay buffer.
@@ -101,6 +134,7 @@ struct shared_socket
 
     pace::udp::socket socket;
     pace::async_mutex writing;
+    std::size_t available = startup_slots;
 };
 
 class udp_session final : public datagram_session
@@ -120,7 +154,7 @@ public:
         {
             throw_canceled();
         }
-        state_->queued -= payload->size();
+        state_->consumed(payload->size(), listener_->available);
         const auto size = std::min(buffer.size(), payload->size());
         std::copy_n(payload->begin(), size, buffer.begin());
         co_return received{size, state_->destination};
@@ -278,7 +312,7 @@ private:
 
     bool enqueue(association& client, std::span<const std::byte> payload)
     {
-        if (client.enqueue(payload))
+        if (client.enqueue(payload, listener_->available))
         {
             return true;
         }
@@ -369,6 +403,7 @@ private:
             log::debug("{}: UDP session ended: {}", tag_, error.what());
         }
         state->inbox.close();
+        state->release_slot(listener_->available);
         clients_.erase(client);
     }
 

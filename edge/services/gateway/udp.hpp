@@ -35,6 +35,7 @@ public:
 
 /// Binds immediately. Each client endpoint gets a datagram session pinned to the destination at its first packet.
 /// At most `max_clients` sessions share the listener. Each queues up to 32 packets or 64 KiB, dropping excess.
+/// Before their first read, up to 32 sessions may temporarily queue up to 64 packets or 96 KiB each.
 /// The handler owns the idle timeout, as for other datagram inbounds. Both io and handler must outlive run().
 [[nodiscard]] std::unique_ptr<inbound> make_udp(
     pace::io_context& io,

@@ -41,12 +41,22 @@ public:
     ) override
     {
         ++sessions;
+        if (!paused_port_ && sessions > 1)
+        {
+            // Only the first handler reads the single-consumer gate. The others
+            // simulate outstanding handshakes until the listener cancels them.
+            co_await pace::sleep_for(60s);
+            co_return;
+        }
         std::array<std::byte, 4096> buffer{};
         for (;;)
         {
-            if (meta.source.port == paused_port_)
+            if (!paused_port_ || meta.source.port == paused_port_)
             {
-                (void)co_await permits.receive();
+                if (!(co_await permits.receive()).value_or(false))
+                {
+                    co_return;
+                }
             }
             const auto packet = co_await client->receive(buffer);
             const auto payload = std::span(buffer).first(packet.size);
@@ -71,7 +81,7 @@ pace::task<void> expect_echo(pace::udp::socket& client, std::string_view expecte
     CHECK(pace::as_string_view(reply.data) == expected);
 }
 
-void check_capacity(std::size_t count, std::size_t size)
+void check_capacity(std::size_t count, std::size_t size, bool cold = false)
 {
     pace::run(
         [=](pace::io_context& io) -> pace::task<void>
@@ -102,6 +112,12 @@ void check_capacity(std::size_t count, std::size_t size)
                 [&](pace::task_group& group) -> pace::task<void>
                 {
                     auto running = group.spawn(listener->run());
+                    if (!cold)
+                    {
+                        co_await send(paused, "ready");
+                        REQUIRE(handler.permits.try_send(true) == pace::send_status::sent);
+                        co_await expect_echo(paused, "ready");
+                    }
                     for (std::size_t i = 0; i < count; ++i)
                     {
                         co_await send(paused, payload(i));
@@ -144,7 +160,7 @@ void check_capacity(std::size_t count, std::size_t size)
                     co_await expect_echo(newcomer, "admitted");
                     CHECK(handler.sessions == 3);
                     CHECK(metrics->status().active_clients == 2);
-                    CHECK(metrics->status().received_packets == count + 7);
+                    CHECK(metrics->status().received_packets == count + (cold ? 7 : 8));
                     CHECK(metrics->status().dropped_packets == 2);
                     CHECK(pool->status().front().selections == 3);
 
@@ -166,4 +182,65 @@ TEST_CASE("gateway: UDP queue holds 32 packets and recovers without evicting cli
 TEST_CASE("gateway: UDP queue holds 64 KiB and recovers without evicting clients at capacity")
 {
     check_capacity(16, 4096);
+}
+
+TEST_CASE("gateway: a cold UDP session can buffer one handshake burst within both limits")
+{
+    check_capacity(64, 1200, true);
+    check_capacity(24, 4096, true);
+}
+
+TEST_CASE("gateway: UDP handshake slots are bounded and returned after a failed open")
+{
+    pace::run(
+        [](pace::io_context& io) -> pace::task<void>
+        {
+            gated_echo handler(io, 0);
+            auto pool =
+                std::make_shared<gateway::upstream_pool>("fixed", std::vector<tau::edge::target>{{"127.0.0.1", 53}});
+            auto listener = gateway::make_udp(io, "udp", {"127.0.0.1", 0}, pool, handler);
+            const auto* metrics = dynamic_cast<const gateway::udp_metrics*>(listener.get());
+            REQUIRE(metrics);
+            const pace::udp::endpoint address{"127.0.0.1", listener->bound_address().port};
+            std::vector<pace::udp::socket> clients;
+            clients.reserve(33);
+            const auto send = [&]() -> pace::task<void>
+            {
+                const auto before = metrics->status().received_packets;
+                co_await clients.back().send_to(pace::as_bytes("x"), address);
+                while (metrics->status().received_packets == before)
+                {
+                    co_await pace::yield();
+                }
+            };
+            co_await pace::with_task_group(
+                {.deadline = pace::deadline::after(15s)},
+                [&](pace::task_group& group) -> pace::task<void>
+                {
+                    auto running = group.spawn(listener->run());
+                    for (int i = 0; i < 33; ++i)
+                    {
+                        clients.emplace_back(io, pace::udp::endpoint{"127.0.0.1", 0});
+                        for (int n = 0; n < 33; ++n)
+                        {
+                            co_await send();
+                        }
+                    }
+                    CHECK(metrics->status().active_clients == 33);
+                    CHECK(metrics->status().queue_drops == 1);
+                    // Release one waiting handler without consuming any datagrams.
+                    REQUIRE(handler.permits.try_send(false) == pace::send_status::sent);
+                    while (metrics->status().active_clients == 33)
+                    {
+                        co_await pace::yield();
+                    }
+                    co_await send();
+                    CHECK(metrics->status().active_clients == 32);
+                    CHECK(metrics->status().queue_drops == 1);
+                    listener->stop();
+                    co_await std::move(running);
+                }
+            );
+        }
+    );
 }
