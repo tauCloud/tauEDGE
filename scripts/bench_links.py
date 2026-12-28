@@ -21,6 +21,7 @@ class Link:
         self.rtt, self.rate, self.jitter, self.loss = CASES[case]
         self.rng = random.Random(seed)
         self.free = [0., 0.]
+        self.queue_peak = [0., 0.]
         self.last = [0., 0.]
         self.reorder = reorder
         self.sent = self.dropped = 0
@@ -29,7 +30,9 @@ class Link:
         self.loop = asyncio.get_running_loop()
 
     def delivery(self, direction, size):
-        start = max(self.free[direction], self.loop.time())
+        now = self.loop.time()
+        start = max(self.free[direction], now)
+        self.queue_peak[direction] = max(self.queue_peak[direction], start - now)
         self.free[direction] = start + size * 8 / (self.rate * 1e6)
         return self.free[direction] + (.5*self.rtt + self.rng.uniform(-self.jitter, self.jitter)) / 1000
 
@@ -165,6 +168,7 @@ target = "{HOST}:{target}"
                 first = await asyncio.to_thread(ping, tcp)
                 for n in args.clients:
                     fields = {}
+                    link.queue_peak = [0., 0.]
                     for mode, key in [(b"D", "down"), (b"U", "up")]:
                         rates, latencies = [], []
                         for _ in range(args.runs):
@@ -175,6 +179,10 @@ target = "{HOST}:{target}"
                                         await asyncio.sleep(.05)
                                         if not transfer.done():
                                             latencies.append(await asyncio.to_thread(ping, tcp, 10))
+                            except (OSError, RuntimeError) as exc:
+                                emit(profile=profile, case=case, clients=n, mode=key, probe_error=str(exc),
+                                     queue_peak_ms=[round(t * 1000, 3) for t in link.queue_peak])
+                                raise
                             finally:
                                 rates.append(await transfer)
                         if latencies:
@@ -185,6 +193,7 @@ target = "{HOST}:{target}"
                             raise RuntimeError("QUIC connection budget exceeded")
                         fields["paths"] = len(link.flows)
                     emit(profile=profile, case=case, clients=n, first_ms=round(first, 2),
+                         queue_peak_ms=[round(t * 1000, 3) for t in link.queue_peak],
                          cumulative_datagrams=link.sent, cumulative_drops=link.dropped, **fields)
     finally:
         await link.stop()

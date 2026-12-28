@@ -60,3 +60,16 @@ python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hy
 gh run download "$run" -p 'release-netem-*' -D samples
 python3 -I -B scripts/netem_report.py samples/release-netem-*/samples.jsonl
 ```
+
+## Hysteria 2 大批量写入回归
+
+本机模拟 8 Mbit/s、90 ms RTT、每向 10 ms 抖动，保持四条 QUIC 路径，先测 8 并发再复用连接测 32 并发。每方向 16 MiB。原 dev.8 在 8 并发下载时短连接超时，测得模拟器下行排队峰值 5574 ms。该模拟器没有 Linux netem 的包数上限。
+
+开发配方 `0.1.0-dev.9` 在非本地延迟条件下按连接内活跃流数量分摊初始写入量。当最新或平滑 RTT 超过 100 ms 且大于最小 RTT 的两倍，收紧下一批的额度。低于 5 ms 的平滑 RTT 继续交给传输层批处理。未改动连接超时。
+
+[同一台 Mac 单轮对照](benchmarks/hysteria2-dev9-macos.jsonl)的 `queue_peak_ms` 按上行、下行排序，表示模拟器中包开始传输前等待的最长时间。8 并发下行排队峰值降至 683 ms，32 并发为 2403 ms。两个方向有效吞吐在 0.902 至 0.920 MiB/s 之间，32 并发的下载短请求 P95 为 3007 ms，上传为 2460 ms。再用 160 ms、100 Mbit/s 的单流转 8 并发条件复核，每方向 2 MiB、5 轮，8 并发上传中位数为 5.984 MiB/s，下载为 5.938 MiB/s。该样本用于定位排队，Linux Release 矩阵另行验收。
+
+```sh
+python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hysteria2 \
+  --cases weak --clients 8 32 --quic-connections 4 --probes --mib 16 --runs 1
+```

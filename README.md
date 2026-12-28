@@ -92,7 +92,7 @@ its original ledger using the matching unused receipt.
 [The gateway example](examples/gateway.toml) listens on loopback TCP port 18080 and UDP port 51821.
 It expects your own upstreams on TCP port 8080 and UDP port 51820 respectively. Use the [AnyTLS client example](examples/gateway-anytls.toml) only with `--tide=y`.
 
-The [component lock](deps/0.1.0-dev.8.lock) selects source packages from
+The [component lock](deps/0.1.0-dev.9.lock) selects source packages from
 [tauRepo](https://github.com/tauCloud/tauRepo). Repeat the two `-P deps` commands after switching
 versions. See [build profiles](docs/COMPONENTS.md) and [verified local installation, upgrade and rollback](docs/DEPLOY.md).
 A gateway can forward to standalone services while serving Web traffic.
