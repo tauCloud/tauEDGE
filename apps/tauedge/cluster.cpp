@@ -221,13 +221,13 @@ class service
         return {out, text.substr(out.offset, 65536)};
     }
 
-    pace::task<void> copy(const center& c, const publication& p)
+    pace::task<bool> copy(const center& c, const publication& p)
     {
         auto term = vote;
         auto leader = leading();
         if (!leader && (!term.starts_with(c.id + "/") || clock::now() >= expires))
         {
-            co_return;
+            co_return false;
         }
         auto current = published(s, p, leader);
         auto prefix = partial(p);
@@ -247,7 +247,7 @@ class service
         auto& meta = result.meta;
         if (result.text.empty())
         {
-            co_return;
+            co_return false;
         }
         require(
             vote == term && (leader ? leading() : meta.active && meta.owner == term && clock::now() < expires),
@@ -259,12 +259,14 @@ class service
             prefix.clear();
         }
         append_chunk(s, p, std::move(prefix), result.text, meta.hash, meta.total);
+        co_return meta.offset + result.text.size() < meta.total;
     }
 
     pace::task<void> replicate()
     {
         for (;;)
         {
+            bool more = false;
             for (auto& p : s.publish)
             {
                 if (p.replicate)
@@ -275,7 +277,10 @@ class service
                         {
                             try
                             {
-                                co_await copy(c, p);
+                                if (co_await copy(c, p))
+                                {
+                                    more = true;
+                                }
                             }
                             catch (const std::exception&)
                             { /* Retry from durable offset independently of voting. */
@@ -284,7 +289,7 @@ class service
                     }
                 }
             }
-            co_await pace::sleep_for(350ms);
+            co_await pace::sleep_for(more ? 100ms : 350ms);
         }
     }
 
@@ -611,7 +616,7 @@ public:
         co_await pace::with_task_group([this](pace::task_group& group) { return listen(group); });
     }
 
-    pace::task<void> sync(bool report_current = true)
+    pace::task<std::string> sync(bool report_current = true)
     {
         require(s.bind.empty(), "sync requires a branch");
         std::string current;
@@ -663,7 +668,7 @@ public:
                 std::println("{} {} {}", updated ? "installed" : "current", next.revision, s.centers[i].id);
                 std::fflush(stdout);
             }
-            co_return;
+            co_return updated ? next.digest : std::string{};
         }
         throw std::runtime_error("no active center with matching majority");
     }
@@ -671,17 +676,35 @@ public:
     pace::task<void> watch()
     {
         require(s.bind.empty(), "watch requires a branch");
+        const auto interval = std::chrono::milliseconds(s.watch_interval_ms.value_or(3000));
         for (;;)
         {
             try
             {
-                co_await sync(false);
+                auto pending = co_await sync(false);
+                auto until = clock::now() + interval;
+                // The marker only wakes the next sync. Recheck the actual file and
+                // marker together there before sending an applied receipt.
+                while (!pending.empty() && clock::now() < until)
+                {
+                    if (fs::exists(fs::symlink_status(s.output + ".applied"))
+                        && read_file(s.output + ".applied") == pending)
+                    {
+                        break;
+                    }
+                    co_await pace::sleep_for(100ms);
+                }
+                if (pending.empty())
+                {
+                    co_await pace::sleep_for(interval);
+                }
+                continue;
             }
             catch (const std::exception& e)
             {
                 std::println(stderr, "sync failed: {}", e.what());
             }
-            co_await pace::sleep_for(3s);
+            co_await pace::sleep_for(std::max(interval, 3000ms));
         }
     }
 };
@@ -701,7 +724,7 @@ int tau_cluster_main(int argc, char** argv)
             }
             else if (action == "sync")
             {
-                pace::run(instance.sync());
+                (void)pace::run(instance.sync());
             }
             else if (action == "watch")
             {

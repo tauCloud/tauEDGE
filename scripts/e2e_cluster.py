@@ -194,6 +194,32 @@ def replication(binary, root):
     print("PASS resumable replication, conflict, takeover without operator source and minority isolation")
 
 
+def watch_receipt(binary, root):
+    branch, target = fixture(root, 1)
+    center = root / "a.toml"
+    config = branch.read_text()
+    for interval in (249, 60001):
+        branch.write_text(f"watch_interval_ms = {interval}\n" + config)
+        check(binary, branch, "check", "watch_interval_ms")
+    branch.write_text("watch_interval_ms = 60000\n" + config)
+    source = root / "a.snapshot"
+    source.write_text(snapshot(1))
+    with ExitStack() as stack:
+        start(stack, binary, "serve", center)
+        wait(lambda: successful(binary, branch))
+        marker = Path(str(target) + ".applied")
+        marker.write_text(hashlib.sha256(target.read_bytes()).hexdigest())
+        source.write_text(snapshot(2))
+        start(stack, binary, "watch", branch)
+        wait(lambda: target.read_text() == snapshot(2))
+        wait(lambda: status(binary, center)["installed"])
+        time.sleep(.5)
+        assert not status(binary, center)["applied"]
+        marker.write_text(hashlib.sha256(target.read_bytes()).hexdigest())
+        wait(lambda: status(binary, center)["applied"], 10)
+    print("PASS watch ignores stale receipts and confirms before the next idle poll")
+
+
 def live(binary, root):
     branch, target = fixture(root, 1)
     with ExitStack() as stack:
@@ -346,7 +372,7 @@ if __name__ == "__main__":
                 relay(args, root)
             else:
                 native(args.edge, root)
-                for case in (replication, rollout):
+                for case in (replication, rollout, watch_receipt):
                     with tempfile.TemporaryDirectory() as other:
                         case(args.edge, Path(other))
                 with tempfile.TemporaryDirectory() as other:

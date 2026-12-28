@@ -142,6 +142,7 @@ settings load(const fs::path& path)
     }
     if (ids.contains(s.node))
     {
+        require(!s.watch_interval_ms, "watch_interval_ms requires a branch");
         require(s.output.empty() && !s.bind.empty() && !s.publish.empty(), "center requires bind and publish only");
         std::set<std::string> paths;
         require(s.publish.size() <= 256, "too many publications");
@@ -163,6 +164,10 @@ settings load(const fs::path& path)
     else
     {
         require(s.bind.empty() && s.publish.empty(), "branch cannot publish");
+        require(
+            !s.watch_interval_ms || (*s.watch_interval_ms >= 250 && *s.watch_interval_ms <= 60000),
+            "watch_interval_ms must be 250..60000"
+        );
         resolve(s.output);
         require(s.output.ends_with(".managed.toml"), "expected a dedicated *.managed.toml output");
     }

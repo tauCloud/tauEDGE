@@ -38,6 +38,7 @@ struct settings
     std::vector<center> centers;
     std::vector<publication> publish;
     std::optional<transport> via;
+    std::optional<std::uint32_t> watch_interval_ms;
 };
 
 struct snapshot
