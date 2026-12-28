@@ -351,6 +351,7 @@ void check_outbound_fields(std::vector<problem>& out, const std::string& path, c
         {"min_idle_session", outbound.min_idle_session.has_value(), {"anytls"}},
         {"up_mbps", outbound.up_mbps.has_value(), {"hysteria2"}},
         {"down_mbps", outbound.down_mbps.has_value(), {"hysteria2"}},
+        {"congestion_control", outbound.congestion_control.has_value(), {"hysteria2"}},
         {"quic_connections", outbound.quic_connections.has_value(), {"hysteria2"}},
         {"realm", outbound.realm.has_value(), {"hysteria2"}},
         {"obfs", outbound.obfs.has_value(), {"hysteria2"}},
@@ -416,6 +417,11 @@ void check_proxy_outbound(
 #ifdef TAU_GATEWAY_TIDE
     if (outbound.type == "hysteria2")
     {
+        if (outbound.congestion_control && *outbound.congestion_control != "cubic"
+            && *outbound.congestion_control != "bbr")
+        {
+            out.push_back({path + ".congestion_control", "expected cubic or bbr"});
+        }
         if (auto count = outbound.quic_connections)
         {
             if (!*count || *count > 4)

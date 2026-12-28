@@ -18,6 +18,7 @@ struct hysteria2_options
     std::chrono::milliseconds connect_timeout{10000};
     std::uint64_t up = 0, down = 0;
     std::size_t connections = 4;
+    bool use_cubic = true;
 };
 
 class hysteria2_outbound final : public outbound

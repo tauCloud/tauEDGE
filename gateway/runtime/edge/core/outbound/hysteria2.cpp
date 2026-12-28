@@ -56,6 +56,7 @@ pace::task<hysteria2_outbound::client*> hysteria2_outbound::pool(std::size_t ind
     config.server_name = options_.tls.server_name.empty() ? server.host : options_.tls.server_name;
     config.trust = trust_;
     config.auth = options_.password;
+    config.use_cubic = options_.use_cubic;
     config.up = options_.up;
     config.down = options_.down;
     if (detour_)

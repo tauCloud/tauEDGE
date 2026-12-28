@@ -94,12 +94,19 @@ TEST_CASE("gateway profile: QUIC connection budgets apply to unmetered Hysteria 
     auto config = parse(published);
     REQUIRE(config);
     auto& peer = config->outbound->at(2);
+    peer.congestion_control = "cubic";
+    CHECK(has_problem(validate(*config), "outbound[2].congestion_control"));
     peer.quic_connections = 2;
     CHECK(has_problem(validate(*config), "outbound[2].quic_connections"));
 #ifdef TAU_GATEWAY_TIDE
     peer.type = "hysteria2";
     peer.server = "127.0.0.1:8443";
     peer.password = "test";
+    CHECK_FALSE(has_problem(validate(*config), "outbound[2].congestion_control"));
+    peer.congestion_control = "unknown";
+    CHECK(has_problem(validate(*config), "outbound[2].congestion_control"));
+    peer.congestion_control = "bbr";
+    CHECK_FALSE(has_problem(validate(*config), "outbound[2].congestion_control"));
     for (auto count : {0u, 1u, 4u, 5u})
     {
         peer.quic_connections = count;

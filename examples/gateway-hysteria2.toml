@@ -17,6 +17,8 @@ tag = "peer"
 type = "hysteria2"
 server = "127.0.0.1:8443"
 password = "change-me-alice"
+# Automatic upload control defaults to cubic. Use "bbr" to compare.
+# congestion_control = "cubic"
 # Keep one QUIC connection per worker on constrained paths.
 # quic_connections = 1
 

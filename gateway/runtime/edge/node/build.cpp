@@ -325,6 +325,7 @@ hysteria2_options make_hysteria2_options(const config::outbound_config& outbound
     options.up = std::uint64_t{outbound.up_mbps.value_or(0)} * 125000;
     options.down = std::uint64_t{outbound.down_mbps.value_or(0)} * 125000;
     options.connections = outbound.quic_connections.value_or(4);
+    options.use_cubic = outbound.congestion_control.value_or("cubic") == "cubic";
     options.connect_timeout = duration_or(outbound.connect_timeout, options.connect_timeout);
     return options;
 }
