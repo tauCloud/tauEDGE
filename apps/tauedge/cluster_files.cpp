@@ -33,15 +33,51 @@ std::string read_file(const fs::path& path)
     return local_file(path, local_file::mode::reader, "cluster").read(max_config);
 }
 
-std::string read_status_file(const fs::path& path)
+static std::vector<receipt> status_once(const settings& s)
 {
-    // Only the offline status command waits. An editor can atomically replace the
-    // file while holding its old inode, so reopen the path on every attempt.
+    if (s.bind.empty())
+    {
+        receipt state{s.node, {}};
+        if (fs::exists(fs::symlink_status(s.output)))
+        {
+            auto value = inspect(s, s.node, read_file(s.output));
+            state = {
+                s.node,
+                value.digest,
+                value.revision,
+                true,
+                fs::exists(fs::symlink_status(s.output + ".applied"))
+                    && read_file(s.output + ".applied") == value.digest
+            };
+        }
+        return {state};
+    }
+    std::vector<receipt> results;
+    for (const auto& p : s.publish)
+    {
+        const auto text = published(s, p, false);
+        results.push_back(text.empty() ? receipt{p.node, {}} : progress(s, p, inspect(s, p.node, text)));
+    }
+    return results;
+}
+
+std::vector<receipt> read_status(const settings& s)
+{
+    // Only the offline command may wait. Retry the entire observation so
+    // that a replaced receipt never gets paired with a previously read file.
+    // No partial rows have been emitted if any publication needs a retry.
     for (unsigned attempt = 0;; ++attempt)
     {
         try
         {
-            return read_file(path);
+            return status_once(s);
+        }
+        catch (const files::unlinked_snapshot&)
+        {
+            if (attempt >= 10)
+            {
+                throw;
+            }
         }
         catch (const std::system_error& e)
         {
@@ -54,8 +90,8 @@ std::string read_status_file(const fs::path& path)
             {
                 throw;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(1u << std::min(attempt, 6u)));
         }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1u << std::min(attempt, 6u)));
     }
 }
 

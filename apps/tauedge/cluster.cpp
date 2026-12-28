@@ -599,32 +599,8 @@ public:
 
     void status() const
     {
-        if (s.bind.empty())
+        for (const auto& state : read_status(s))
         {
-            receipt state{s.node, {}};
-            if (fs::exists(fs::symlink_status(s.output)))
-            {
-                auto value = inspect(s, s.node, read_status_file(s.output));
-                state = {
-                    s.node,
-                    value.digest,
-                    value.revision,
-                    true,
-                    fs::exists(fs::symlink_status(s.output + ".applied"))
-                        && read_status_file(s.output + ".applied") == value.digest
-                };
-            }
-            std::println("{}", glz::write_json(state).value());
-            return;
-        }
-        for (auto& p : s.publish)
-        {
-            auto text = published(s, p, false);
-            receipt state{p.node, {}};
-            if (!text.empty())
-            {
-                state = progress(s, p, inspect(s, p.node, text));
-            }
             std::println("{}", glz::write_json(state).value());
         }
     }

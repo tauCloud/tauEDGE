@@ -26,6 +26,13 @@ namespace tau::edge::detail::files
 {
 namespace fs = std::filesystem;
 
+// A reader can lose the last name of its open file when a publisher
+// atomically replaces the path. Never interpret the detached bytes as current.
+struct unlinked_snapshot : std::runtime_error
+{
+    using std::runtime_error::runtime_error;
+};
+
 [[noreturn]] inline void io_failure(std::string_view owner, const char* operation)
 {
 #ifdef _WIN32
@@ -117,6 +124,10 @@ public:
         if (::fstat(fd_, &info) != 0)
         {
             io_failure(owner_, "inspect lock file");
+        }
+        if (S_ISREG(info.st_mode) && info.st_nlink == 0)
+        {
+            throw unlinked_snapshot(owner_ + ": snapshot unlinked during read");
         }
         if (!S_ISREG(info.st_mode) || info.st_nlink != 1)
         {

@@ -3,6 +3,7 @@ import argparse
 from contextlib import ExitStack
 import errno
 import fcntl
+import hashlib
 import json
 from pathlib import Path
 import resource
@@ -68,7 +69,30 @@ def status_contention(edge, root):
         fcntl.flock(editor, fcntl.LOCK_EX)
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=3)
         assert result.returncode == 1 and "lock file" in result.stderr, result
-    print("PASS unchanged sync shares reads, status reopens replacements and persistent contention fails")
+    # A busy receipt can outlive the snapshot it was read alongside. The CLI
+    # must repeat the pair, including for the center's per-branch ledger.
+    for config, source, marker in [(branch, output, Path(str(output) + ".applied")),
+                                   (root / "a.toml", root / "a.snapshot", root / "a.snapshot.receipt")]:
+        marker.write_text("pending")
+        with marker.open("rb") as editor:
+            fcntl.flock(editor, fcntl.LOCK_EX)
+            with subprocess.Popen([edge, "cluster", "status", "-c", config],
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+                time.sleep(.1)
+                assert proc.poll() is None, "status must wait for a busy receipt"
+                new = root / "next"
+                new.write_text(snapshot(3))
+                digest = hashlib.sha256(new.read_bytes()).hexdigest()
+                new.replace(source)
+                receipt = dict(node="west", hash=digest, revision=3, installed=True, applied=True)
+                new.write_text(digest if config == branch else json.dumps(receipt))
+                new.replace(marker)
+                fcntl.flock(editor, fcntl.LOCK_UN)
+                out, err = proc.communicate(timeout=3)
+                assert proc.returncode == 0 and json.loads(out) == receipt, (out, err)
+    (root / "alias").hardlink_to(output)
+    check(edge, branch, "status", error="invalid lock file")
+    print("PASS branch and center reopen snapshot/receipt pairs and reject persistent locks and hard links")
 
 
 def rolling_rotation(edge, root):

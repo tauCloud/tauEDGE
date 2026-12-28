@@ -18,6 +18,7 @@
 
 #include <doctest/doctest.h>
 #include <edge/config/config.hpp>
+#include <edge/core/detail/local_file.hpp>
 #include <edge/node/node.hpp>
 
 using namespace std::chrono_literals;
@@ -141,6 +142,22 @@ TEST_CASE("publishing reload: HTTP route and default backend changes reach a kee
         }
     );
 }
+
+#ifndef _WIN32
+TEST_CASE("publishing: replacement detaches an old snapshot but multiple links remain invalid")
+{
+    namespace files = tau::edge::detail::files;
+    temp_directory dir;
+    const auto path = dir.write("current", "original");
+    const files::local_file reader(path, files::local_file::mode::reader, "test");
+    fs::rename(dir.write("next", "updated"), path);
+    CHECK_THROWS_AS((void)reader.read(16), files::unlinked_snapshot);
+    const files::local_file fresh(path, files::local_file::mode::reader, "test");
+    CHECK(fresh.read(16) == "updated");
+    fs::create_hard_link(path, dir.path() / "other");
+    CHECK_THROWS_WITH((void)fresh.read(16), "test: invalid lock file");
+}
+#endif
 
 TEST_CASE("publishing reload: invalid same-path certificate rolls back and the same configuration can rotate keys")
 {

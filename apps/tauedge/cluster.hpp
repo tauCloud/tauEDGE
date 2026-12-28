@@ -48,7 +48,6 @@ struct snapshot
 
 void require(bool condition, const char* error);
 std::string read_file(const fs::path& path);
-std::string read_status_file(const fs::path& path);
 std::string digest(std::string_view text);
 settings load(const fs::path& path);
 snapshot inspect(const settings& config, const std::string& node, const std::string& text);
@@ -60,6 +59,7 @@ struct receipt
     bool installed = false, applied = false;
 };
 
+std::vector<receipt> read_status(const settings&);
 std::string published(const settings&, const publication&, bool leader);
 std::string partial(const publication&);
 void append_chunk(
