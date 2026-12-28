@@ -32,6 +32,7 @@ class Traffic:
         self.errors = []
         self.totals = dict(bytes=0, probes=0, datagrams=0)
         self.timings = []
+        self.progress = set()
         self.origins = []
         for kind, handler in [(TCP, Reflect), (TCP, Reflect), (socketserver.UDPServer, Echo)]:
             server = stack.enter_context(kind((HOST, 0), handler))
@@ -48,9 +49,11 @@ listen = "{HOST}:{self.udp}"
 target = "{HOST}:{self.origins[2]}"
 '''
 
-    def record(self, key, size, start):
+    def record(self, key, size, start, index=None):
         with self.lock:
             self.totals[key] += size
+            if index is not None:
+                self.progress.add(index)
             self.timings.append(1000 * (time.monotonic() - start))
 
     def connect(self):
@@ -103,7 +106,7 @@ target = "{HOST}:{self.origins[2]}"
                         sock.sendall(data)
                         if exact(sock, len(data)) != data:
                             raise RuntimeError("TCP payload mismatch")
-                        self.record("bytes", len(data), start)
+                        self.record("bytes", len(data), start, index)
                         self.stop.wait(.005 if (start - self.started) % 60 < 3 else .1)
         except Exception as error:
             if not self.stop.is_set():
@@ -132,6 +135,9 @@ target = "{HOST}:{self.origins[2]}"
             self.last = now
             timings, self.timings = self.timings, []
             transferred = self.totals["bytes"]
+            if len(self.progress) != self.clients:
+                raise RuntimeError(f"no TCP progress for workers {sorted(set(range(self.clients)) - self.progress)}")
+            self.progress.clear()
             if transferred == 0 or not timings:
                 raise RuntimeError("load stopped making progress")
             self.totals["bytes"] = 0

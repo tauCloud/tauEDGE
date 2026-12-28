@@ -1,0 +1,58 @@
+name: Verify qualification samples
+on:
+  workflow_run:
+    workflows: [Linux release qualification]
+    types: [completed]
+    branches: [main, m0-scaffold-tun-stack]
+
+permissions:
+  actions: read
+  contents: read
+
+# Also collect complete load series if a sibling link or VM job failed.
+# Only use the default branch verifier. Downloaded JSONL is data, never code.
+jobs:
+  verify:
+    if: >-
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'workflow_dispatch' ||
+       (github.event.workflow_run.event == 'push' &&
+        (startsWith(github.event.workflow_run.head_commit.message, 'qualify:') ||
+         startsWith(github.event.workflow_run.head_commit.message, 'benchmark:'))))
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(startsWith(github.event.workflow_run.head_commit.message, 'benchmark:') && github.event.workflow_run.event == 'push' && '["links"]' || '["links","steady","failover","snapshots"]') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ github.event.workflow_run.id }}
+          pattern: ${{ matrix.suite == 'links' && 'release-netem-*' || format('soak-{0}-*', matrix.suite) }}
+          path: samples
+      - name: Check all samples
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+          SOURCE_RUN: ${{ github.event.workflow_run.id }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -eu
+          echo "Source run $SOURCE_RUN at $SOURCE_SHA" > report.md
+          if [[ $SUITE == links ]]; then
+            python3 -I -B scripts/netem_report.py samples/*/samples.jsonl >> report.md
+          else
+            python3 -I -B scripts/soak_report.py samples/*/sample.jsonl --profile "$SUITE" --seconds 17280 >> report.md
+          fi
+          cat report.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-${{ matrix.suite }}-${{ github.event.workflow_run.id }}
+          path: report.md
+          retention-days: 30
+          if-no-files-found: error

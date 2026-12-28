@@ -41,6 +41,83 @@ def rotate(edge, root):
     print("PASS retired voting key rejected, membership preserved")
 
 
+def rolling_rotation(edge, root):
+    """Exercise the full overlap, switch and retirement sequence with a live majority."""
+    branch, target = fixture(root, 3)
+    centers = {n: root / f"{n}.toml" for n in "abc"}
+
+    def members(path):
+        return {row["id"]: row for row in map(json.loads, check(edge, path, "members").splitlines())}
+
+    original = members(branch)
+    for n in centers:
+        cert(root, f"{n}-next")
+    for path in [branch, *centers.values()]:
+        text = path.read_text().replace("[[publish]]", "[[publish]]\nreplicate = true")
+        for n in centers:
+            field = f'server_name = "localhost"\ncertificate = "{n}.pem"'
+            text = text.replace(field, field + f'\nalternate_certificate = "{n}-next.pem"')
+        path.write_text(text)
+    overlap = members(branch)
+    assert all(overlap[n]["alternate"] and overlap[n]["alternate"] != original[n]["primary"] for n in centers)
+
+    def retire(path):
+        text = path.read_text()
+        for n in centers:
+            before = f'certificate = "{n}.pem"\nalternate_certificate = "{n}-next.pem"'
+            after = f'certificate = "{n}-next.pem"\nmembership_pin = "{original[n]["membership_pin"]}"'
+            text = text.replace(before, after)
+        path.write_text(text)
+        for n, record in members(path).items():
+            assert record["primary"] == overlap[n]["alternate"] and not record.get("alternate")
+            assert record["membership_pin"] == original[n]["membership_pin"]
+
+    with ExitStack() as stack:
+        servers = {n: start(stack, edge, "serve", path) for n, path in centers.items()}
+        wait(lambda: any(f"active {n}" in path.with_suffix(".log").read_text()
+                         for n, path in centers.items()), 25)
+        leader = next(n for n, path in centers.items() if f"active {n}" in path.with_suffix(".log").read_text())
+        revision = 0
+
+        def publish():
+            nonlocal revision, leader
+            revision += 1
+            text = snapshot(revision)
+            source = root / f"{leader}.snapshot"
+            staged = source.with_suffix(".new")
+            staged.write_text(text)
+            staged.replace(source)
+            wait(lambda: all(p.exists() and p.read_text() == text for p in
+                             (root / f"{n}.snapshot.replica" for n in centers)), 25)
+            wait(lambda: successful(edge, branch), 20)
+            assert target.read_text() == text
+            leader = check(edge, branch).split()[-1]
+            assert all(proc.poll() is None for proc in servers.values())
+
+        publish()
+        for retiring in (False, True):
+            if retiring:
+                retire(branch)
+            # Stop followers first. Before any restart, sync through the two survivors.
+            for n in sorted(centers, key=lambda name: name == leader):
+                path = centers[n]
+                stop(servers[n])
+                wait(lambda: successful(edge, branch), 25)
+                leader = check(edge, branch).split()[-1]
+                assert leader != n and target.read_text() == snapshot(revision)
+                if retiring:
+                    retire(path)
+                else:
+                    old = f'certificate = "{n}.pem"\nkey = "{n}.key"'
+                    new = f'certificate = "{n}-next.pem"\nkey = "{n}-next.key"'
+                    assert old in path.read_text()
+                    path.write_text(path.read_text().replace(old, new))
+                check(edge, path, "check")
+                servers[n] = start(stack, edge, "serve", path)
+                publish()
+    print("PASS all three centers rotated, old pins retired and seven revisions replicated")
+
+
 def limit_output():
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
     resource.setrlimit(resource.RLIMIT_FSIZE, (1024, 1024))
@@ -89,6 +166,8 @@ if __name__ == "__main__":
     edge = args.edge.resolve()
     with tempfile.TemporaryDirectory() as directory:
         rotate(edge, Path(directory))
+    with tempfile.TemporaryDirectory() as directory:
+        rolling_rotation(edge, Path(directory))
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         recovery(edge, root, root)

@@ -63,7 +63,7 @@ def run(binary, config):
                 yield proc
             except Exception:
                 log.seek(0)
-                print(log.read().decode(errors="replace")[-1600:])
+                print(log.read().decode(errors="replace")[-1600:], file=sys.stderr)
                 raise
             finally:
                 running = proc.poll() is None

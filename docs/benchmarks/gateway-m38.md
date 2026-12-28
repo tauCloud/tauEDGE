@@ -51,15 +51,17 @@ python3 -I -B scripts/bench_netem.py --edge "$tide" --wave "$wave" \
 
 [短测记录](cluster-m39.jsonl)覆盖 102.7 秒、10 次应用确认、3 次强制终止当选进程、两个中心切换新密钥。三个接管耗时为 5.802、5.721、6.149 秒。接管期间的同步失败按重试次数记录。每次更新都等待所有中心的副本追平和本机网关回执。原主回归后曾一直为自己续票，无法同步后续版本。修复后，收到在任中心的活跃心跳时暂缓新竞选，已发出的选票仍须等到原租期结束。
 
+[16 并发短测](cluster-m39-load.jsonl)在 macOS 上持续 36 秒，强制切主两次，保持 16 条 TCP 长连接，完成 339 次额外短连接和 645 个 UDP 回显请求。四个版本均确认应用，最长接管耗时 6.045 秒。独立的三中心演练逐个轮换全部密钥，再逐个移除旧证书信任。每次停机期间验证另外两个中心仍能同步，重新加入后验证新版本已复制到三份副本，七个版本均通过。详细验收条件见[长测说明](../QUALIFICATION.md)。
+
 默认短测包含一次主进程退出。长测按独立目录生成临时身份并启动三个中心、一个 watch 和一个网关。退出时回收子进程。最后一行须为 complete 且持续时间达到 86400 秒。检查各进程长期 RSS 和描述符走势，区分计划内切主重试和意外错误。机器休眠、会话结束或测试中断时不要计入通过。
 
 ```sh
-python3 -I -B scripts/soak_cluster.py --edge "$edge" --seconds 86400 --period 60 --crash-interval 3600 > soak.jsonl
+python3 -I -B scripts/soak_cluster.py --edge "$edge" --seconds 86400 --clients 16 --period 60 --crash-interval 3600 > soak.jsonl
 python3 -I -B scripts/e2e_recovery.py --edge "$edge"
 sudo unshare --mount --propagation private python3 -I -B scripts/e2e_recovery.py --edge "$edge" --tmpfs
 ```
 
-第二条命令只给测试子进程设置文件尺寸上限，验证中途写入失败后旧快照和回执保持一致并可重试。第三条命令在 Linux 临时挂载命名空间额外写满独立的 1 MiB tmpfs。进程骤停不能替代物理掉电，仍需跨主机部署和断电后磁盘恢复验证。
+第二条命令只给测试子进程设置文件尺寸上限，验证中途写入失败后旧快照和回执保持一致并可重试。第三条命令在 Linux 临时挂载命名空间额外写满独立的 1 MiB tmpfs。两台独立内核虚拟机的断电及 ext4 恢复[已通过](https://github.com/tauCloud/tauEDGE/actions/runs/52191295079/job/161391431129)。真实物理主机和硬件断电仍需另行验证。
 
 ## M40 部署
 

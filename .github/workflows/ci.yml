@@ -28,6 +28,7 @@ jobs:
           xmake build -P deps -y
       - run: python3 -I scripts/check_components.py
       - run: python3 -I scripts/check_layering.py
+      - run: python3 -I -B scripts/test_reports.py
       - name: Validate OpenAPI and signing examples
         run: |
           python3 -m venv "$RUNNER_TEMP/tauedge-openapi"
@@ -63,7 +64,7 @@ jobs:
           python3 -I -B scripts/e2e_peer_tls.py "$edge"
           python3 -I -B scripts/e2e_cluster.py --edge "$edge"
       - name: Test center crashes, rejoining, key rotation and a full temporary volume
-        timeout-minutes: 4
+        timeout-minutes: 7
         shell: bash
         run: |
           edge=$(find build-default -type f -name tauedge -print -quit)

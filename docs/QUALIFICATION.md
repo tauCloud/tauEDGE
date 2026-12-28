@@ -19,7 +19,9 @@ python3 -I -B scripts/soak_cluster.py --edge "$edge" --seconds 86400 --clients 1
 python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400
 ```
 
-下载同一配置的 5 个 Actions 产物到分别命名的目录后，可用 `python3 -I -B scripts/soak_report.py soak-failover-*/sample.jsonl --seconds 17280` 核验每段及合计时长。缺少任一片段不能判为 24 小时通过。控制面 sync_retries 是接管期间的重试次数，业务流校验独立统计。
+下载同一配置的 5 个 Actions 产物到分别命名的目录后，可用 `python3 -I -B scripts/soak_report.py soak-failover-*/sample.jsonl --seconds 17280 --profile failover` 核验每段及合计时长。缺少任一片段不能判为 24 小时通过。控制面 sync_retries 是接管期间的重试次数，业务流校验独立统计。
+
+[报告工作流](../.github/workflows/qualification-report.yml)在验收工作流结束后按原运行编号下载样本。三个负载配置分别检查，即使同时运行的其他任务失败也能核验已完成的长测。每个配置需要五个编号不同、内容不同、参数匹配的片段。检查时间、版本、回执、切主双方、流量进度和换钥记录。报告包含确认延迟 P95、最长接管时间、同步重试、TCP/UDP 计数和各进程的 RSS、描述符首值、末值及峰值。报告保留 30 天。
 
 ## Linux Release 链路
 
@@ -49,3 +51,12 @@ python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hy
 本机干净回环混合测试使用 1、8、32 并发，每个方向每组 16 MiB、3 轮。1152 个 UDP 数据报全部返回。Linux 内核队列下的长流、短连接和 UDP 混合压力另行验收，不能从此处的短测推断。
 
 开发配方 `0.1.0-dev.8` 将长流分批写入。TIDE 在 RTT 至少 5 ms 且拥塞窗口小于 256 KiB 时，每条流按三倍拥塞窗口分批，最小 16 KiB。下一批开始前等待本流已写入的数据得到确认。客户端和服务端使用相同逻辑。对照时保留 10 秒出站连接超时，测试脚本不会重试已失败的短连接。本地 `bench_links.py --probes` 可并发发送短请求。
+
+[本机对照样本](benchmarks/hysteria2-dev8-macos.jsonl)使用 8 MiB、每方向一轮、8 和 32 并发。两个方向均完成了弱网、2% 丢包和 160 ms RTT 的短请求与长流混合测试。32 并发弱网下载只采集到两次短请求，最长约 8.69 秒。该模拟器未限制等待队列，不能代替 Linux 内核测试。[PACE #91](https://github.com/TabNahida/PACE/issues/91) 跟踪共享连接的发送排队问题。
+
+下载同一轮的全部 Release 样本，保持原来的产物目录名，执行以下命令生成 75 组对照表。任一工况缺失、重复、报错或干净回环漏包时返回失败。单项重测不混入此前的完整运行。
+
+```sh
+gh run download "$run" -p 'release-netem-*' -D samples
+python3 -I -B scripts/netem_report.py samples/release-netem-*/samples.jsonl
+```
