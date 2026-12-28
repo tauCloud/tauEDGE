@@ -1,5 +1,5 @@
 {
-  "tauRepo": "f98ee03d664ba1b82725edc4c3ac4c418e612ded",
+  "tauRepo": "c0447a6a6d436dc667ec96b63c722c48ef2a6738",
   "components": {
     "tau_tun": {
       "repo": "tauFIN",
@@ -12,14 +12,14 @@
     },
     "tau_tide": {
       "repo": "tauTIDE",
-      "revision": "ffa1a5d1506757b659e26690e0140fafca43a13a",
+      "revision": "6cacdb3b6c6e45e1e3a1002f4406889ad12cf0e2",
       "license": "GPL-3.0-only",
       "notices": [
         "LICENSE",
         "LICENSING.md",
         "PORT-LINKING-LICENSE.md"
       ],
-      "sha256": "ca1ccf71de472bf90ba9bf55f7b418c62c7e028d3a2e78dd01ed90960af93f9d"
+      "sha256": "7bfc28234564a428c70993f0da17178f825d2eb08b857621bdb678f1070809b1"
     },
     "tau_port": {
       "repo": "tauPORT",

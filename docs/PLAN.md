@@ -393,7 +393,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 ### 7.2 边缘端口转发与服务发布（`edge/services/gateway`）
 
-1. 一个监听器对应一个固定目标。TCP 每连接独立转发，UDP 按客户端端点维护有界会话。目标从配置读取，嗅探只能用于规则匹配。TCP 共用 `tcp_inbound` 的连接上限和任务组。UDP 每个监听器最多 1,024 个映射，每个客户端的队列上限为 32 包或 64 KiB，默认空闲一分钟回收。更新目标时，已有连接和 UDP 映射继续使用原目标。`edge_node::udp_status(tag)` 可读取当前映射数、收包数、总丢包数、队列和客户端上限分别造成的丢包数。
+1. 一个监听器对应一个固定目标。TCP 每连接独立转发，UDP 按客户端端点维护有界会话。目标从配置读取，嗅探只能用于规则匹配。TCP 共用 `tcp_inbound` 的连接上限和任务组。UDP 每个监听器最多 1,024 个映射，每个客户端的常规队列上限为 32 包或 64 KiB，默认空闲一分钟回收。首次读取前最多 32 个客户端可临时缓存 64 包或 96 KiB，额外载荷合计最多 1 MiB。更新目标时，已有连接和 UDP 映射继续使用原目标。`edge_node::udp_status(tag)` 可读取当前映射数、收包数、总丢包数、队列和客户端上限分别造成的丢包数。
 2. [上游组](../examples/gateway-pool.toml)由 `[[upstream]]` 声明。TCP/UDP 以 `upstream` 引用组，可选轮询或优先顺序。TCP 在拨号失败且尚未中继数据时最多再选两个健康目标，每次重做路由。策略拒绝不会重试。UDP 只在新映射时选一次。健康检查按连续失败和成功次数摘除或恢复，全部不可用时关闭新连接。主动 TCP 探测为显式启用的直连，仅允许未使用代理出站和 TUN 的 TCP 服务。组定义不变时保留轮询和探测状态。
 3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，按请求匹配站点）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。[静态站点和多协议反代](WEB.md)支持 HTTP/1.1、HTTP/2、HTTP/3 独立接入和回源，支持流式上传和下载。回源连接池按客户端连接、Host、目标、协议、信任根和路由代际隔离。完整版可在 Hysteria 2 监听器上发布 HTTP/3。HTTP/1.1 支持 WebSocket Upgrade，HTTP/2 支持原生 gRPC 双向流和尾部元数据，提供 TLS 或显式 h2c。
    - 反代协议处理归 PACE，tauEDGE 负责路由、准入、计量和复用边界。已通过 [PACE #66](https://github.com/TabNahida/PACE/issues/66) 的路由回调接入 `gateway::reverse_proxy`，由 PACE 管理流式转发、协议升级和连接池。验收覆盖选路拒绝、配置代际切换、计量、正文限制及 WebSocket 和 gRPC 互通。
@@ -658,7 +658,7 @@ tauEDGE/
 
 ### 14.5 按复用边界拆分仓库
 
-各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-dev.9.lock)。[构建和回退说明](COMPONENTS.md)列出构建组合与独立部署方式。
+各组件独立提交，EDGE 消费 [tauRepo](https://github.com/tauCloud/tauRepo) 源码包。版本、提交、源码摘要与许可文件见[组件锁](../deps/0.1.0-dev.11.lock)。[构建和回退说明](COMPONENTS.md)列出构建组合与独立部署方式。
 
 | 阶段 | 已落地的功能 | 验收入口 |
 |---|---|---|
@@ -703,7 +703,7 @@ WAVE ─┘                                  └─ WAVE
 | M32 [x] | EDGE 处理跨节点选源、多级缓存、对象失效和受控转授。路径记录、跳数上限和租约阻止环路 | A 授权 B、B 授权 C 时 C 默认不能读取 A。显式转授只允许缩小范围与期限，撤销会级联。跨站缓存、连接池、在途填充相互隔离 |
 | M33 [x] | PORT 和 WAVE 通过 EDGE 接口申请隧道、出口与 VNet 分发，保留本地账号、设备和隧道授权。EDGE 控制节点连接、路由传播及转发 | 两端授权取交集。验证重叠网段、跨账号隔离、禁止隐式中转、节点离线及撤销。新模式下关闭 EDGE 后不可自行绕行 |
 
-开发分支验收范围（开发配方 `0.1.0-dev.9`）
+开发分支验收范围（开发配方 `0.1.0-dev.11`）
 
 - M28 的[默认网关运行时](../gateway/README.md)已独立维护。无 deps 目录也能构建。可选 TIDE 出站使用同一网关运行时，移动 SDK 单独构建。
 - M29、M30 结合[站点 mTLS 读者](NODE_ACCESS.md#只让-east-获取商品目录)与[节点配对](MESH.md)验收。站点绑定已验证的公钥，分发进程固定完整叶证书。修改分发策略需递增版本、重启并重新登记租约。
@@ -726,11 +726,13 @@ WAVE ─┘                                  └─ WAVE
 
 | 里程碑 | 范围 | 验收 |
 | --- | --- | --- |
-| M38 [ ] | [广域网性能与回归](benchmarks/gateway-m38.md) | Linux 独立网络命名空间，双向限速、延迟、抖动、乱序与丢包。校验混合长短流、UDP 和资源占用，保存对照样本，区分 Release 基线与 CI 冒烟测试 |
+| M38 [x] | [广域网性能与回归](benchmarks/gateway-m38-linux.md) | Linux 独立网络命名空间，双向限速、延迟、抖动、乱序与丢包。校验混合长短流、UDP 和资源占用，保存对照样本，区分 Release 基线与 CI 冒烟测试 |
 | M39 [ ] | [多中心可靠性](CLUSTER.md#中心滚动换钥) | 验证三中心轮换密钥、进程骤停、写满与重新入群，连续 24 小时跟踪发布延迟、重连、描述符和常驻内存。跨主机和断电演练与进程测试分别记录 |
 | M40 [x] | [Linux 与 macOS 独立网关部署与升级](DEPLOY.md) | 独立安装最小网关，验证配置迁移、升级前检查、异常中断、回退和状态查询。切换可执行文件时保留用户配置与历史版本记录 |
 
-[短测与原始样本](benchmarks/gateway-m38.md)已归档。[Linux Release 验收](QUALIFICATION.md)加入五种协议的内核链路测试、三种并发长测与跨虚拟机断电恢复。M38 用同一轮 75 组完整结果建立基线。M39 已通过三中心全量换钥与旧信任退役、写入失败恢复、重新入群和跨虚拟机恢复。五段累计 24 小时的[三组测试](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803)与单进程连续 24 小时分别验收。
+M38 已归档[短测](benchmarks/gateway-m38.md)和[同一次 Linux Release 构建的 75 组基线与原始样本](benchmarks/gateway-m38-linux.md)。[后续 UDP 修复验证](QUALIFICATION.md#udp-冷启动与乱序)单独记录，保留首次基线供对照。
+
+M39 已通过三中心全量换钥与旧信任退役、写满恢复、重新入群和[跨虚拟机断电恢复](https://github.com/tauCloud/tauEDGE/actions/runs/52191295079/job/161391431129)。分段验收分别跟踪[稳态](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371576)、[切主](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371495)与[修复锁竞争后重跑的大快照](https://github.com/tauCloud/tauEDGE/actions/runs/52210953726)。每组五段共 24 小时。单次部署连续 24 小时另行验收，不能合并独立进程的资源曲线。
 
 ## 15. 主要风险
 

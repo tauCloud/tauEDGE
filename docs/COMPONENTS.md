@@ -5,7 +5,7 @@
 从 Alpha 4 起，官方桌面版和新建构建目录都默认只运行网关。已发布的 Alpha 3 包保持原有组合。
 升级前运行 `tauedge --features` 确认能力，再用 `tauedge check -c 现有配置.toml` 检查配置。若配置要求未编译的服务，启动会失败。可以保留现有节点，把代理或隧道迁移到独立进程，再切换入口。
 
-默认网关可以直接从 Git 检出构建。它只需要通用构建依赖和 PACE。若使用可选协议或移动 SDK，通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，开发配方 `0.1.0-dev.9` 将 EDGE、TIDE、WAVE 和 PORT 的独立构建统一到 PACE 1.3.10，FIN 维持原提交。
+默认网关可以直接从 Git 检出构建。它只需要通用构建依赖和 PACE。若使用可选协议或移动 SDK，通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，开发配方 `0.1.0-dev.11` 将 EDGE、TIDE、WAVE 和 PORT 的独立构建统一到 PACE 1.3.10，FIN 维持原提交。
 
 ```sh
 xmake f -c -m release -o build-gateway -y

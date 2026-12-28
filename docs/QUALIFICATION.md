@@ -83,3 +83,15 @@ python3 -I -B scripts/netem_report.py samples/release-netem-*/samples.jsonl
 python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hysteria2 \
   --cases weak --clients 8 32 --quic-connections 4 --probes --mib 16 --runs 1
 ```
+
+## UDP 冷启动与乱序
+
+[首轮 Linux 基线](benchmarks/gateway-m38-linux.md)覆盖全部 75 组。高延迟下，VLESS、Vision 和 REALITY 新建 UDP 映射在出站握手完成前常常填满 32 包队列。现在每个监听器最多允许 32 个新会话在首次读取前借用缓冲，单会话临时上限为 64 包或 96 KiB。积压回落到常规上限或会话结束就归还名额。常规上限保持在 32 包或 64 KiB。
+
+Hysteria 2 的 1200 字节 UDP 载荷在部分路径上需要分片。TIDE 允许同一会话交错重组最多 16 个包，窗口保留 5 秒，最多 256 个分片槽和 65,535 字节待组装载荷。同一包内地址与分片数必须一致。已经需要分片的报文按 QUIC 最小路径 MTU 留足封装空间，避免排队期间路径回落使大分片无法发出。完整报文能放入当前帧时仍直接发送。
+
+[macOS 回环样本](benchmarks/udp-burst-dev11-macos.jsonl)使用开发配方 `0.1.0-dev.11`。每批用新 UDP 套接字，每 5 ms 发送一个 1200 字节报文，共 64 个。五种协议均测 160 ms RTT，Hysteria 2 额外测 60 ms RTT、30 Mbit/s、每向 5% 概率提前 30 ms 投递。每项四轮，合计收到 1536/1536 个回显。此处没有并行长流，内核混合负载另测。
+
+```sh
+python3 -I -B scripts/bench_udp_burst.py --edge "$tide" --wave "$wave"
+```
