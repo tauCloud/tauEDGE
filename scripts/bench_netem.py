@@ -193,7 +193,8 @@ def measure(args, root, profile, endpoints, case, trace):
                     for mode, values in [(b"D", down), (b"U", up)]:
                         initial = udp_metrics(api)
                         before = udp_counters()
-                        stream = pool.submit(bulk, tcp, clients, args.mib, mode)
+                        timing = {}
+                        stream = pool.submit(bulk, tcp, clients, args.mib, mode, timing)
                         datagrams = pool.submit(udp_load, udp, args.datagrams, trace)
                         while True:
                             try:
@@ -211,7 +212,7 @@ def measure(args, root, profile, endpoints, case, trace):
                         errors = {k: v-before[k] for k, v in udp_counters().items()}
                         counts = {k: v-initial[k] for k, v in udp_metrics(api).items()}
                         emit(profile=profile, case=case, clients=clients, mode=mode.decode(),
-                             udp=udp_stats, kernel_udp_errors=errors, gateway_udp=counts)
+                             udp=udp_stats, kernel_udp_errors=errors, gateway_udp=counts, **timing)
                         if udp_stats["sent"] != args.datagrams:
                             raise RuntimeError("driver missed the UDP send deadline")
                         if not udp_stats["on_time"] or case == "clean" and udp_stats["on_time"] != args.datagrams:

@@ -1,6 +1,5 @@
 #include <pace/net/tcp.hpp>
 #include <pace/runtime/operation.hpp>
-#include <pace/runtime/run.hpp>
 
 #ifdef __linux__
 #include <netinet/in.h>
@@ -32,11 +31,40 @@ struct anytls_load
 {
     std::atomic<unsigned> tcp_connections{0};
     std::atomic<std::int64_t> udp_until{0};
+    std::atomic<std::int64_t> open_gap{0};
+    std::atomic<std::int64_t> next_open{0};
 
     static std::int64_t now()
     {
         const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
         return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
+    }
+
+    // Give a burst of up to eight requests immediate admission. When recent UDP
+    // shares a high-RTT path, spread further starts over the next few RTTs. An
+    // idle or low-latency path has no admission delay. Never extend the horizon.
+    std::chrono::milliseconds admission_delay()
+    {
+        const auto gap = open_gap.load(std::memory_order_relaxed);
+        const auto until = udp_until.load(std::memory_order_relaxed);
+        if (!gap || !until)
+        {
+            return {};
+        }
+        const auto time = now();
+        if (time >= until)
+        {
+            return {};
+        }
+        auto next = next_open.load(std::memory_order_relaxed);
+        for (;;)
+        {
+            const auto slot = std::clamp(next, time - 7 * gap, until);
+            if (next_open.compare_exchange_weak(next, std::min(slot + gap, until), std::memory_order_relaxed))
+            {
+                return std::chrono::milliseconds(std::max<std::int64_t>(0, slot - time));
+            }
+        }
     }
 
     void datagram()
@@ -78,6 +106,14 @@ public:
         , load_(std::move(load))
     {
         ++load_->tcp_connections;
+        // The SYN exchange provides a base RTT before bulk data fills the queue.
+        tcp_info info{};
+        socklen_t size = sizeof(info);
+        if (::getsockopt(socket_.native_handle(), IPPROTO_TCP, TCP_INFO, &info, &size) == 0)
+        {
+            const auto gap = info.tcpi_rtt < 20000 ? 0U : std::min(25U, info.tcpi_rtt / 4000U);
+            load_->open_gap.store(gap, std::memory_order_relaxed);
+        }
     }
 
     ~mixed_transport() override
@@ -161,6 +197,19 @@ pace::task<std::unique_ptr<tau::proxy::stream>> dial(
     }
 #endif
     co_return transport;
+}
+
+pace::task<std::unique_ptr<stream>> open_stream(
+    tau::proxy::anytls::client& pool,
+    tau::proxy::destination destination,
+    std::chrono::milliseconds delay
+)
+{
+    if (delay.count() > 0)
+    {
+        co_await pace::sleep_for(delay);
+    }
+    co_return co_await pool.connect(std::move(destination));
 }
 
 void check_destination(const session_meta& session, std::string_view tag)
@@ -270,7 +319,7 @@ pace::task<std::unique_ptr<stream>> anytls_outbound::connect(const session_meta&
     auto& pool = client();
     auto opened = co_await pace::with_deadline(
         pace::deadline::after(options_.connect_timeout),
-        pool.connect(std::move(destination))
+        open_stream(pool, std::move(destination), load_->admission_delay())
     );
     co_return opened;
 }

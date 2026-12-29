@@ -122,7 +122,7 @@ def datagrams(port, samples):
     return durations
 
 
-def bulk(port, clients, mib, mode):
+def bulk(port, clients, mib, mode, timing=None):
     count, remainder = divmod(mib * MIB, len(BLOCK) * clients)
     if remainder or count < 1:
         raise ValueError("total size must be a whole number of 256 KiB blocks per client")
@@ -149,8 +149,12 @@ def bulk(port, clients, mib, mode):
             ready.abort()
             raise
 
+    start = clock()
     with ThreadPoolExecutor(clients) as pool:
         end = max(pool.map(worker, range(clients)))
+    if timing is not None:
+        timing.update(setup_ms=round((times[0] - start) * 1000, 3),
+                      end_to_end_mib_s=round(mib / (end - start), 4))
     return mib / (end - times[0])
 
 
