@@ -79,12 +79,15 @@ class TCP(socketserver.ThreadingTCPServer):
 class Echo(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
+        if observe := getattr(self.server, "observe", None):
+            observe(data)
         sock.sendto(data, self.client_address)
 
 
 @contextmanager
-def origin():
+def origin(observe_udp=None):
     with TCP((HOST, 0), Handler) as tcp, socketserver.UDPServer((HOST, 0), Echo) as udp:
+        udp.observe = observe_udp
         for server in (tcp, udp):
             threading.Thread(target=server.serve_forever, daemon=True).start()
         try:
@@ -158,13 +161,15 @@ def metrics(values):
 
 
 @contextmanager
-def gateway(args, root, profile, endpoints, observe=None):
+def gateway(args, root, profile, endpoints, observe=None, management=None):
     if profile == "raw":
         yield endpoints
         return
     with ExitStack() as stack:
         tcp, udp, proxy = ports(3)
         conf = '[node]\nid = "bench"\nservices = ["gateway"]\n[log]\nlevel = "error"\n'
+        if management:
+            conf += management
         for kind, bind, dest in zip(("tcp", "udp"), (tcp, udp), endpoints):
             conf += f'''[[inbound]]
 tag = "{kind}"

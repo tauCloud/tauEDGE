@@ -178,6 +178,40 @@ jobs:
           path: samples.jsonl
           overwrite: true
 
+  anytls-weak:
+    needs: [source, build]
+    if: >-
+      !cancelled() && needs.source.result == 'success' &&
+      contains(needs.source.outputs.protocols, 'anytls') &&
+      (needs.build.result == 'success' || startsWith(github.event.head_commit.message, 'recheck:'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-protocols
+          path: bin
+          run-id: ${{ needs.source.outputs.run }}
+          github-token: ${{ github.token }}
+      - run: sudo apt-get update && sudo apt-get install -y iproute2 ethtool
+      - name: Repeat mixed AnyTLS uploads and downloads on a constrained link
+        shell: bash
+        run: |
+          (cd bin && sha256sum -c SHA256SUMS && chmod +x tau*)
+          bash scripts/ci_netem.sh --edge "$PWD/bin/tauedge" --wave "$PWD/bin/tauwave" \
+            --profiles anytls --clients 32 --mib 16 --runs 5 --isolate --cases weak | tee repeat.jsonl
+          python3 -I -B scripts/netem_report.py --anytls-weak repeat.jsonl | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: anytls-weak-repeat
+          path: repeat.jsonl
+          overwrite: true
+          if-no-files-found: error
+
   recovery:
     needs: [source, build]
     if: >-

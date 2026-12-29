@@ -48,7 +48,7 @@ target = "{HOST}:{target}"
                 for i in range(args.runs):
                     sample = await asyncio.to_thread(udp_load, udp, 64)
                     emit(profile=profile, case="reorder" if reorder else "delay", run=i + 1, **sample)
-                    missing += 64 - sample["received"]
+                    missing += 64 - sample["on_time"]
     finally:
         await link.stop()
     return missing

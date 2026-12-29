@@ -470,6 +470,18 @@ std::string edge_node::distribution_metrics() const
     };
     for (const auto& entry : listeners_)
     {
+        if (const auto* listener = dynamic_cast<const services::gateway::udp_metrics*>(entry->running.get()))
+        {
+            const auto udp = listener->status();
+            const auto key = label(entry->config.tag);
+            const auto record = [&](std::string_view name, auto value)
+            { result += std::format("tauedge_udp_{}{{listener=\"{}\"}} {}\n", name, key, value); };
+            record("received_total", udp.received_packets);
+            record("queue_drops_total", udp.queue_drops);
+            record("client_limit_drops_total", udp.client_limit_drops);
+            record("dropped_total", udp.dropped_packets);
+            continue;
+        }
         std::optional<site_statistics> stats;
         if (auto* site = dynamic_cast<const services::gateway::http_publisher*>(entry->running.get()))
         {

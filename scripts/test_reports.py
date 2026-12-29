@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench_netem as netem
 import netem_report as links
 import soak_report as soak
 import check_components as components
@@ -126,6 +127,54 @@ class Evidence(unittest.TestCase):
         del rows[0]["binary_sha256"]
         with self.assertRaisesRegex(ValueError, "executable identity"):
             soak.segments([write(path, rows)], 86400, "steady", continuous=True)
+
+    def test_udp_deadline(self):
+        trace = netem.EchoTrace()
+        trace.begin(b"abcdefgh")
+        trace.record(bytes(4) + b"previous")
+        self.assertEqual(trace.snapshot(), {})
+        trace.record(bytes(4) + b"abcdefgh")
+        self.assertEqual(list(trace.snapshot()), [0])
+        times = [i*5_000_000 for i in range(64)]
+        origins = {i: t+1000 for i, t in enumerate(times)}
+        replies = {i: t+1000 for i, t in origins.items() if i != 3}
+        deadline = 4_320_000_000
+        replies[0], replies[1] = deadline+1, deadline
+        udp = netem.udp_result(0, deadline, deadline+4_000_000_000, times, replies, origins)
+        self.assertEqual((udp["on_time"], udp["late"], udp["missing"]), (62, [0], [3]))
+        row = dict(udp=udp, case="weak", kernel_udp_errors=dict(NoPorts=0, RcvbufErrors=0),
+                   gateway_udp=dict(received=64, dropped=0, queue_drops=0, client_limit_drops=0))
+        links.validate_trace(row)
+        for invalid in (dict(row, case="clean"), dict(row, udp=dict(udp, late=[])),
+                        dict(row, gateway_udp=dict(row["gateway_udp"], queue_drops=1))):
+            with self.assertRaises(ValueError):
+                links.validate_trace(invalid)
+        udp["packets"][0]["origin_us"] = None
+        with self.assertRaises(ValueError):
+            links.validate_trace(row)
+
+    def test_anytls_repeat(self):
+        keys = dict(profile="anytls", case="weak", clients=32)
+        times = [i*5_000_000 for i in range(64)]
+        origins = {i: t+1000 for i, t in enumerate(times)}
+        udp = netem.udp_result(0, 4_320_000_000, 8_320_000_000, times, origins, origins)
+        rates = dict(samples=[1]*5)
+        rows = [dict(cases=links.CASES, runs=5, mib=16, offloads_disabled=True, udp_trace_version=1),
+                dict(**keys, queue_limit_packets=links.queue_limit("weak"))]
+        rows.extend(dict(**keys, mode=m, udp=udp, kernel_udp_errors=dict(NoPorts=0, RcvbufErrors=0),
+                         gateway_udp=dict(received=64, dropped=0, queue_drops=0, client_limit_drops=0))
+                    for m in "DU"*5)
+        rows.append(dict(**keys, down_mib_s=rates, up_mib_s=rates, probe_ms=dict(samples=[1, 2]),
+                         peak=dict(edge=dict(fds=1, rss_kib=100)),
+                         cumulative_queues={i: dict(packets=10) for i in (20, 30)}))
+        path = self.root / "repeat.jsonl"
+        record, = links.matrix([write(path, rows)], anytls_weak=True)
+        self.assertEqual((record["sent"], record["lost"], record["late"]), (640, 0, 0))
+        with self.assertRaises(ValueError):
+            links.matrix([write(path, rows[:2]+rows[3:])], anytls_weak=True)
+        del rows[0]["udp_trace_version"]
+        with self.assertRaises(ValueError):
+            links.matrix([write(path, rows)], anytls_weak=True)
 
     def test_release(self):
         meta = dict(cases=links.CASES, runs=3, mib=16, offloads_disabled=True)

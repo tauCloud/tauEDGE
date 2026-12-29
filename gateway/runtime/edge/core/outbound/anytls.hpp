@@ -21,6 +21,8 @@ class client;
 
 namespace tau::edge
 {
+struct anytls_load;
+
 /// Options of the AnyTLS outbound, named after sing-box's `anytls` outbound.
 struct anytls_options
 {
@@ -43,7 +45,7 @@ struct anytls_options
 };
 
 /// An AnyTLS client (tau_proxy): TCP streams, and UDP over a UDP-over-TCP stream (sing-box's uot v2, full cone).
-/// Sessions (TLS connections) are reused across streams.
+/// Sessions (TLS connections) are reused separately for regular and UDP-over-TCP streams.
 ///
 /// The server is reached through a detour outbound, as for socks_outbound (null: an internal direct outbound). A
 /// tau_proxy client belongs to one io_context, so the outbound keeps one per context it is used on, created on first
@@ -81,6 +83,8 @@ public:
     [[nodiscard]] bool try_retire() noexcept;
 
 private:
+    tau::proxy::anytls::client& client_for(bool udp);
+    std::shared_ptr<anytls_load> load_;
     std::string tag_;
     anytls_options options_;
     std::shared_ptr<const pace::crypto::trust_store> trust_;

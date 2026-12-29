@@ -13,11 +13,14 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_gateway import HOST, PROFILES, bulk, emit, gateway, metrics, origin, ping
 from soak_cluster import sample
+from e2e_components import ports
+from e2e_management import Management, TOKEN, READ_ONLY_TOKEN
 sys.path.pop(0)
 
 # One way delay and variation in milliseconds, Mbit/s, loss and reordering in percent.
@@ -82,33 +85,86 @@ def udp_counters():
             if k in ("InErrors", "RcvbufErrors", "SndbufErrors", "NoPorts")}
 
 
-def udp_load(port, count):
-    times = {}
-    received = {}
+class EchoTrace:
+    """Only one burst is active per origin. Discard stragglers from an older socket."""
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.token = None
+
+    def begin(self, token):
+        with self.lock:
+            self.token, self.arrivals = token, {}
+
+    def record(self, data):
+        stamp = time.monotonic_ns()
+        with self.lock:
+            if data[4:12] == self.token:
+                self.arrivals.setdefault(int.from_bytes(data[:4], "big"), stamp)
+
+    def snapshot(self):
+        with self.lock:
+            return self.arrivals.copy()
+
+
+def udp_result(start, deadline, stop, times, received, origin_times):
+    def relative(t):
+        return (t - start + 999) // 1000 if t is not None else None
+
+    packets = [dict(seq=i, send_us=relative(t), origin_us=relative(origin_times.get(i)),
+                    reply_us=relative(received.get(i))) for i, t in enumerate(times)]
+    late = sorted(i for i, t in received.items() if t > deadline)
+    missing = sorted(set(range(len(times))) - received.keys())
+    rtt = [(received[i] - times[i]) / 1e6 for i in sorted(received)]
+    return dict(sent=len(times), received=len(received), on_time=len(received)-len(late),
+                late=late, missing=missing, deadline_us=relative(deadline), stop_us=relative(stop),
+                packets=packets, rtt_ms=metrics(rtt) if rtt else dict(samples=[]))
+
+
+def udp_load(port, count, trace=None):
+    times, received = [], {}
+    token = os.urandom(8)
+    if trace:
+        trace.begin(token)
     with socket.socket(type=socket.SOCK_DGRAM) as sock:
         sock.connect((HOST, port))
-        due = time.monotonic()
-        end = due + 4 + count * .005
-        while len(received) < count and time.monotonic() < end:
-            if len(times) < count and time.monotonic() >= due:
+        start = due = time.monotonic_ns()
+        deadline = start + 4_000_000_000 + count * 5_000_000
+        # Keep observing the original socket for 4 s. Never resend or move the deadline.
+        stop = deadline + 4_000_000_000
+        while len(received) < count:
+            now = time.monotonic_ns()
+            if now >= stop:
+                break
+            if len(times) < count and now >= due:
+                if now >= deadline:
+                    raise RuntimeError("driver missed the UDP send deadline")
                 seq = len(times)
-                times[seq] = time.monotonic()
-                sock.send(seq.to_bytes(4, "big") + bytes(1196))
-                due = times[seq] + .005
-            remaining = max(0, due - time.monotonic()) if len(times) < count else .1
-            if select.select([sock], [], [], remaining)[0]:
+                times.append(now)
+                sock.send(seq.to_bytes(4, "big") + token + bytes(1188))
+                due = now + 5_000_000
+            wake = due if len(times) < count else stop
+            if select.select([sock], [], [], max(0, wake-time.monotonic_ns()) / 1e9)[0]:
                 data = sock.recv(1201)
+                stamp = time.monotonic_ns()
+                if stamp > stop:
+                    break
                 seq = int.from_bytes(data[:4], "big")
-                if seq not in times or len(data) != 1200 or any(data[4:]):
+                if seq >= len(times) or len(data) != 1200 or data[4:12] != token or any(data[12:]):
                     raise RuntimeError("invalid datagram")
-                received.setdefault(seq, 1000 * (time.monotonic() - times[seq]))
-    if not received:
-        raise RuntimeError("all UDP echoes lost")
-    return dict(sent=len(times), received=len(received), missing=sorted(times.keys() - received.keys()),
-                rtt_ms=metrics(list(received.values())))
+                received.setdefault(seq, stamp)
+    return udp_result(start, deadline, stop, times, received, trace.snapshot() if trace else {})
 
 
-def measure(args, root, profile, endpoints, case):
+def udp_metrics(api):
+    if not api:
+        return {}
+    body = api.request("GET", "/api/v1/metrics").decode().splitlines()
+    values = dict(line.split() for line in body if line.startswith("tauedge_udp_"))
+    return {name: int(values[f'tauedge_udp_{name}_total{{listener="udp"}}'])
+            for name in ("received", "queue_drops", "client_limit_drops", "dropped")}
+
+
+def measure(args, root, profile, endpoints, case, trace):
     procs = {}
     selectors = [("tcp", endpoints[0]), ("udp", endpoints[1])]
 
@@ -119,16 +175,26 @@ def measure(args, root, profile, endpoints, case):
             selectors[:] = [("udp" if profile == "hysteria2" else "tcp", proxy)]
 
     emit(profile=profile, case=case, queue_limit_packets=queue_limit(case))
-    with gateway(args, root, profile, endpoints, observe) as (tcp, udp), link(case, selectors):
+    api = config = None
+    if profile != "raw":
+        port, = ports(1)
+        api = Management(port, READ_ONLY_TOKEN)
+        admin, reader = root / "admin.token", root / "reader.token"
+        admin.write_bytes(TOKEN)
+        reader.write_bytes(READ_ONLY_TOKEN)
+        config = (f'[management]\nlisten = "{HOST}:{port}"\n'
+                  f'token_file = "{admin}"\nread_only_token_file = "{reader}"\n')
+    with gateway(args, root, profile, endpoints, observe, config) as (tcp, udp), link(case, selectors):
         first = ping(tcp)
         for clients in args.clients:
             short, up, down, loads = [], [], [], []
             with ThreadPoolExecutor(2) as pool:
                 for _ in range(args.runs):
                     for mode, values in [(b"D", down), (b"U", up)]:
+                        initial = udp_metrics(api)
                         before = udp_counters()
                         stream = pool.submit(bulk, tcp, clients, args.mib, mode)
-                        datagrams = pool.submit(udp_load, udp, args.datagrams)
+                        datagrams = pool.submit(udp_load, udp, args.datagrams, trace)
                         while True:
                             try:
                                 short.append(ping(tcp, timeout=8 if case == 'clean' else 60))
@@ -143,12 +209,13 @@ def measure(args, root, profile, endpoints, case):
                         values.append(stream.result())
                         udp_stats = datagrams.result()
                         errors = {k: v-before[k] for k, v in udp_counters().items()}
+                        counts = {k: v-initial[k] for k, v in udp_metrics(api).items()}
                         emit(profile=profile, case=case, clients=clients, mode=mode.decode(),
-                             udp=udp_stats, kernel_udp_errors=errors)
+                             udp=udp_stats, kernel_udp_errors=errors, gateway_udp=counts)
                         if udp_stats["sent"] != args.datagrams:
                             raise RuntimeError("driver missed the UDP send deadline")
-                        if case == "clean" and udp_stats["missing"]:
-                            raise RuntimeError(f"missing clean datagrams {udp_stats['missing']}, kernel {errors}")
+                        if not udp_stats["on_time"] or case == "clean" and udp_stats["on_time"] != args.datagrams:
+                            raise RuntimeError(f"UDP deadline failure: {udp_stats['on_time']} on time, kernel {errors}")
             queues = counters() if case != "clean" else {}
             if case != "clean" and (len(queues) != 2 or any(q["packets"] == 0 for q in queues.values())):
                 raise RuntimeError("both netem queues must carry traffic")
@@ -191,13 +258,14 @@ def main():
         command("ip", "link", "set", "lo", "mtu", "1500", "up")
         if shutil.which("ethtool"):
             command("ethtool", "-K", "lo", "tso", "off", "gso", "off", "gro", "off")
-    emit(kernel=platform.release(), cases=CASES, runs=args.runs, mib=args.mib, offloads_disabled=isolated and bool(shutil.which("ethtool")))
+    trace = EchoTrace()
+    emit(udp_trace_version=1, kernel=platform.release(), cases=CASES, runs=args.runs, mib=args.mib, offloads_disabled=isolated and bool(shutil.which("ethtool")))
     failures = []
-    with tempfile.TemporaryDirectory() as tmp, origin() as endpoints:
+    with tempfile.TemporaryDirectory() as tmp, origin(trace.record) as endpoints:
         for profile in args.profiles:
             for case in args.cases:
                 try:
-                    measure(args, Path(tmp), profile, endpoints, case)
+                    measure(args, Path(tmp), profile, endpoints, case, trace)
                 except (RuntimeError, OSError) as exc:
                     if not args.keep_going:
                         raise

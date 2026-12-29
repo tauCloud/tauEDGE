@@ -47,7 +47,7 @@ python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover
 
 [候选提交 a79b6cc 的 Linux 复测](https://github.com/tauCloud/tauEDGE/actions/runs/52382828921)和[独立样本校验](https://github.com/tauCloud/tauEDGE/actions/runs/52389239197)覆盖 75 组工况。450 次长流传输通过，21,401 次短请求均在 8 秒内完成。无主动丢包的四组链路收到 23,040/23,040 个 UDP 回显。双向各注入 2% 丢包时收到 5,719/5,760 个，缺失的 41 个均来自 Hysteria 2。两类工况的 RcvbufErrors 都为 0。此结果只覆盖该次链路测试。三进程 XTCP 退出由独立互通任务检查。
 
-另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.3.11 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
+另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.4.0 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
 
 每个方向的 netem 包数上限按链路速率、单程延迟、抖动和额外 250 ms 的满包排队预算计算。原先的 4096 包队列在 8 Mbit/s 下可额外排队 6.14 秒，已观察到多个协议的握手超时。新旧队列结果分开比较。干净回环短探针超时仍为 8 秒。受损链路在 8 秒后继续计时至 60 秒，单列 probes_over_8s，保留实际延迟样本。连接提前断开、无响应、内容错误依然失败。
 
@@ -107,6 +107,12 @@ python3 -I -B scripts/netem_report.py samples/release-netem-*/samples.jsonl
 python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hysteria2 \
   --cases weak --clients 8 32 --quic-connections 4 --probes --mib 16 --runs 1
 ```
+
+## AnyTLS 弱网回显
+
+每批 64 个报文的按时截止点仍为首包起算 4.32 秒。之后原套接字只收不发，最多再观察 4 秒。样本用独立批次标识和序号关联发送、源站首次到达、客户端首次回显，时间为相对批次起点的单调时钟微秒数。报告分别列出按时、迟到和观察结束仍缺失的数量。内核 NoPorts 是网络命名空间计数，不能单独用来认定某个包的去向。网关通过只读管理接口采集监听器接收、队列丢弃、客户上限丢弃和总丢弃增量。旧样本缺少的列用短横线表示。
+
+AnyTLS 在每个工作线程分开复用 TCP 和 UDP 隧道。Linux 直连时，至少 8 条 TCP 连接竞争且平滑 RTT 达到 20 ms 才对大块写入施加背压。UDP 活动后单次最多等待 500 ms，按实际发送队列和拥塞窗口控制写入。独立任务在每向 8 Mbit/s、单向 45 ± 10 ms、32 并发下各做 5 轮 16 MiB 上传与下载。用 `python3 -I -B scripts/netem_report.py --anytls-weak repeat.jsonl` 检查 640 个回显，要求全数按时且没有网关丢弃、NoPorts 或接收缓冲溢出。原始证据保存在 `anytls-weak-repeat`。
 
 ## UDP 冷启动与乱序
 

@@ -13,7 +13,7 @@ This is an unreleased development build. Identify it by the Git commit in the ga
 
 Keep the old executable and configuration together. Verify the extracted [gateway archive](../DEPLOY.md#候选构建核对) against the corresponding Git checkout. Run `tauedge --features` and `tauedge check -c edge.toml` before switching. The default binary reports `tauedge gateway`. Restore a compatible configuration before rolling back. The deployment script covers Linux and macOS. Windows requires a separate installation procedure.
 
-[components.lock](../../deps/components.lock) identifies the registry and each optional source package by full Git commit. Use the matching source notices when distributing optional builds. PACE is pinned to 1.3.11.
+[components.lock](../../deps/components.lock) identifies the registry and each optional source package by full Git commit. Use the matching source notices when distributing optional builds. PACE is pinned to 1.4.0.
 
 ## Validation scope
 
