@@ -10,7 +10,7 @@ on:
         default: full
   push:
     branches: [m0-scaffold-tun-stack, main]
-    paths: [.github/workflows/qualification.yml, .github/workflows/candidate-soak.yml, .github/actions/soak/action.yml, scripts/soak_*.py, scripts/cluster_load.py, apps/tauedge/cluster.cpp, .github/workflows/soak.yml, scripts/ci_netem.sh, scripts/bench_netem.py, scripts/bench_gateway.py, scripts/reality_trace.py, scripts/e2e_reality_trace.py, gateway/runtime/edge/core/outbound/vless.cpp, scripts/bench_links.py, scripts/netem_report.py, gateway/runtime/edge/core/outbound/anytls.cpp, gateway/runtime/edge/core/outbound/hysteria2.cpp, scripts/e2e_vm_recovery.py, deps/*.lock]
+    paths: [.github/workflows/ci.yml, .github/workflows/qualification.yml, .github/workflows/candidate-soak.yml, .github/actions/soak/action.yml, scripts/soak_*.py, scripts/cluster_load.py, apps/tauedge/cluster.cpp, .github/workflows/soak.yml, scripts/ci_netem.sh, scripts/bench_netem.py, scripts/bench_gateway.py, scripts/reality_trace.py, scripts/e2e_reality_trace.py, gateway/runtime/edge/core/outbound/vless.cpp, scripts/bench_links.py, scripts/netem_report.py, gateway/runtime/edge/core/outbound/anytls.cpp, gateway/runtime/edge/core/outbound/hysteria2.cpp, scripts/e2e_vm_recovery.py, deps/*.lock]
 
 permissions:
   contents: read

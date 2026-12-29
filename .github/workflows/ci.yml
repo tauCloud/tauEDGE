@@ -101,6 +101,9 @@ jobs:
   # Automatic runs use Linux and Windows. macOS and iOS run locally by default.
   build:
     name: build (${{ matrix.os }})
+    permissions:
+      contents: read
+      actions: read
     timeout-minutes: 90
     strategy:
       fail-fast: false
@@ -410,14 +413,38 @@ jobs:
           retention-days: 7
       - name: Download the archived gateway
         if: steps.gateway_archive.outcome == 'success'
-        uses: actions/download-artifact@v4
-        with:
-          name: tauedge-${{ runner.os }}-${{ runner.arch }}
-          path: downloaded-cli
+        timeout-minutes: 4
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARCHIVE_ID: ${{ steps.gateway_archive.outputs.artifact-id }}
+          ARCHIVE_SHA: ${{ steps.gateway_archive.outputs.artifact-digest }}
+        run: |
+          # A completed upload can still be missing from the download service.
+          # Retry only this upload, never another build with the same name.
+          [[ "$ARCHIVE_ID" =~ ^[0-9]+$ && "$ARCHIVE_SHA" =~ ^[0-9a-f]{64}$ ]]
+          for delay in 0 3 10 30 60; do
+            sleep "$delay"
+            if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$ARCHIVE_ID/zip" > gateway.zip; then
+              break
+            fi
+            if [[ "$delay" == 60 ]]; then exit 1; fi
+          done
+          py=python3
+          if [[ "$RUNNER_OS" == Windows ]]; then py=python; fi
+          "$py" -I - <<'PY'
+          import hashlib, os, pathlib, zipfile
+          archive = pathlib.Path("gateway.zip")
+          if hashlib.sha256(archive.read_bytes()).hexdigest() != os.environ["ARCHIVE_SHA"]:
+              raise SystemExit("Missing gateway archive or SHA-256 mismatch")
+          with zipfile.ZipFile(archive) as bundle:
+              bundle.extractall("downloaded-cli")
+          PY
       - name: Check archived gateway against the source commit
         if: steps.gateway_archive.outcome == 'success'
         run: ${{ runner.os == 'Windows' && 'python' || 'python3' }} -I -B scripts/check_components.py --verify-archive downloaded-cli
       - name: Verify C takeover under load with the archived gateway
+        id: takeover
         if: runner.os == 'Linux' && steps.gateway_archive.outcome == 'success'
         timeout-minutes: 4
         run: |
@@ -438,7 +465,7 @@ jobs:
             TAU_GRPC_PROFILE=$profile go test -C scripts/h3check -mod=readonly -count=1 -timeout 90s -v -run '^TestGatewayEndurance$' .
           done
       - uses: actions/upload-artifact@v4
-        if: always() && runner.os == 'Linux' && steps.gateway_archive.outcome == 'success'
+        if: always() && (steps.takeover.outcome == 'success' || steps.takeover.outcome == 'failure')
         with:
           name: gateway-takeover-c
           path: ${{ runner.temp }}/soak-c
