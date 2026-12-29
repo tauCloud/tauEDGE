@@ -65,6 +65,41 @@ class Evidence(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     soak.validate(write(path, invalid), 20)
 
+    def test_sustained_samples(self):
+        rows = fixture()
+        rows[0].update(timing_version=2, watch_ms=3000, pressure="sustained", binary_sha256="a"*64)
+        rows[2].update(resync_ms=5890)
+        for i in (1, 4):
+            rows[i].update(install_ms=80, apply_ms=140, leader_ack_ms=151, replicas_ms=200,
+                           replica_ms={"a": 200, "b": 90, "c": 140})
+            rows[i]["processes"] = {name: dict(sample, pid=idx)
+                                    for idx, (name, sample) in enumerate(rows[i]["processes"].items(), 1)}
+        rows[4]["watch_resync_ms"] = 6900
+        rows[3].update(window_seconds=18, operations=100, gateway_cores=.7, driver_cores=2.2)
+        path = self.root/"load"
+        out = soak.validate(write(path, rows), 20)["diagnostics"]
+        self.assertEqual(out["watch_resync_p95_ms"], 6900)
+        self.assertEqual(out["confirm_p95"]["first"]["confirmed_ms"], 510)
+        self.assertEqual(out["rejoin_p95_ms"], 200)
+        self.assertEqual(out["mean_cores"]["gateway_cores"], .7)
+        for i, field, val in [(4, "replica_ms", {"b": 200}), (4, "watch_resync_ms", 20000),
+                              (3, "gateway_cores", -1), (3, "operations", 0), (0, "pressure", "other")]:
+            invalid = [r.copy() for r in rows]
+            invalid[i][field] = val
+            with self.assertRaises(ValueError):
+                soak.validate(write(path, invalid), 20)
+        alternative = [r.copy() for r in rows]
+        alternative[0]["pressure"] = "paced"
+        with self.assertRaisesRegex(ValueError, "mixed pressure"):
+            soak.segments([write(path, rows), write(self.root/"paced", alternative)], 20)
+
+    def test_post_warmup_trend(self):
+        rows = [dict(seconds=n*60, processes={"gateway": dict(fds=20+(n==65), rss_kib=8000+n*10)})
+                for n in range(121)]
+        self.assertIsNone(soak.resource_trend(rows[:40], "gateway"))
+        stats = soak.resource_trend(rows, "gateway")
+        self.assertEqual((stats["rss_kib_per_hour"], stats["fd_delta"]), (600, 0))
+
     def test_inconsistent_series(self):
         for index, field, value in [(0, "duration", 15), (2, "recovered", "b"), (3, "total_probes", 0),
                                     (4, "revision", 3), (5, "seconds", 10), (5, "rotated", [])]:

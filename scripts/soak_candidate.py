@@ -18,6 +18,7 @@ def main():
     parser.add_argument("archive", type=Path, help="extracted gateway artifact from this commit")
     parser.add_argument("output", type=Path, help="new directory for evidence")
     parser.add_argument("--profile", choices=PROFILES, default="failover")
+    parser.add_argument("--sustained", action="store_true", help="continuous TCP traffic with measured Linux CPU")
     parser.add_argument("--smoke", action="store_true", help="28-second preflight, never counts as qualification")
     args = parser.parse_args()
     verify_archive(DEPS, args.archive)
@@ -37,6 +38,8 @@ def main():
     run = [*python, HERE / "soak_cluster.py", "--edge", edge, "--seconds", str(seconds),
            "--period", str(period), "--clients", str(clients), "--snapshot-kib", str(kib),
            "--crash-interval", str(interval)]
+    if args.sustained:
+        run.append("--sustained")
     if interval:
         run.extend(["--first-takeover", "c"])
     with sample.open("x") as out:
@@ -49,6 +52,9 @@ def main():
     report = [*python, HERE / "soak_report.py", sample, "--seconds", str(seconds)]
     if not args.smoke:
         report.extend(["--continuous", "--profile", args.profile])
+    report.extend(["--sha256", info["sha256"]])
+    if args.sustained:
+        report.append("--require-sustained")
     summary = subprocess.check_output(report, text=True)
     title = "Smoke check" if args.smoke else "Continuous qualification"
     (args.output / "report.md").write_text(f"## {title} · {info['commit']} · PACE {info['pace']}\n\n{summary}")

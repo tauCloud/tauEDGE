@@ -29,10 +29,18 @@ func must(t *testing.T, err error) {
 
 func startNode(t *testing.T, binary, config string, stderr io.Writer) <-chan error {
 	t.Helper()
+	return startTrackedNode(t, binary, config, stderr, nil)
+}
+
+func startTrackedNode(t *testing.T, binary, config string, stderr io.Writer, pid *int) <-chan error {
+	t.Helper()
 	cmd := exec.Command(binary, "run", "-c", config)
 	cmd.Stderr = stderr
 	cmd.Stdout = os.Stdout
 	must(t, cmd.Start())
+	if pid != nil {
+		*pid = cmd.Process.Pid
+	}
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait(); close(done) }()
 	t.Cleanup(func() {

@@ -10,13 +10,13 @@
 | failover | 16 | 30 s | 首轮及每 15 分钟 | 原始大小 |
 | snapshots | 32 | 45 s | 首轮及每小时 | 240 KiB，跨四块 |
 
-三组使用独立 Linux 运行器。除长连接外，每组持续建立短 TCP 连接并发出 UDP 请求。长流每次发送 32 KiB，收到并校验回显后再发下一块，每分钟的前三秒加压。短连接的响应标识实际源站，应用回执后必须连到新源站。报错、数据不一致、连接异常断开或无有效载荷都会使测试失败。长流保持原来连接，控制面切换不会主动重拨。echo_mib_s 是单向有效载荷，包含限速等待，不能当作峰值带宽。
+三组使用独立 Linux 运行器。除长连接外，每组持续建立短 TCP 连接并发出 UDP 请求。长流每次发送 32 KiB，收到并校验回显后再发下一块，默认节流模式每分钟的前三秒加压。GitHub 分段和显式指定 `--sustained` 的连续测试在每次回显校验成功后立即发送下一块，短 TCP 和 UDP 探针分别间隔 10 和 5 ms。短连接的响应标识实际源站，应用回执后必须连到新源站。报错、数据不一致、连接异常断开或无有效载荷都会使测试失败。长流保持原来连接，控制面切换不会主动重拨。echo_mib_s 是单向有效载荷，节流模式包含限速等待，不能当作峰值带宽。
 
 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/limits)每个任务最长 6 小时。每种配置串行执行 5 个独立的 17280 秒片段。每段从首次应用确认后计时，重建进程和临时身份。通过 5 段表示累计 24 小时，单进程连续时长约 4 小时 48 分钟。每段上传独立的 soak-配置-序号 样本。检查常驻内存、描述符趋势时不可拼接不同进程。连续验收使用独立 Linux 主机，建议一台 Debian 13 x86_64，4 vCPU、8 GiB 内存、40 GiB SSD。所有测试流量留在回环接口。安装 Python 3.11+、Git、OpenSSL 和网关所需运行库。使用独立工作目录检出候选提交，解压同一提交的 CI 产物 `tauedge-Linux-X64` 到 `bin/`，保留清单和校验和。先短测，再在持久终端中运行全天验收。两个输出目录都必须是新目录。
 
 ```sh
-python3 -I -B scripts/soak_candidate.py bin build/preflight --profile snapshots --smoke
-python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover
+python3 -I -B scripts/soak_candidate.py bin build/preflight --profile snapshots --smoke --sustained
+python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover --sustained
 ```
 
 [候选验收脚本](../scripts/soak_candidate.py)在启动前和结束后核对归档与 Git 提交，校验样本里的可执行文件摘要、负载、计时与接管记录。输出包含 `sample.jsonl`、`manifest.json` 和通过后生成的 `report.md`。短测使用 28 秒目标与加速切主，不计入连续验收。可分别指定 `steady`、`failover`、`snapshots`。切主配置在进程启动前把三方和分节点的中心顺序统一为 A、C、B，要求首次由 A 切至 C。普通 CI 另测 A 切至 B。保持 6 秒投票租期和 500 ms 选举间隔，重启旧主后要求下一版本在全部副本追平，检查持续连接及新连接路由。
@@ -30,6 +30,20 @@ python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover
 连续验收要求一份完整的 86,400 秒样本。采集器启动和结束时核对网关二进制摘要，每次应用后记录进程编号。仅主动切主时允许原主换进程。网关与 watch 必须保持同一进程。报告按中心每次重新启动拆分资源记录。首轮和最后一轮之间不能缺少超过发布间隔加 120 秒的观测，最后一次确认与结束间隔不得超过 10 秒。计划切主的配置还须覆盖首次接管和后续接管周期。生成的测试数据只用于校验报告逻辑，不能作为验收记录。
 
 `resync_ms` 从终止当选中心开始，计至分节点首次同步成功。`elapsed_ms` 还包括验证版本、必要时换钥以及发起原主重启，后续发布会等待原主副本追平。早期样本没有进程编号、可执行文件摘要或首次同步耗时。它们可以核对分段运行，不能与新样本拼接或用于连续验收。
+
+### 同一候选的持续负载
+
+[Candidate endurance](../.github/workflows/candidate-soak.yml) 从同一 main 提交的两次成功 push 工作流取样，`ci` 填 CI 编号，`links` 填 Linux release qualification 编号。推送以 `benchmark: candidate` 开头的候选并完成短测后执行。流程不创建版本标签。三组分段及 HTTP 验收共用 CI 发布格式的默认网关，五段样本必须逐个匹配清单摘要。协议压测使用 Linux 验收的 TIDE 和 WAVE 程序，单独记录摘要。
+
+```sh
+gh workflow run candidate-soak.yml --ref main -f ci="$CI_RUN" -f links="$LINK_RUN"
+```
+
+- 版本 2 采样按 A、B、C 记录各副本首次匹配本次发布的毫秒数。全体一致后再检查一次，防止中途回退。主中心终止到独立同步探针成功和到 watch 首次报告新主分别计时。watch 时间取其标准输出到达观察进程的时刻，包含调度开销。旧主追平从新版本发布计时。首版、次版、常规版分列确认 P95，排除进程启动。使用 `--watch-ms` 对照空闲轮询，正式验收沿用 3000 ms。
+- Linux 按实际窗口分别计算网关与驱动进程的平均 CPU 核数。1.0 表示一个逻辑核。驱动包含本地回源和采样开销。每次校验所有持久流均有进展，直方图统计操作延迟，保留精确最大值。PID 不变时，比较预热 30 分钟后首个 10 分钟和最后 10 分钟的 RSS 与 FD 中位数。报告列出 KiB/h 和末次 FD，短于 50 分钟不外推。不同压力模式和轮询周期不能拼接。
+- HTTP 持续 2 小时。一个网关处理八个并发 HTTP/1.1 客户端，源站会关闭空闲连接，客户端交替复用及轮换。该负载下 Linux 网关 FD 超过 64 时判失败。h2c 上反复建立 2 分钟的 gRPC 双向流，校验每个响应、取消同连接旁路流、检查最终状态，每分钟记录进程资源。普通 CI 用原生动态流控混合消息和固定窗口小消息各跑一次短测。单独设置 `TAU_GRPC_PROFILE=small` 可复测默认动态流控的小消息兼容性，见 [Web 说明](WEB.md#grpc-持续回显)。
+- [协议专项](../scripts/soak_protocols.py) 交替执行 REALITY 单流双向各 2% 丢包和 AnyTLS 32 并发弱网。每轮各方向传输 16 MiB，在独立网络命名空间重建两端，运行至少 4 小时并完成当前轮。逐轮保存 JSONL 和摘要，遇到失败直接退出。重建进程的协议轮次用于重复验证建连、并发和回显，不能代替单进程连续运行。
+- Debian 归档预检和 24 小时运行都使用 `--sustained`。结束后按配置分别检查服务退出状态及 report.md。中途停止时保留样本，不补写 complete 事件。
 
 ### 分段长测记录
 

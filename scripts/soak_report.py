@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import re
+from statistics import median
 
 PROFILES = {"steady": (4, 60, 0, 0), "failover": (16, 30, 900, 0), "snapshots": (32, 45, 3600, 240)}
 PHASES = ("install_ms", "apply_ms", "leader_ack_ms", "replicas_ms")
@@ -44,6 +45,55 @@ def resource_stats(applied, changes, require_pids):
     return result
 
 
+def p95(values):
+    samples = sorted(values)
+    return samples[math.ceil(len(samples)*.95)-1] if samples else None
+
+
+def resource_trend(rows, name):
+    # Compare two 10-minute medians in the same PID, after a 30-minute warmup.
+    # Keep the exact final FD count as well as the robust trend.
+    start, end = rows[0]["seconds"], rows[-1]["seconds"]
+    if end - start < 3000:
+        return None
+    early = [r for r in rows if 1800 <= r["seconds"] - start < 2400]
+    late = [r for r in rows if end - r["seconds"] < 600]
+    if not early or not late:
+        return None
+    hours = (median(r["seconds"] for r in late) - median(r["seconds"] for r in early)) / 3600
+
+    def delta(field):
+        return (median(r["processes"][name][field] for r in late)
+                - median(r["processes"][name][field] for r in early))
+
+    return dict(rss_delta_kib=delta("rss_kib"), rss_kib_per_hour=round(delta("rss_kib")/hours, 2),
+                fd_delta=delta("fds"), final_fds=rows[-1]["processes"][name]["fds"])
+
+
+def diagnostics(receipts, changes, traffic):
+    by_revision = {c["revision"]: c for c in changes}
+    groups = {"first": [], "second": [], "normal": []}
+    watch, rejoin = [], []
+    for r in receipts[1:]:
+        n = r["revision"]
+        if n-1 in by_revision:
+            group = "first"
+            watch.append(r["watch_resync_ms"])
+            rejoin.append(r["replica_ms"][by_revision[n-1]["recovered"]])
+        else:
+            group = "second" if n-2 in by_revision else "normal"
+        groups[group].append(r)
+    buckets = {k: dict(count=len(v), **{field: p95(r[field] for r in v)
+                                       for field in ("install_ms", "replicas_ms", "confirmed_ms")})
+               for k, v in groups.items()}
+    seconds = sum(t["window_seconds"] for t in traffic)
+    cpu = {k: round(sum(t[k]*t["window_seconds"] for t in traffic) / seconds, 3)
+           for k in ("gateway_cores", "driver_cores") if all(k in t for t in traffic)}
+    return dict(confirm_p95=buckets, watch_resync_p95_ms=p95(watch), rejoin_p95_ms=p95(rejoin),
+                mean_cores=cpu, echo_mib_s=round(sum(t["verified_bytes"] for t in traffic)/seconds/2**20, 2),
+                trends={name: resource_trend(receipts, name) for name in ("gateway", "watch")})
+
+
 def validate(path, seconds):
     raw = path.read_bytes()
     events = [json.loads(line) for line in raw.splitlines()]
@@ -63,8 +113,11 @@ def validate(path, seconds):
         raise ValueError(f"{path}: non-monotonic time or retry count")
 
     timing_version = start.get("timing_version")
-    if timing_version not in (None, 1):
+    if timing_version not in (None, 1, 2):
         raise ValueError(f"{path}: unknown timing format")
+    if timing_version == 2 and (start.get("pressure") not in ("paced", "sustained")
+                                or not 250 <= start.get("watch_ms", 0) <= 60000 or binary is None):
+        raise ValueError(f"{path}: missing pressure or timing settings")
     receipts, traffic, changes = [], [], []
     probes = datagrams = 0
     leader = None
@@ -83,6 +136,18 @@ def validate(path, seconds):
                 install, apply, ack, replicas, confirmed = times
                 if not (install <= apply <= ack <= confirmed and replicas <= confirmed):
                     raise ValueError(f"{path}: inconsistent phase timing")
+            if timing_version == 2:
+                copies = row.get("replica_ms", {})
+                if (set(copies) != set("abc") or any(type(t) is not int or t < 0 for t in copies.values())
+                        or max(copies.values()) != replicas):
+                    raise ValueError(f"{path}: invalid replica timestamps")
+                if changes and changes[-1]["revision"] == revision - 1:
+                    watch = row.get("watch_resync_ms")
+                    limit = 1000*(row["seconds"] - receipts[-1]["seconds"]) + 2
+                    if type(watch) is not int or not 0 < watch <= limit:
+                        raise ValueError(f"{path}: invalid watch recovery time")
+                elif "watch_resync_ms" in row:
+                    raise ValueError(f"{path}: unexpected watch recovery")
             receipts.append(row)
         elif kind == "traffic":
             if (revision < 2 or row["revision"] != revision or len(traffic) != revision - 2
@@ -90,6 +155,12 @@ def validate(path, seconds):
                     or row["total_probes"] <= probes or row["total_datagrams"] <= datagrams):
                 raise ValueError(f"{path}: invalid or stalled traffic at revision {revision}")
             probes, datagrams = row["total_probes"], row["total_datagrams"]
+            if timing_version == 2:
+                fields = [row.get("driver_cores", -1), row.get("gateway_cores", 0)]
+                window = row.get("window_seconds", 0)
+                if (not math.isfinite(window) or window <= 0 or row.get("operations", 0) <= 0
+                        or any(not math.isfinite(v) or v < 0 for v in fields)):
+                    raise ValueError(f"{path}: invalid traffic or CPU sample")
             traffic.append(row)
         elif kind == "takeover":
             if (not receipts or len(traffic) != len(receipts) - 1
@@ -134,6 +205,8 @@ def validate(path, seconds):
     p95 = math.ceil(len(receipts) * .95) - 1
     phases = {key: sorted(row[key] for row in receipts)[p95] for key in PHASES} if timing_version else None
     return dict(profile=(start["clients"], start["period"], start["crash_interval"], start["snapshot_kib"]),
+                pressure=start.get("pressure"), watch_ms=start.get("watch_ms"),
+                diagnostics=diagnostics(receipts, changes, traffic) if timing_version == 2 else None,
                 phase_p95_ms=phases, first_takeover=changes[0]["leader"] if changes else None,
                 binary_sha256=binary, max_receipt_gap_s=round(gap, 3),
                 sha256=hashlib.sha256(raw).hexdigest(), seconds=end["measured_seconds"], revisions=len(receipts),
@@ -157,6 +230,8 @@ def segments(paths, seconds, profile=None, continuous=False):
     results = [validate(path, seconds) for path in sorted(paths)]
     if len({bool(r["phase_p95_ms"]) for r in results}) > 1:
         raise ValueError("mixed timing formats")
+    if len({(r["pressure"], r["watch_ms"]) for r in results}) > 1:
+        raise ValueError("mixed pressure or watch settings")
     binaries = {r["binary_sha256"] for r in results}
     if len(binaries) != 1 or continuous and None in binaries:
         raise ValueError("missing or inconsistent executable identity")
@@ -173,8 +248,16 @@ if __name__ == "__main__":
     parser.add_argument("--seconds", required=True, type=int)
     parser.add_argument("--profile", choices=PROFILES, help="require 24 hours of the selected load profile")
     parser.add_argument("--continuous", action="store_true", help="require one 24-hour deployment with PID evidence")
+    parser.add_argument("--require-sustained", action="store_true", help="require sustained Linux CPU evidence")
+    parser.add_argument("--sha256", help="require this exact gateway binary")
     args = parser.parse_args()
     results = segments(args.paths, args.seconds, args.profile, args.continuous)
+    for result in results:
+        if args.sha256 and result["binary_sha256"] != args.sha256:
+            parser.error("sample executable differs from archive")
+        if args.require_sustained and (result["pressure"] != "sustained" or not result["diagnostics"]
+                                       or result["diagnostics"]["mean_cores"].get("gateway_cores", 0) <= 0):
+            parser.error("expected sustained traffic with measured gateway CPU")
     mode = "continuous 24h" if args.continuous else "segmented 24h" if args.profile else "individual samples"
     print(f"### Verified load ({mode}{' / ' + args.profile if args.profile else ''})")
     print()
@@ -197,6 +280,26 @@ if __name__ == "__main__":
         for i, r in enumerate(results, 1):
             values = " | ".join(str(r["phase_p95_ms"][key]) for key in PHASES)
             print(f"| {i} | {r['first_takeover'] or '–'} | {values} |")
+    if results[0]["diagnostics"]:
+        print(f"\nLoad: {results[0]['pressure']}, watch: {results[0]['watch_ms']} ms. "
+              "CPU in mean logical cores. P95 in ms. First/second refer to publications after a takeover.")
+        print("\n| Segment | Gateway CPU | Driver CPU | Echo MiB/s | Watch recovery | Rejoined replica | First | Second | Normal |")
+        print("|---|---|---|---|---|---|---|---|---|")
+        for i, r in enumerate(results, 1):
+            d = r["diagnostics"]
+            cells = [d["mean_cores"].get("gateway_cores"), d["mean_cores"]["driver_cores"], d["echo_mib_s"],
+                     d["watch_resync_p95_ms"], d["rejoin_p95_ms"]]
+            cells.extend(d["confirm_p95"][k]["confirmed_ms"] for k in ("first", "second", "normal"))
+            print(f"| {i} | " + " | ".join(str(x) if x is not None else "–" for x in cells) + " |")
+        if results[0]["diagnostics"]["trends"]["gateway"]:
+            print("\nAfter 30 min warmup, 10 min medians within one PID.")
+            print("\n| Segment | Process | RSS delta KiB | KiB/h | FD delta | Final FDs |")
+            print("|---|---|---|---|---|---|")
+            for i, r in enumerate(results, 1):
+                for name, v in r["diagnostics"]["trends"].items():
+                    if v:
+                        print(f"| {i} | {name} | {v['rss_delta_kib']} | {v['rss_kib_per_hour']} |"
+                              f" {v['fd_delta']} | {v['final_fds']} |")
     print("\n| Segment | Longest receipt gap (s) | Gateway RSS KiB (first / last / peak) | Gateway FDs (first / last / peak) |")
     print("|---|---|---|---|")
     for i, r in enumerate(results, 1):

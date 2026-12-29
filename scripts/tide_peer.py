@@ -25,6 +25,9 @@ key_path = "{TLS / 'example.key'}"'''
     branch_tls = f'ca = "{ca}"'
     site = None
     if profile == "reality":
+        for name in ("example.pem", "example.key"):
+            if not (TLS / name).is_file():
+                raise RuntimeError(f"missing loopback TLS fixture: {name}")
         keys = dict(row.split(": ", 1) for row in subprocess.check_output(
             [wave, "generate", "reality-keypair"], text=True, timeout=10).splitlines())
         site_port, = ports(1)

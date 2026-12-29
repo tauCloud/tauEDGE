@@ -677,11 +677,18 @@ public:
     {
         require(s.bind.empty(), "watch requires a branch");
         const auto interval = std::chrono::milliseconds(s.watch_interval_ms.value_or(3000));
+        const auto backoff = std::max(interval, 3000ms);
+        // Probe sooner during a transient election after a healthy sync. A
+        // persistent outage falls back to the configured idle interval.
+        auto retry = backoff;
+        bool recovering = false;
         for (;;)
         {
             try
             {
-                auto pending = co_await sync(false);
+                auto pending = co_await sync(recovering);
+                recovering = false;
+                retry = 500ms;
                 auto until = clock::now() + interval;
                 // The marker only wakes the next sync. Recheck the actual file and
                 // marker together there before sending an applied receipt.
@@ -704,7 +711,9 @@ public:
             {
                 std::println(stderr, "sync failed: {}", e.what());
             }
-            co_await pace::sleep_for(std::max(interval, 3000ms));
+            recovering = true;
+            co_await pace::sleep_for(retry);
+            retry = retry < 2000ms ? retry * 2 : backoff;
         }
     }
 };

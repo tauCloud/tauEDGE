@@ -1,4 +1,5 @@
 """Bounded loopback workload for the real managed gateway, including live origin changes."""
+from collections import Counter
 from contextlib import ExitStack
 import math
 import socket
@@ -21,7 +22,8 @@ class Reflect(socketserver.BaseRequestHandler):
 
 
 class Traffic:
-    def __init__(self, stack: ExitStack, clients):
+    def __init__(self, stack: ExitStack, clients, sustained=False):
+        self.sustained = sustained
         self.clients = clients
         self.tcp, = ports(1)
         with socket.socket(type=socket.SOCK_DGRAM) as probe:
@@ -31,7 +33,8 @@ class Traffic:
         self.lock = threading.Lock()
         self.errors = []
         self.totals = dict(bytes=0, probes=0, datagrams=0)
-        self.timings = []
+        self.timings = Counter()
+        self.maximum = 0.0
         self.progress = set()
         self.origins = []
         for kind, handler in [(TCP, Reflect), (TCP, Reflect), (socketserver.UDPServer, Echo)]:
@@ -54,7 +57,11 @@ target = "{HOST}:{self.origins[2]}"
             self.totals[key] += size
             if index is not None:
                 self.progress.add(index)
-            self.timings.append(1000 * (time.monotonic() - start))
+            # Use 10 us buckets through 100 ms, then 1 ms buckets.
+            # Keep the exact maximum without retaining every observation.
+            ms = 1000 * (time.monotonic() - start)
+            self.maximum = max(ms, self.maximum)
+            self.timings[math.ceil(ms * 100) if ms <= 100 else math.ceil(ms)*100] += 1
 
     def connect(self):
         sock = socket.create_connection((HOST, self.tcp), timeout=4)
@@ -86,19 +93,19 @@ target = "{HOST}:{self.origins[2]}"
                         if sock.recv(1201) != data:
                             raise RuntimeError("UDP payload mismatch")
                         self.record("datagrams", 1, start)
-                        self.stop.wait(.05)
+                        self.stop.wait(.005 if self.sustained else .05)
             elif index == -1:
                 while not self.stop.is_set():
                     start = time.monotonic()
                     sock, _ = self.connect()
                     sock.close()
                     self.record("probes", 1, start)
-                    self.stop.wait(.1)
+                    self.stop.wait(.01 if self.sustained else .1)
             else:
                 sock, _ = self.connect()
                 with sock:
-                    # Keep these sockets open across every reload and election. Burst
-                    # once a minute, pace the rest to bound CPU use on shared runners.
+                    # Keep each stream open across every reload and election.
+                    # Sustained mode is paced only by the verified echo.
                     block = bytes([index]) * 32760
                     while not self.stop.is_set():
                         start = time.monotonic()
@@ -107,7 +114,8 @@ target = "{HOST}:{self.origins[2]}"
                         if exact(sock, len(data)) != data:
                             raise RuntimeError("TCP payload mismatch")
                         self.record("bytes", len(data), start, index)
-                        self.stop.wait(.005 if (start - self.started) % 60 < 3 else .1)
+                        if not self.sustained:
+                            self.stop.wait(.005 if (start - self.started) % 60 < 3 else .1)
         except Exception as error:
             if not self.stop.is_set():
                 self.errors.append(f"worker {index}: {error}")
@@ -133,7 +141,8 @@ target = "{HOST}:{self.origins[2]}"
             now = time.monotonic()
             elapsed = now - self.last
             self.last = now
-            timings, self.timings = self.timings, []
+            timings, self.timings = self.timings, Counter()
+            maximum, self.maximum = self.maximum, 0.0
             transferred = self.totals["bytes"]
             if len(self.progress) != self.clients:
                 raise RuntimeError(f"no TCP progress for workers {sorted(set(range(self.clients)) - self.progress)}")
@@ -141,8 +150,14 @@ target = "{HOST}:{self.origins[2]}"
             if transferred == 0 or not timings:
                 raise RuntimeError("load stopped making progress")
             self.totals["bytes"] = 0
-            return dict(window_seconds=round(elapsed, 3), verified_bytes=transferred,
+            count = sum(timings.values())
+            rank = math.ceil(.95 * count)
+            for bucket, size in sorted(timings.items()):
+                rank -= size
+                if rank <= 0:
+                    break
+            return dict(operations=count, window_seconds=round(elapsed, 3), verified_bytes=transferred,
                         echo_mib_s=round(transferred / (1024**2 * elapsed), 3),
-                        operation_p95_ms=round(sorted(timings)[math.ceil(.95 * len(timings))-1], 3),
-                        operation_max_ms=round(max(timings), 3), total_probes=self.totals["probes"],
+                        operation_p95_ms=min(bucket / 100, round(maximum, 3)),
+                        operation_max_ms=round(maximum, 3), total_probes=self.totals["probes"],
                         total_datagrams=self.totals["datagrams"], errors=0)

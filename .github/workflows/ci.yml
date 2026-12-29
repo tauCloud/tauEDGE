@@ -421,8 +421,22 @@ jobs:
         if: runner.os == 'Linux' && steps.gateway_archive.outcome == 'success'
         timeout-minutes: 4
         run: |
-          python3 -I -B scripts/soak_candidate.py downloaded-cli "$RUNNER_TEMP/soak-c" --profile snapshots --smoke
+          python3 -I -B scripts/soak_candidate.py downloaded-cli "$RUNNER_TEMP/soak-c" --profile snapshots --smoke --sustained
           cat "$RUNNER_TEMP/soak-c/report.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/setup-go@v5
+        if: runner.os == 'Linux' && steps.gateway_archive.outcome == 'success'
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: scripts/h3check/go.sum
+      - name: Exercise concurrent HTTP reuse and h2c stream cancellation on the archive
+        if: runner.os == 'Linux' && steps.gateway_archive.outcome == 'success'
+        timeout-minutes: 6
+        shell: bash
+        run: |
+          export TAUEDGE_BIN="$PWD/downloaded-cli/tauedge" TAU_HTTP_SOAK=12s
+          for profile in mixed small-fixed; do
+            TAU_GRPC_PROFILE=$profile go test -C scripts/h3check -mod=readonly -count=1 -timeout 90s -v -run '^TestGatewayEndurance$' .
+          done
       - uses: actions/upload-artifact@v4
         if: always() && runner.os == 'Linux' && steps.gateway_archive.outcome == 'success'
         with:

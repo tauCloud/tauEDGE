@@ -332,8 +332,14 @@ class web_proxy
     {
         pace::gateway::reverse_proxy_options options;
         options.strip_prefix = false;
-        // The multiplexed pool also uses this limit for distinct active reuse scopes.
-        options.max_idle_connections = options.max_connections;
+        // HTTP/1 reuse scopes are bound to downstream connections. Keep
+        // PACE's smaller idle pool so retired clients do not pin 64 sockets.
+        // Multiplexed pools also use this limit for active reuse scopes.
+        using enum detail::backend_protocol;
+        if (backend.protocol == h2 || backend.protocol == h2c || backend.protocol == h3)
+        {
+            options.max_idle_connections = options.max_connections;
+        }
         options.max_response_bytes = SIZE_MAX;
         options.stream_idle_timeout = 30s;
         options.tunnel_idle_timeout = 10min;

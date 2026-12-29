@@ -110,10 +110,9 @@ type rpcOrigin struct {
 	pb.UnimplementedTestServiceServer
 }
 
-func serveRPC(t *testing.T, pair *tls.Certificate) string {
+func serveRPC(t *testing.T, pair *tls.Certificate, opts ...grpc.ServerOption) string {
 	ln, err := net.Listen("tcp4", "127.0.0.1:0")
 	must(t, err)
-	var opts []grpc.ServerOption
 	if pair != nil {
 		opts = append(opts, grpc.Creds(credentials.NewServerTLSFromCert(pair)))
 	}

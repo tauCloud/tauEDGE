@@ -130,7 +130,7 @@ cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
 
 首次拨号通过 tauEDGE 的会话准入、路由、出站和计量。域名规则看客户端 Host，协议规则使用 `protocol = ["http"]`，网络规则看回源传输。HTTP/3 回源需要 UDP，其余回源需要 TCP。
 
-[PACE 1.3.3 高层反代](https://github.com/TabNahida/PACE/issues/66) 按工作线程和回源服务管理连接池。每个池最多保留 64 条空闲连接，空闲达到 30 秒后不再复用。客户端断开后，空闲连接由 PACE 淘汰。只有客户端连接、规范化的 Host、上游地址和端口、协议、信任根与路由代际都相同才会复用。HTTP/1.1 按顺序复用，HTTP/2 和 HTTP/3 支持并发流。统计中的一个回源会话可承载多个请求。上游关闭空闲 HTTP/1.1 连接时，仅对明确无请求体且未收到任何响应字节的 GET、HEAD 尝试一次重新拨号。
+[PACE 1.3.3 高层反代](https://github.com/TabNahida/PACE/issues/66) 按工作线程和回源服务管理连接池。HTTP/1.1 每个池最多保留 16 条空闲连接，最多 64 条活动连接。HTTP/2 和 HTTP/3 的复用范围上限保持 64。空闲达到 30 秒后不再复用。客户端断开后，其专属回源不再匹配新连接，旧套接字可能留在池中直到淘汰。只有客户端连接、规范化的 Host、上游地址和端口、协议、信任根与路由代际都相同才会复用。HTTP/1.1 按顺序复用，HTTP/2 和 HTTP/3 支持并发流。统计中的一个回源会话可承载多个请求。上游关闭空闲 HTTP/1.1 连接时，仅对明确无请求体且未收到任何响应字节的 GET、HEAD 尝试一次重新拨号。
 
 存在动态选择器、URL 测速组、路由阶段 DNS 解析或对应会话限制时，逐请求重新准入并选路。配置代际切换后旧连接不再接收新请求。
 
@@ -173,3 +173,14 @@ Gateway 为每次握手新建独立连接，由 PACE 高层反代验证源站的
 按 `/包名.服务名` 或完整的 `/包名.服务名/方法名` 匹配。例如 `/example.Echo/Send` 会命中上面的第二条路由，源站收到完整方法路径。入口与源站都必须使用 HTTP/2。跨主机回源可配置 `h2://rpc.example.org:443`。明文 `h2c` 适合回环或可信内网，使用独立的 TCP 入口，不能与 TLS 同时启用，也不接受 HTTP/1.1 的 h2c Upgrade。
 
 原生 gRPC 的 POST 请求使用 `application/grpc` 或 `application/grpc+...`。Gateway 在 HTTP/2 连接池上转发消息流、超时、元数据和尾部字段，支持一元调用、双向流以及只有状态的错误响应。不会在 gRPC-Web 与原生 gRPC 之间转换。上述请求接收时限、回源空闲时限及正文限制也适用于 RPC。两端均使用 PACE 的[按数据传输进度计算的 PING 限额](https://github.com/TabNahida/PACE/issues/64)。[仅状态的错误响应](https://github.com/TabNahida/PACE/issues/65)由 PACE 在首个 HEADERS 帧结束流，保留 gRPC 状态和尾部元数据。
+
+### gRPC 持续回显
+
+使用独立的 grpc-go v1.86.0 客户端和源站，入口及回源均用 h2c。默认混合短消息和 16 KiB 消息，持续复用连接，同时验证 HTTP/1.1 空闲回源重连。可单独选择 `small`（动态窗口小消息）或 `small-fixed`（两端固定窗口小消息）。
+
+```sh
+TAUEDGE_BIN="$PWD/bin/tauedge" TAU_HTTP_SOAK=2h TAU_GRPC_PROFILE=mixed \
+  go test -C scripts/h3check -mod=readonly -count=1 -timeout 130m -v -run '^TestGatewayEndurance$' .
+```
+
+PACE 1.4.1 在 macOS arm64 和 Debian x86_64 上使用默认流控以约 10 ms 间隔发送连续小消息时，观察到第 32 条附近出现 INTERNAL_ERROR。两端均使用固定窗口时短测通过。单流复现中观察到第 33 个 PING 之后出现 GOAWAY 11，已报告 [PACE #114](https://github.com/TabNahida/PACE/issues/114)。保留默认限额，固定窗口组独立记账。
