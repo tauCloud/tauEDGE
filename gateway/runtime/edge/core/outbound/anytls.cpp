@@ -26,9 +26,8 @@
 
 namespace tau::edge
 {
-// Shared only by transports to the same AnyTLS peer. Each pooled TLS transport
-// carries either UoT or regular streams, so a bulk record cannot block a datagram
-// on the same TCP byte stream.
+// An idle transport can serve either type of stream next. Track UoT activity
+// on the datagram session, not on the TCP connection originally dialed for it.
 struct anytls_load
 {
     std::atomic<unsigned> tcp_connections{0};
@@ -36,10 +35,8 @@ struct anytls_load
 
     static std::int64_t now()
     {
-        return std::chrono::duration_cast<std::chrono::milliseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch()
-        )
-            .count();
+        const auto elapsed = std::chrono::steady_clock::now().time_since_epoch();
+        return std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count();
     }
 
     void datagram()
@@ -51,34 +48,41 @@ struct anytls_load
 namespace
 {
 #ifdef __linux__
+class mixed_datagram final : public detail::from_proxy_datagram
+{
+public:
+    mixed_datagram(std::unique_ptr<tau::proxy::datagram_session> inner, std::shared_ptr<anytls_load> load)
+        : detail::from_proxy_datagram(std::move(inner))
+        , load_(std::move(load))
+    {
+    }
+
+    pace::task<void> send(const target& peer, std::span<const std::byte> payload) override
+    {
+        load_->datagram();
+        return detail::from_proxy_datagram::send(peer, payload);
+    }
+
+private:
+    std::shared_ptr<anytls_load> load_;
+};
+
 /// Apply backpressure only on direct TCP transports sharing a busy, delayed path.
 /// The descriptor remains owned by PACE. Re-read it after each suspension.
 class mixed_transport final : public stream
 {
 public:
-    mixed_transport(
-        std::unique_ptr<stream> inner,
-        pace::tcp::stream& socket,
-        std::shared_ptr<anytls_load> load,
-        bool udp
-    )
+    mixed_transport(std::unique_ptr<stream> inner, pace::tcp::stream& socket, std::shared_ptr<anytls_load> load)
         : inner_(std::move(inner))
         , socket_(socket)
         , load_(std::move(load))
-        , udp_(udp)
     {
-        if (!udp_)
-        {
-            ++load_->tcp_connections;
-        }
+        ++load_->tcp_connections;
     }
 
     ~mixed_transport() override
     {
-        if (!udp_)
-        {
-            --load_->tcp_connections;
-        }
+        --load_->tcp_connections;
     }
 
     pace::task<std::size_t> read_some(std::span<std::byte> buffer) override
@@ -103,11 +107,7 @@ public:
 
     pace::task<void> write_all(std::span<const std::byte> bytes) override
     {
-        if (udp_)
-        {
-            load_->datagram();
-        }
-        if (!udp_ && bytes.size() >= 4096 && load_->tcp_connections.load(std::memory_order_relaxed) >= 8)
+        if (bytes.size() >= 4096 && load_->tcp_connections.load(std::memory_order_relaxed) >= 8)
         {
             // TIOCOUTQ includes both pending and unacknowledged data. Yield before
             // queuing another large TLS record. Bound the wait even if ACKs stall.
@@ -144,22 +144,20 @@ private:
     std::unique_ptr<stream> inner_;
     pace::tcp::stream& socket_;
     std::shared_ptr<anytls_load> load_;
-    bool udp_;
 };
 #endif
 
 pace::task<std::unique_ptr<tau::proxy::stream>> dial(
     outbound* detour,
     session_meta hop,
-    [[maybe_unused]] std::shared_ptr<anytls_load> load,
-    [[maybe_unused]] bool udp
+    [[maybe_unused]] std::shared_ptr<anytls_load> load
 )
 {
     auto transport = co_await detour->connect(hop);
 #ifdef __linux__
     if (auto* native = dynamic_cast<stream_adapter<pace::tcp::stream>*>(transport.get()))
     {
-        co_return std::make_unique<mixed_transport>(std::move(transport), native->get(), std::move(load), udp);
+        co_return std::make_unique<mixed_transport>(std::move(transport), native->get(), std::move(load));
     }
 #endif
     co_return transport;
@@ -231,13 +229,8 @@ std::string_view anytls_outbound::tag() const noexcept
 
 tau::proxy::anytls::client& anytls_outbound::client()
 {
-    return client_for(false);
-}
-
-tau::proxy::anytls::client& anytls_outbound::client_for(bool udp)
-{
     auto& io = pace::this_context();
-    if (auto* existing = clients_.find(io, udp))
+    if (auto* existing = clients_.find(io))
     {
         return *existing;
     }
@@ -245,7 +238,7 @@ tau::proxy::anytls::client& anytls_outbound::client_for(bool udp)
     settings.password = options_.password;
     settings.server = detail::to_destination(options_.server);
     // Each new session reaches the server through the detour; its log lines carry this outbound's tag.
-    settings.dial = [detour = detour_, server = options_.server, tag = tag_, load = load_, udp]()
+    settings.dial = [detour = detour_, server = options_.server, tag = tag_, load = load_]()
     {
         session_meta hop{
             .id = next_session_id(),
@@ -256,7 +249,7 @@ tau::proxy::anytls::client& anytls_outbound::client_for(bool udp)
             .destination = server,
             .user = {},
         };
-        return dial(detour, std::move(hop), load, udp);
+        return dial(detour, std::move(hop), load);
     };
     settings.tls.enabled = true;
     settings.tls.server_name = options_.tls.server_name;
@@ -266,8 +259,8 @@ tau::proxy::anytls::client& anytls_outbound::client_for(bool udp)
     settings.client_name = options_.client_name;
     settings.idle_session_check_interval = options_.idle_session_check_interval;
     settings.idle_session_timeout = options_.idle_session_timeout;
-    settings.min_idle_sessions = udp ? 0 : options_.min_idle_sessions;
-    return clients_.insert(io, std::make_unique<tau::proxy::anytls::client>(io, std::move(settings)), udp);
+    settings.min_idle_sessions = options_.min_idle_sessions;
+    return clients_.insert(io, std::make_unique<tau::proxy::anytls::client>(io, std::move(settings)));
 }
 
 pace::task<std::unique_ptr<stream>> anytls_outbound::connect(const session_meta& session)
@@ -286,12 +279,20 @@ pace::task<std::unique_ptr<datagram_session>> anytls_outbound::open_datagram(con
 {
     check_destination(session, tag_);
     auto destination = detail::to_destination(session.destination);
-    auto& pool = client_for(true);
+    // Take an idle TLS session before dialing. A second pool makes a cold TLS
+    // handshake compete with bulk downloads even when warm transports exist.
+    auto& pool = client();
+#ifdef __linux__
     load_->datagram();
+#endif
     auto opened = co_await pace::with_deadline(
         pace::deadline::after(options_.connect_timeout),
         pool.open_datagram(std::move(destination))
     );
+#ifdef __linux__
+    co_return std::make_unique<mixed_datagram>(std::move(opened), load_);
+#else
     co_return std::make_unique<detail::from_proxy_datagram>(std::move(opened));
+#endif
 }
 } // namespace tau::edge

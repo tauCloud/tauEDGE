@@ -44,11 +44,15 @@ namespace tau::edge::detail
 }
 
 /// A tau_proxy datagram session as an edge one. Datagrams to a target that is not a valid destination are dropped.
-class from_proxy_datagram final : public datagram_session
+class from_proxy_datagram : public datagram_session
 {
 public:
-    explicit from_proxy_datagram(std::unique_ptr<tau::proxy::datagram_session> inner) noexcept
-        : inner_(std::move(inner))
+    explicit from_proxy_datagram(
+        std::unique_ptr<tau::proxy::datagram_session> inner,
+        std::shared_ptr<void> lease = {}
+    ) noexcept
+        : lease_(std::move(lease))
+        , inner_(std::move(inner))
     {
     }
 
@@ -83,6 +87,7 @@ public:
     }
 
 private:
+    std::shared_ptr<void> lease_;
     std::unique_ptr<tau::proxy::datagram_session> inner_;
 };
 

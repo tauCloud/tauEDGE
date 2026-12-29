@@ -175,7 +175,7 @@ secret_file = "relay.uuid"
 
 从开发配方 `0.1.0-dev.7` 起，网关的 Hysteria 2 出站在未协商固定上传速率时默认用 CUBIC，可以在 `[[outbound]]` 设置 `congestion_control = "bbr"` 切回 BBR。显式带宽协商成功后仍使用 Brutal。对端明确回复 `auto` 时保留 BBR。独立 TIDE 客户端的默认值不变。
 
-网关的 Hysteria 2 `[[outbound]]` 可设置 `quic_connections = 1` 至 `4`，限制每个 I/O 上下文的并行 QUIC 连接数。默认按活跃 TCP 流分配，最多四条，UDP 复用第一条。设置非零带宽或使用 detour 时仅用一条，不能显式指定更大的值。受限链路建议先设为 1，再用[链路压测](benchmarks/gateway-m37.md)比较。该配置不适用于中心连接。
+网关的 Hysteria 2 `[[outbound]]` 可设置 `quic_connections = 1` 至 `4`，限制每个 I/O 上下文的并行 QUIC 连接数。默认按活跃 TCP 流分配，最多四条。多连接模式下，UDP 会话使用第一条连接，存续期间新 TCP 流分配给其余连接，已有流保持原路径。最后一个 UDP 会话释放后，第一条连接重新参与 TCP 分配。设置非零带宽或使用 detour 时仅用一条，不能显式指定更大的值。受限链路建议先设为 1，再用[链路压测](benchmarks/gateway-m37.md)比较。该配置不适用于中心连接。
 
 VLESS 可增加 `flow = "xtls-rprx-vision"`。使用 REALITY 时，在 `[via]` 里移除 `ca`，填写对端 `public_key` 和 `short_id`。普通网关的同名字段放在 `[outbound.tls.reality]`，`flow` 放在 `[[outbound]]`。使用真实的服务端公钥，保留内层集群 CA。
 

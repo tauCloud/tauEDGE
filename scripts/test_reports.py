@@ -142,10 +142,12 @@ class Evidence(unittest.TestCase):
         replies[0], replies[1] = deadline+1, deadline
         udp = netem.udp_result(0, deadline, deadline+4_000_000_000, times, replies, origins)
         self.assertEqual((udp["on_time"], udp["late"], udp["missing"]), (62, [0], [3]))
-        row = dict(udp=udp, case="weak", kernel_udp_errors=dict(NoPorts=0, RcvbufErrors=0),
+        row = dict(udp=udp, profile="anytls", clients=8, case="weak", kernel_udp_errors=dict(NoPorts=0, RcvbufErrors=0),
                    gateway_udp=dict(received=64, dropped=0, queue_drops=0, client_limit_drops=0))
         links.validate_trace(row)
-        for invalid in (dict(row, case="clean"), dict(row, udp=dict(udp, late=[])),
+        for invalid in (dict(row, case="clean"), dict(row, clients=32),
+                        dict(row, gateway_udp=dict(row["gateway_udp"], received=0)),
+                        dict(row, udp=dict(udp, late=[])),
                         dict(row, gateway_udp=dict(row["gateway_udp"], queue_drops=1))):
             with self.assertRaises(ValueError):
                 links.validate_trace(invalid)
@@ -172,6 +174,10 @@ class Evidence(unittest.TestCase):
         self.assertEqual((record["sent"], record["lost"], record["late"]), (640, 0, 0))
         with self.assertRaises(ValueError):
             links.matrix([write(path, rows[:2]+rows[3:])], anytls_weak=True)
+        rows[2]["kernel_udp_errors"]["NoPorts"] = 1
+        with self.assertRaisesRegex(ValueError, "AnyTLS weak-link"):
+            links.matrix([write(path, rows)], anytls_weak=True)
+        rows[2]["kernel_udp_errors"]["NoPorts"] = 0
         del rows[0]["udp_trace_version"]
         with self.assertRaises(ValueError):
             links.matrix([write(path, rows)], anytls_weak=True)

@@ -54,7 +54,15 @@ private:
     outbound* detour_;
     resolver* names_ = nullptr;
     std::shared_ptr<void> lifetime_ = std::make_shared<int>(0);
-    using load = std::array<std::shared_ptr<void>, 4>;
+
+    struct load
+    {
+        static constexpr std::size_t capacity = 4;
+        std::array<std::shared_ptr<void>, capacity> tcp;
+        std::shared_ptr<void> udp = std::make_shared<int>(0);
+    };
+
+    load* path_load();
     detail::context_pool<load> loads_;
     detail::context_pool<client> clients_;
 };

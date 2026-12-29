@@ -20,7 +20,7 @@ hysteria2_outbound::hysteria2_outbound(std::string tag, hysteria2_options option
     , trust_(detail::make_client_tls_config(options_.tls).trust)
     , detour_(detour)
 {
-    if (!options_.connections || options_.connections > std::tuple_size_v<load> || tag_.empty() || !options_.server.port
+    if (!options_.connections || options_.connections > load::capacity || tag_.empty() || !options_.server.port
         || options_.password.empty() || options_.tls.insecure || options_.connect_timeout.count() <= 0
         || ((!options_.tls.certificate_path.empty() || !options_.tls.certificate_pem.empty()) && !trust_))
     {
@@ -85,24 +85,35 @@ pace::task<hysteria2_outbound::client*> hysteria2_outbound::pool(std::size_t ind
     co_return &clients_.insert(io, std::make_unique<client>(io, std::move(config)), index);
 }
 
+hysteria2_outbound::load* hysteria2_outbound::path_load()
+{
+    // Explicit rates and detours share a single transport budget.
+    if (options_.connections == 1 || detour_ || options_.up || options_.down)
+    {
+        return nullptr;
+    }
+    auto& io = pace::this_context();
+    if (auto* active = loads_.find(io))
+    {
+        return active;
+    }
+    return &loads_.insert(io, std::make_unique<load>());
+}
+
 pace::task<std::unique_ptr<stream>> hysteria2_outbound::connect(const session_meta& session)
 {
     auto deadline = pace::deadline::after(options_.connect_timeout);
-    // One warm path for sequential traffic. Reserve before dialing so simultaneous
-    // opens on this worker split evenly. Explicit rates and detours share one budget.
     std::size_t index = 0;
     std::shared_ptr<void> reservation;
-    if (options_.connections > 1 && !detour_ && !options_.up && !options_.down)
+    if (auto* active = path_load())
     {
-        auto& io = pace::this_context();
-        auto* active = loads_.find(io);
-        if (!active)
-        {
-            active = &loads_.insert(io, std::make_unique<load>());
-        }
+        // Keep path zero available to live DATAGRAM sessions. Existing streams stay
+        // put. After the last association expires all slots participate again.
+        auto& slots = active->tcp;
+        const auto first = slots.begin() + (active->udp.use_count() > 1 ? 1 : 0);
         auto weight = [](const auto& item) { return item ? item.use_count() - 1 : 0L; };
-        auto slot = std::ranges::min_element(active->begin(), active->begin() + options_.connections, {}, weight);
-        index = slot - active->begin();
+        auto slot = std::ranges::min_element(first, slots.begin() + options_.connections, {}, weight);
+        index = slot - slots.begin();
         if (!*slot)
         {
             *slot = std::make_shared<int>(0);
@@ -121,8 +132,11 @@ pace::task<std::unique_ptr<stream>> hysteria2_outbound::connect(const session_me
 pace::task<std::unique_ptr<datagram_session>> hysteria2_outbound::open_datagram(const session_meta&)
 {
     auto deadline = pace::deadline::after(options_.connect_timeout);
+    // Reserve before dialing so concurrent TCP opens observe the reservation.
+    auto* active = path_load();
+    auto lease = active ? active->udp : std::shared_ptr<void>{};
     auto* quic = co_await pace::with_deadline(deadline, pool());
     auto opened = co_await pace::with_deadline(deadline, quic->open_datagram());
-    co_return std::make_unique<detail::from_proxy_datagram>(std::move(opened));
+    co_return std::make_unique<detail::from_proxy_datagram>(std::move(opened), std::move(lease));
 }
 } // namespace tau::edge

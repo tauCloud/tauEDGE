@@ -20,6 +20,7 @@ def validate_trace(row):
     if (any(type(counts.get(k)) is not int or counts[k] < 0
             for k in ("received", "queue_drops", "client_limit_drops", "dropped"))
             or not counts["queue_drops"] + counts["client_limit_drops"] <= counts["dropped"] <= counts["received"]
+            or not udp["received"] <= counts["received"] - counts["dropped"] <= udp["sent"]
             or any(type(row["kernel_udp_errors"].get(k)) is not int or row["kernel_udp_errors"][k] < 0
                    for k in ("NoPorts", "RcvbufErrors"))):
         raise ValueError("invalid UDP counters")
@@ -39,6 +40,10 @@ def validate_trace(row):
         if reply > udp["deadline_us"]:
             late.append(i)
         timings.append((reply-sent)/1000)
+    if (row["profile"] == "anytls" and row["case"] == "weak" and row["clients"] == 32
+            and (missing or late or counts["dropped"] or row["kernel_udp_errors"]["NoPorts"]
+                 or row["kernel_udp_errors"]["RcvbufErrors"])):
+        raise ValueError("AnyTLS weak-link regression: inspect per-burst timestamps and drop counters")
     samples = udp["rtt_ms"]["samples"]
     if (missing != udp["missing"] or late != udp["late"] or udp["on_time"] != 64-len(late)-len(missing)
             or not udp["on_time"] or row["case"] == "clean" and (missing or late)
@@ -81,7 +86,6 @@ def summary(key, samples, runs=3, traced=False):
                 probes=len(probes), over_8s=sum(x > 8000 for x in probes),
                 sent=sum(b["udp"]["sent"] for b in bursts),
                 late=sum(len(b["udp"]["late"]) for b in bursts) if traced else None,
-                dropped=sum(b["gateway_udp"]["dropped"] for b in bursts) if traced else None,
                 queue_drops=sum(b["gateway_udp"]["queue_drops"] for b in bursts) if traced else None,
                 no_ports=sum(b["kernel_udp_errors"].get("NoPorts", 0) for b in bursts),
                 udp_p95_ms=statistics.quantiles(
@@ -162,5 +166,3 @@ if __name__ == "__main__":
         r = {k: "–" if v is None else v for k, v in r.items()}
         print("| {protocol} | {case} | {clients} | {down:.3f} | {up:.3f} | {p95_ms:.2f} | {over_8s} | "
               "{udp_p95_ms:.2f} | {late} | {lost} | {no_ports} | {queue_drops} | {rcvbuf_errors} | {rss_kib} | {fds} |".format(**r))
-    if args.anytls_weak and any(records[0][k] for k in ("late", "lost", "dropped", "rcvbuf_errors", "no_ports")):
-        raise SystemExit("AnyTLS weak-link regression: inspect per-burst timestamps and drop counters")
