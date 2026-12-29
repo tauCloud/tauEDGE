@@ -680,15 +680,19 @@ public:
         const auto backoff = std::max(interval, 3000ms);
         // Probe sooner during a transient election after a healthy sync. A
         // persistent outage falls back to the configured idle interval.
-        auto retry = backoff;
+        bool healthy = false;
         bool recovering = false;
+        instant retry_until{};
         for (;;)
         {
             try
             {
                 auto pending = co_await sync(recovering);
+                // A successful poll can land just before a new leader
+                // publishes. Check once more before returning to idle.
+                const bool recovered = recovering && healthy;
                 recovering = false;
-                retry = 500ms;
+                healthy = true;
                 auto until = clock::now() + interval;
                 // The marker only wakes the next sync. Recheck the actual file and
                 // marker together there before sending an applied receipt.
@@ -703,7 +707,7 @@ public:
                 }
                 if (pending.empty())
                 {
-                    co_await pace::sleep_for(interval);
+                    co_await pace::sleep_for(recovered ? std::min(interval, 500ms) : interval);
                 }
                 continue;
             }
@@ -711,9 +715,14 @@ public:
             {
                 std::println(stderr, "sync failed: {}", e.what());
             }
+            const auto now = clock::now();
+            if (healthy && !recovering)
+            {
+                retry_until = now + vote_duration;
+            }
+            const auto retry = now < retry_until ? (recovering ? 1000ms : 500ms) : backoff;
             recovering = true;
             co_await pace::sleep_for(retry);
-            retry = retry < 2000ms ? retry * 2 : backoff;
         }
     }
 };
