@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 
 PROFILES = {"steady": (4, 60, 0, 0), "failover": (16, 30, 900, 0), "snapshots": (32, 45, 3600, 240)}
+PHASES = ("install_ms", "apply_ms", "leader_ack_ms", "replicas_ms")
 SEGMENTS = 5
 SEGMENT_SECONDS = 86400 // SEGMENTS
 
@@ -61,6 +62,9 @@ def validate(path, seconds):
            for x, y in zip(events, events[1:])):
         raise ValueError(f"{path}: non-monotonic time or retry count")
 
+    timing_version = start.get("timing_version")
+    if timing_version not in (None, 1):
+        raise ValueError(f"{path}: unknown timing format")
     receipts, traffic, changes = [], [], []
     probes = datagrams = 0
     leader = None
@@ -72,6 +76,13 @@ def validate(path, seconds):
                     or leader is not None and leader != row["leader"]):
                 raise ValueError(f"{path}: missing sample or unexpected leader at revision {revision}")
             leader = row["leader"]
+            if timing_version:
+                times = [row.get(key) for key in (*PHASES, "confirmed_ms")]
+                if any(type(t) is not int or t < 0 for t in times):
+                    raise ValueError(f"{path}: missing or invalid phase timing")
+                install, apply, ack, replicas, confirmed = times
+                if not (install <= apply <= ack <= confirmed and replicas <= confirmed):
+                    raise ValueError(f"{path}: inconsistent phase timing")
             receipts.append(row)
         elif kind == "traffic":
             if (revision < 2 or row["revision"] != revision or len(traffic) != revision - 2
@@ -98,6 +109,10 @@ def validate(path, seconds):
     if (bool(start["crash_interval"]) != bool(changes) or end["crashes"] != len(changes)
             or sorted({x["recovered"] for x in changes}) != end["rotated"]):
         raise ValueError(f"{path}: inconsistent crash or rotation record")
+    expected = start.get("first_takeover")
+    if expected is not None and (expected not in ("b", "c") or not changes
+                                 or changes[0]["recovered"] != "a" or changes[0]["leader"] != expected):
+        raise ValueError(f"{path}: unexpected first takeover")
     timeline = [start, *receipts, end]
     gap = max(b["seconds"] - a["seconds"] for a, b in zip(timeline, timeline[1:]))
     # Bound missing evidence even if the timestamps and final duration agree.
@@ -116,13 +131,16 @@ def validate(path, seconds):
             raise ValueError(f"{path}: inconsistent takeover schedule")
     resources = resource_stats(receipts, changes, binary is not None)
     latencies = sorted(x["confirmed_ms"] for x in receipts)
+    p95 = math.ceil(len(receipts) * .95) - 1
+    phases = {key: sorted(row[key] for row in receipts)[p95] for key in PHASES} if timing_version else None
     return dict(profile=(start["clients"], start["period"], start["crash_interval"], start["snapshot_kib"]),
+                phase_p95_ms=phases, first_takeover=changes[0]["leader"] if changes else None,
                 binary_sha256=binary, max_receipt_gap_s=round(gap, 3),
                 sha256=hashlib.sha256(raw).hexdigest(), seconds=end["measured_seconds"], revisions=len(receipts),
                 crashes=len(changes), sync_retries=end["sync_retries"], rotated=end["rotated"],
                 slowest_resync_ms=max((x["resync_ms"] for x in changes if "resync_ms" in x), default=None),
                 slowest_takeover_ms=max((x["elapsed_ms"] for x in changes), default=0),
-                p95_confirmation_ms=latencies[math.ceil(len(receipts)*.95)-1], slowest_confirmation_ms=latencies[-1],
+                p95_confirmation_ms=latencies[p95], slowest_confirmation_ms=latencies[-1],
                 total_bytes=sum(t["verified_bytes"] for t in traffic), probes=probes, datagrams=datagrams,
                 peak_gateway_rss_kib=resources["gateway"][0]["rss_kib"]["peak"],
                 peak_gateway_fds=resources["gateway"][0]["fds"]["peak"], resources=resources)
@@ -137,6 +155,8 @@ def segments(paths, seconds, profile=None, continuous=False):
         if seconds != SEGMENT_SECONDS or len(paths) != SEGMENTS or {p.parent.name for p in paths} != expected:
             raise ValueError(f"{profile}: expected five numbered segments")
     results = [validate(path, seconds) for path in sorted(paths)]
+    if len({bool(r["phase_p95_ms"]) for r in results}) > 1:
+        raise ValueError("mixed timing formats")
     binaries = {r["binary_sha256"] for r in results}
     if len(binaries) != 1 or continuous and None in binaries:
         raise ValueError("missing or inconsistent executable identity")
@@ -171,6 +191,12 @@ if __name__ == "__main__":
         print(f"| {i} | {r['revisions']} | {r['crashes']} | {r['sync_retries']} | {r['p95_confirmation_ms']} |"
               f" {r['slowest_resync_ms'] or '–'} | {r['slowest_takeover_ms']} | {r['total_bytes']/2**30:.2f} |"
               f" {r['probes']} | {r['datagrams']} |")
+    if results[0]["phase_p95_ms"]:
+        print("\n| Segment | First takeover | Install p95 ms | Apply p95 ms | Leader ACK p95 ms | Replicas p95 ms |")
+        print("|---|---|---|---|---|---|")
+        for i, r in enumerate(results, 1):
+            values = " | ".join(str(r["phase_p95_ms"][key]) for key in PHASES)
+            print(f"| {i} | {r['first_takeover'] or '–'} | {values} |")
     print("\n| Segment | Longest receipt gap (s) | Gateway RSS KiB (first / last / peak) | Gateway FDs (first / last / peak) |")
     print("|---|---|---|---|")
     for i, r in enumerate(results, 1):

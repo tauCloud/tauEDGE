@@ -26,8 +26,9 @@ def stop(process):
 
 
 def start(stack, binary, action, config):
-    log = stack.enter_context(config.with_suffix(".log").open("a"))
-    proc = subprocess.Popen([binary, "cluster", action, "-c", config], stdout=log, stderr=log)
+    # The child keeps its own descriptor. Do not retain one per restart for a full day.
+    with config.with_suffix(".log").open("a") as log:
+        proc = subprocess.Popen([binary, "cluster", action, "-c", config], stdout=log, stderr=log)
     stack.callback(stop, proc)
     return proc
 
@@ -50,8 +51,8 @@ def wait(test, seconds=15):
     raise RuntimeError("cluster state timeout")
 
 
-def fixture(root, count):
-    ids = "abc"[:count]
+def fixture(root, count, order="abc"):
+    ids = order[:count]
     for name in ["ca", *ids, "west", "stranger"]:
         cert(root, name)
     endpoints = ports(count)

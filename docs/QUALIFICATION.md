@@ -12,12 +12,16 @@
 
 三组使用独立 Linux 运行器。除长连接外，每组持续建立短 TCP 连接并发出 UDP 请求。长流每次发送 32 KiB，收到并校验回显后再发下一块，每分钟的前三秒加压。短连接的响应标识实际源站，应用回执后必须连到新源站。报错、数据不一致、连接异常断开或无有效载荷都会使测试失败。长流保持原来连接，控制面切换不会主动重拨。echo_mib_s 是单向有效载荷，包含限速等待，不能当作峰值带宽。
 
-[GitHub 托管运行器](https://docs.github.com/en/actions/reference/limits)每个任务最长 6 小时。每种配置串行执行 5 个独立的 17280 秒片段。每段从首次应用确认后计时，重建进程和临时身份。通过 5 段表示累计 24 小时，单进程连续时长约 4 小时 48 分钟。每段上传独立的 soak-配置-序号 样本。检查常驻内存、描述符趋势时不可拼接不同进程。需要长于 6 小时的单进程验收时使用专用测试机，例如在同一进程内连续运行下面的命令。
+[GitHub 托管运行器](https://docs.github.com/en/actions/reference/limits)每个任务最长 6 小时。每种配置串行执行 5 个独立的 17280 秒片段。每段从首次应用确认后计时，重建进程和临时身份。通过 5 段表示累计 24 小时，单进程连续时长约 4 小时 48 分钟。每段上传独立的 soak-配置-序号 样本。检查常驻内存、描述符趋势时不可拼接不同进程。连续验收使用独立 Linux 主机，建议一台 Debian 13 x86_64，4 vCPU、8 GiB 内存、40 GiB SSD。所有测试流量留在回环接口。安装 Python 3.11+、Git、OpenSSL 和网关所需运行库。使用独立工作目录检出候选提交，解压同一提交的 CI 产物 `tauedge-Linux-X64` 到 `bin/`，保留清单和校验和。先短测，再在持久终端中运行全天验收。两个输出目录都必须是新目录。
 
 ```sh
-python3 -I -B scripts/soak_cluster.py --edge "$edge" --seconds 86400 --clients 16 --period 30 --crash-interval 900 > continuous.jsonl
-python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400 --profile failover --continuous
+python3 -I -B scripts/soak_candidate.py bin build/preflight --profile snapshots --smoke
+python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover
 ```
+
+[候选验收脚本](../scripts/soak_candidate.py)在启动前和结束后核对归档与 Git 提交，校验样本里的可执行文件摘要、负载、计时与接管记录。输出包含 `sample.jsonl`、`manifest.json` 和通过后生成的 `report.md`。短测使用 28 秒目标与加速切主，不计入连续验收。可分别指定 `steady`、`failover`、`snapshots`。切主配置在进程启动前把三方和分节点的中心顺序统一为 A、C、B，要求首次由 A 切至 C。普通 CI 另测 A 切至 B。保持 6 秒投票租期和 500 ms 选举间隔，重启旧主后要求下一版本在全部副本追平，检查持续连接及新连接路由。
+
+每次发布从原子替换开始计时，约每 20 ms 观测一次。分别记录目标文件安装 `install_ms`、网关应用标记 `apply_ms`、当选中心收到同版本同摘要的应用回执 `leader_ack_ms` 和三副本内容一致 `replicas_ms`。复制可能早于安装，也可能晚于回执。`confirmed_ms` 包含全部检查及路由验证。分阶段记录从 timing_version 1 开始，旧数据只展示已有字段。
 
 下载同一配置的 5 个 Actions 产物到分别命名的目录后，可用 `python3 -I -B scripts/soak_report.py soak-failover-*/sample.jsonl --seconds 17280 --profile failover` 核验每段及合计时长。缺少任一片段不能判为 24 小时通过。控制面 sync_retries 是接管期间的重试次数，业务流校验独立统计。
 
@@ -29,13 +33,13 @@ python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400 --profile 
 
 ### 分段长测记录
 
-2026-12-28 21:35 UTC 前完成的分段已逐段复核。下表每组分别来自同一运行编号，尚未合并为全天结果。共 3,391 次应用确认、91 次切主，未记录业务流错误。切主与大快照的旧样本只记录完整接管时间。三组构建均早于候选版本的提前确认优化。
+2026-12-28 23:54 UTC 前完成的分段已逐段复核。下表每组分别来自同一运行编号，周期切主已通过[独立验收](https://github.com/tauCloud/tauEDGE/actions/runs/52412097214/job/162126426242)。共 4,527 次应用确认、115 次切主，未记录业务流错误。切主与大快照的旧样本只记录完整接管时间。三组构建均早于候选版本的提前确认优化。
 
 | 运行 | 已完成 | 确认次数 | 各段确认 P95（ms） | 最长接管（ms） | 每段网关 FD 首值 → 末值 |
 | --- | ---: | ---: | --- | ---: | --- |
-| [稳态重跑](https://github.com/tauCloud/tauEDGE/actions/runs/52308238732) | 1/5 | 271 | 4121 | 无 | 20 → 20 |
-| [周期切主](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 4/5 | 2105 | 6449 / 6472 / 6343 / 5921 | 6686 | 44 → 44 |
-| [大快照](https://github.com/tauCloud/tauEDGE/actions/runs/52210953726) | 3/5 | 1015 | 7009 / 6942 / 6992 | 6741 | 76 → 76 |
+| [稳态重跑](https://github.com/tauCloud/tauEDGE/actions/runs/52308238732) | 2/5 | 542 | 4121 / 4088 | 无 | 20 → 20 |
+| [周期切主](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803) | 5/5 | 2631 | 6449 / 6472 / 6343 / 5921 / 6465 | 6686 | 44 → 44 |
+| [大快照](https://github.com/tauCloud/tauEDGE/actions/runs/52210953726) | 4/5 | 1354 | 7009 / 6942 / 6992 / 6948 | 6741 | 76 → 76 |
 
 [旧构建](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803)稳态前两段分别确认 271 和 272 版，确认 P95 为 4067 和 4073 ms。[稳态第三段](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161631519022)在第 21 次确认后遇到 `invalid lock file`。原子替换后仍打开的旧文件可能已没有目录项。Mac 上并发替换 240 KiB 快照，修复前 80 次离线查询有 29 次失败，修复后全部成功。这个问题与[早期大快照组](https://github.com/tauCloud/tauEDGE/actions/runs/52189070803/job/161389371548)的短时互斥锁竞争不同。稳态旧段不折算入新一轮。可以在[验收工作流](https://github.com/tauCloud/tauEDGE/actions/workflows/qualification.yml)按 `steady` 查看从 main 发起的新运行。
 
@@ -43,7 +47,7 @@ python3 -I -B scripts/soak_report.py continuous.jsonl --seconds 86400 --profile 
 
 [候选提交 a79b6cc 的 Linux 复测](https://github.com/tauCloud/tauEDGE/actions/runs/52382828921)和[独立样本校验](https://github.com/tauCloud/tauEDGE/actions/runs/52389239197)覆盖 75 组工况。450 次长流传输通过，21,401 次短请求均在 8 秒内完成。无主动丢包的四组链路收到 23,040/23,040 个 UDP 回显。双向各注入 2% 丢包时收到 5,719/5,760 个，缺失的 41 个均来自 Hysteria 2。两类工况的 RcvbufErrors 都为 0。此结果只覆盖该次链路测试。三进程 XTCP 退出由独立互通任务检查。
 
-另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.3.10 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
+另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.3.11 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
 
 每个方向的 netem 包数上限按链路速率、单程延迟、抖动和额外 250 ms 的满包排队预算计算。原先的 4096 包队列在 8 Mbit/s 下可额外排队 6.14 秒，已观察到多个协议的握手超时。新旧队列结果分开比较。干净回环短探针超时仍为 8 秒。受损链路在 8 秒后继续计时至 60 秒，单列 probes_over_8s，保留实际延迟样本。连接提前断开、无响应、内容错误依然失败。
 
@@ -66,6 +70,8 @@ gh workflow run qualification.yml --ref main -f profile=snapshots
 工作流调整后，可在同一分支用 `recheck: 52189070803 hysteria2` 格式的提交标题复测指定协议。数字是仍有构建产物的原始 Release 验收运行编号，也可选 links 复测五种协议、recovery 仅复测虚拟机或 all 复测两项。仅接受同仓库同分支的 push 验收产物，沿用原二进制和摘要。该入口不替换正在执行的长测。应用代码修改后需要重新构建。
 
 Linux 托管运行器的混合测试将默认接收缓冲上限和默认大小至少设为 64 MiB，结束时恢复。每轮保存缺失序号与网络命名空间内 UDP 错误增量。干净回环任何丢包仍判失败。以前使用 8 MiB 缓冲的 32 并发样本中，内核记录了 91 次接收缓冲区溢出。新的缓冲仅用于临时托管运行器，结果应与系统默认值及旧版区分。
+
+[PACE 1.3.11](https://github.com/TabNahida/PACE/releases/tag/v1.3.11) 修复了 #90 的 BBRv1 带宽估计衰减，提供 #91 的流级 `drain_to`。TIDE 在已有自适应限额的路径上使用半窗口分块，按待确认字节预留下一块空间。无限额路径保持直接写入。此次未变更默认拥塞控制器。
 
 PACE 1.3.10 后，Mac 模拟 160 ms RTT 和 100 Mbit/s、4 条 QUIC 连接、每方向 2 MiB 连跑 5 轮。直接启动 8 并发的上传中位数为 5.979 MiB/s，先跑单流再转 8 并发为 0.918 MiB/s。独立控制器测试复现 probe_bw 下的带宽估计衰减，已提交 [PACE #90](https://github.com/TabNahida/PACE/issues/90)。
 

@@ -44,6 +44,25 @@ class Evidence(unittest.TestCase):
         with self.assertRaises(ValueError):
             soak.segments([path], 17280, "failover")
 
+    def test_phases_and_first_takeover(self):
+        rows = fixture()
+        rows[0].update(timing_version=1, first_takeover="c")
+        rows[2]["leader"] = rows[4]["leader"] = "c"
+        rows[1].update(install_ms=100, apply_ms=120, leader_ack_ms=180, replicas_ms=80)
+        rows[4].update(install_ms=90, apply_ms=190, leader_ack_ms=280, replicas_ms=500)
+        path = self.root / "phases"
+        result = soak.validate(write(path, rows), 20)
+        self.assertEqual(result["first_takeover"], "c")
+        self.assertEqual(result["phase_p95_ms"], dict(install_ms=100, apply_ms=190, leader_ack_ms=280,
+                                                       replicas_ms=500))
+        for index, key, value in [(0, "first_takeover", "b"), (1, "apply_ms", 50), (4, "leader_ack_ms", None),
+                                  (4, "replicas_ms", 511), (4, "apply_ms", 290), (1, "install_ms", -1)]:
+            with self.subTest(key=key):
+                invalid = [r.copy() for r in rows]
+                invalid[index][key] = value
+                with self.assertRaises(ValueError):
+                    soak.validate(write(path, invalid), 20)
+
     def test_inconsistent_series(self):
         for index, field, value in [(0, "duration", 15), (2, "recovered", "b"), (3, "total_probes", 0),
                                     (4, "revision", 3), (5, "seconds", 10), (5, "rotated", [])]:

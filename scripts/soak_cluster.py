@@ -27,9 +27,16 @@ def sample(pid):
     return dict(rss_kib=int(rss), fds=sum(line.startswith(b"f") and line[1:].isdigit() for line in lines))
 
 
-def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
+def read_optional(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0, first_takeover=None):
     binary_sha256 = hashlib.sha256(edge.read_bytes()).hexdigest()
-    branch, target = fixture(root, 3)
+    branch, target = fixture(root, 3, "acb" if first_takeover == "c" else "abc")
     nodes = {n: root / f"{n}.toml" for n in "abc"}
     pins = {m["id"]: m["membership_pin"] for m in map(json.loads, check(edge, branch, "members").splitlines())}
     for n in nodes:
@@ -58,27 +65,53 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
         return result
 
     def publish(leader):
-        nonlocal revision
+        nonlocal revision, gateway
         revision += 1
         port, extra = load.config(revision) if load else (8000 + revision % 1000, "")
         text = snapshot(revision, port).replace(":18080", f":{public}") + extra
         if snapshot_kib:
             text = text.ljust(1024 * snapshot_kib, " ")[:-1] + "\n"
         src = nodes[leader].with_suffix(".snapshot")
-        stamp = time.monotonic()
+        payload = text.encode()
+        digest = hashlib.sha256(payload).hexdigest()
+        marker = target.with_name(target.name + ".applied")
+        receipt = src.with_suffix(".snapshot.receipt")
+        replicas = [path.with_suffix(".snapshot.replica") for path in nodes.values()]
         tmp = src.with_suffix(".new")
-        tmp.write_text(text)
+        tmp.write_bytes(payload)
+        stamp = time.monotonic()
         tmp.replace(src)
-        wait(lambda: target.exists() and target.read_text() == text, 25)
-        installed = time.monotonic()
-        try:
-            wait(lambda: all(p.exists() and p.read_text() == text for p in
-                             (nodes[n].with_suffix(".snapshot.replica") for n in nodes)), 20)
-        except RuntimeError:
-            for n, path in nodes.items():
-                print(n, servers[n].poll(), status(edge, path), path.with_suffix(".log").read_text()[-450:], file=sys.stderr)
-            raise
-        return stamp, installed
+        timings = {}
+
+        def elapsed():
+            return round(1000 * (time.monotonic() - stamp))
+
+        # Observe all files in one pass. Replication can complete before or after
+        # application. Do not wait on a lagging former leader to measure the ACK.
+        while time.monotonic() - stamp < 45:
+            if "install_ms" not in timings and read_optional(target) == payload:
+                timings["install_ms"] = elapsed()
+                if gateway is None:
+                    gateway = subprocess.Popen([edge, "run", "-c", target], stdout=sys.stderr)
+                    stack.callback(stop, gateway)
+            if "install_ms" in timings and "apply_ms" not in timings and read_optional(marker) == digest.encode():
+                timings["apply_ms"] = elapsed()
+            if "apply_ms" in timings and "leader_ack_ms" not in timings:
+                raw = read_optional(receipt)
+                if raw:
+                    ack = json.loads(raw)
+                    if ack["revision"] == revision and ack["hash"] == digest and ack["applied"]:
+                        timings["leader_ack_ms"] = elapsed()
+            if "replicas_ms" not in timings and all(read_optional(p) == payload for p in replicas):
+                timings["replicas_ms"] = elapsed()
+            if "leader_ack_ms" in timings and "replicas_ms" in timings:
+                if any(read_optional(p) != payload for p in replicas):
+                    raise RuntimeError(f"replica regressed after convergence at revision {revision}")
+                return stamp, timings
+            time.sleep(.02)
+        for n, path in nodes.items():
+            print(n, servers[n].poll(), status(edge, path), path.with_suffix(".log").read_text()[-450:], file=sys.stderr)
+        raise RuntimeError(f"revision {revision} failed to converge: {timings}")
 
     with ExitStack() as stack:
         load = Traffic(stack, clients) if clients else None
@@ -88,12 +121,12 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
         wait(lambda: any(f"active {n}" in nodes[n].with_suffix(".log").read_text() for n in nodes), 25)
         leader = next(n for n in nodes if f"active {n}" in nodes[n].with_suffix(".log").read_text())
         watcher = start(stack, edge, "watch", branch)
-        stamp, installed = publish(leader)
-        gateway = subprocess.Popen([edge, "run", "-c", target], stdout=sys.stderr)
-        stack.callback(stop, gateway)
+        gateway = None
         next_crash = 0 if crash_interval else float("inf")
         started = None
         while True:
+            stamp, timings = publish(leader)
+
             def confirmed():
                 for config in (branch, nodes[leader]):
                     report = status(edge, config)
@@ -111,11 +144,12 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
             if started is None:
                 started = time.monotonic()
                 emit("started", duration=seconds, period=period, crash_interval=crash_interval,
-                     snapshot_kib=snapshot_kib, clients=clients, binary_sha256=binary_sha256)
+                     snapshot_kib=snapshot_kib, clients=clients, binary_sha256=binary_sha256,
+                     timing_version=1, first_takeover=first_takeover)
             processes = {**servers, "watch": watcher, "gateway": gateway}
             if any(p.poll() is not None for p in processes.values()):
                 raise RuntimeError("unexpected process exit")
-            emit("applied", leader=leader, install_ms=round(1000*(installed-stamp)),
+            emit("applied", leader=leader, **timings,
                  confirmed_ms=round(1000*(time.monotonic()-stamp)),
                  processes={n: dict(pid=p.pid, **sample(p.pid)) for n, p in processes.items()})
             now = time.monotonic()
@@ -131,6 +165,8 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
                 leader = check(edge, branch).split()[-1]
                 if leader == old or status(edge, branch)["revision"] != revision:
                     raise RuntimeError("takeover did not preserve the active revision")
+                if crashes == 1 and first_takeover and (old, leader) != ("a", first_takeover):
+                    raise RuntimeError(f"expected a -> {first_takeover}, observed {old} -> {leader}")
                 path = nodes[old]
                 if old not in rotated:
                     text = path.read_text().replace(f'certificate = "{old}.pem"\nkey = "{old}.key"',
@@ -147,7 +183,6 @@ def run(edge, root, seconds, period, crash_interval, snapshot_kib=0, clients=0):
                 next_crash = time.monotonic() + crash_interval
             else:
                 time.sleep(min(period, max(0, seconds - (now-started))))
-            stamp, installed = publish(leader)
         if load:
             load.close()
             if load.errors:
@@ -165,7 +200,10 @@ if __name__ == "__main__":
     parser.add_argument("--crash-interval", type=int, default=3600, help="0 disables forced crashes")
     parser.add_argument("--snapshot-kib", type=int, default=0, help="0 uses the original unpadded snapshot")
     parser.add_argument("--clients", type=int, default=0, help="persistent TCP streams plus TCP and UDP probes")
+    parser.add_argument("--first-takeover", choices=("b", "c"), help="require A to hand over to this center")
     args = parser.parse_args()
+    if args.first_takeover and not (args.crash_interval and args.clients):
+        parser.error("a required takeover needs forced crashes and traffic")
     if not 0 <= args.clients <= 64 or (args.clients and not args.seconds and not args.crash_interval):
         parser.error("use 0..64 clients with a positive duration or a crash")
     if not 0 <= args.seconds <= 172800 or args.period < 1 or args.crash_interval < 0 or not 0 <= args.snapshot_kib <= 256:
@@ -176,4 +214,5 @@ if __name__ == "__main__":
 
     signal.signal(signal.SIGTERM, terminate)
     with tempfile.TemporaryDirectory() as directory:
-        run(args.edge.resolve(), Path(directory), args.seconds, args.period, args.crash_interval, args.snapshot_kib, args.clients)
+        run(args.edge.resolve(), Path(directory), args.seconds, args.period, args.crash_interval, args.snapshot_kib,
+            args.clients, args.first_takeover)

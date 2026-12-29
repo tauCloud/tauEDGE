@@ -1,5 +1,5 @@
 {
-  "tauRepo": "d4f70840088e32777a25ac3055f47b0371a45ca7",
+  "tauRepo": "1d1610c27e4be5aee8ed551e1305441298fe0aee",
   "components": {
     "tau_tun": {
       "repo": "tauFIN",
@@ -12,34 +12,34 @@
     },
     "tau_tide": {
       "repo": "tauTIDE",
-      "revision": "6cacdb3b6c6e45e1e3a1002f4406889ad12cf0e2",
+      "revision": "af51623279b2852cd57ee610c4c965256afe86f3",
       "license": "GPL-3.0-only",
       "notices": [
         "LICENSE",
         "LICENSING.md",
         "PORT-LINKING-LICENSE.md"
       ],
-      "sha256": "7bfc28234564a428c70993f0da17178f825d2eb08b857621bdb678f1070809b1"
+      "sha256": "1e6050829d3fb86b0080102c4e2ad221fbde64de430e46e778958d013afc5fb2"
     },
     "tau_port": {
       "repo": "tauPORT",
-      "revision": "c14801856b959df7aea04576836730e7a4d12f8b",
+      "revision": "e4777206e0cd75eef7d0b1e25465e2861bc94d5c",
       "license": "Apache-2.0",
       "notices": [
         "LICENSE",
         "NOTICE"
       ],
-      "sha256": "b5c68c3b40e29e8fa6a65ac8ef73018149d36d46e31063d51044b46ce38a3534"
+      "sha256": "60a1dee272401781a3fb42490d32961374947b67432f233a874614f65e93059b"
     },
     "tau_wave": {
       "repo": "tauWAVE",
-      "revision": "29e0ce29e36ce403bfcdebe883198650086dc720",
+      "revision": "176f3c9214e306eeea5ba757ffcd3bc10ac512e3",
       "license": "AGPL-3.0-only",
       "notices": [
         "LICENSE",
         "LICENSING.md"
       ],
-      "sha256": "6f3a88dbc8d873513727e57bb41a891d97180f4b0601d48c02bfe256a0ec9227"
+      "sha256": "9ca754e529041ac7b13a0e778d8c37365c85798211935c37e3c87f4566243dba"
     }
   }
 }
