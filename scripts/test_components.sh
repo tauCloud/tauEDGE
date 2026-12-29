@@ -41,6 +41,7 @@ if [[ -n "${TAU_TIDE_GATEWAY:-}" ]]; then
     python3 -I -B scripts/e2e_cluster.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
     python3 -I -B scripts/e2e_deploy.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY"
     python3 -I -B scripts/e2e_gateway_tide.py --edge "$edge" --tide "$TAU_TIDE_GATEWAY" --wave "$root/wave"
+    python3 -I -B scripts/e2e_reality_trace.py --edge "$TAU_TIDE_GATEWAY" --wave "$root/wave"
     python3 -I -B scripts/bench_udp_burst.py --check-pools --edge "$TAU_TIDE_GATEWAY" --wave "$root/wave"
     if [[ -n "${TAU_NETEM_RESULT:-}" ]]; then
         bash scripts/ci_netem.sh --edge "$TAU_TIDE_GATEWAY" --wave "$root/wave" \

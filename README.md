@@ -6,7 +6,7 @@ any listener outside a private test environment. Native OS IKEv2 client compatib
 
 tauEDGE is a distributed edge gateway and content server. A node can serve its own site, forward TCP and
 UDP traffic and publish selected services from authenticated peers. Use standalone [WAVE](https://github.com/tauCloud/tauWAVE) for proxy and VPN access and [PORT](https://github.com/tauCloud/tauPORT) for reverse tunnels.
-Built with C++23, xmake and [PACE 1.4.0](https://github.com/TabNahida/PACE/releases/tag/v1.4.0).
+Built with C++23, xmake and [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1).
 
 **Independent services.** The desktop downloads and the default source build run the gateway.
 Use `tauedge --features` to inspect a binary. A standard build prints `tauedge gateway`. Use

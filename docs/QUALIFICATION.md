@@ -47,7 +47,7 @@ python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover
 
 [候选提交 a79b6cc 的 Linux 复测](https://github.com/tauCloud/tauEDGE/actions/runs/52382828921)和[独立样本校验](https://github.com/tauCloud/tauEDGE/actions/runs/52389239197)覆盖 75 组工况。450 次长流传输通过，21,401 次短请求均在 8 秒内完成。无主动丢包的四组链路收到 23,040/23,040 个 UDP 回显。双向各注入 2% 丢包时收到 5,719/5,760 个，缺失的 41 个均来自 Hysteria 2。两类工况的 RcvbufErrors 都为 0。此结果只覆盖该次链路测试。三进程 XTCP 退出由独立互通任务检查。
 
-另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.4.0 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
+另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.4.1 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
 
 每个方向的 netem 包数上限按链路速率、单程延迟、抖动和额外 250 ms 的满包排队预算计算。原先的 4096 包队列在 8 Mbit/s 下可额外排队 6.14 秒，已观察到多个协议的握手超时。新旧队列结果分开比较。干净回环短探针超时仍为 8 秒。受损链路在 8 秒后继续计时至 60 秒，单列 probes_over_8s，保留实际延迟样本。连接提前断开、无响应、内容错误依然失败。
 
@@ -107,6 +107,17 @@ python3 -I -B scripts/netem_report.py samples/release-netem-*/samples.jsonl
 python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hysteria2 \
   --cases weak --clients 8 32 --quic-connections 4 --probes --mib 16 --runs 1
 ```
+
+## REALITY 短连接诊断
+
+Linux 混合负载在每轮每个方向保留首个成功探针的 `first_probe`。短连接失败时，`release-netem-reality-all/samples.jsonl` 的 `probe_error` 行包含工况、方向、轮次、探针序号和 `diagnostic`。首次预热失败标记为 `mode=warmup`。失败仍会终止该工况，不重试，不更改连接期限。
+
+- `probe` 记录驱动到本机网关的连接、发送、接收或校验阶段，本地端口、耗时和系统错误码。实际耗时用微秒，配置期限用毫秒。
+- `edge` 通过本次探针的端口关联 EDGE 会话，分别记录连接到对端的 TCP、TLS 握手和提交 VLESS 请求的耗时。未进入的阶段用 -1 表示。默认 10 秒出站期限覆盖 TCP 和 TLS。成功提交请求不保证后续转发成功。若驱动先超时，`pending` 只代表最后一次进度，耗时截至该阶段开始。失败时 `tcp_failure` 按会话号区分建连和转发错误。
+- 本机直连时，将 EDGE 的 `local_port` 对应到 WAVE 的 `peer_port`。端口 0 表示未知。WAVE 记录握手结果和请求或转发失败。缺少匹配日志不能证明对端未收到连接。日志只在本次探针的窗口内关联，找不到唯一会话时记录 `join` 状态。
+- Linux 的 `namespace_tcp` 是探针期间整个隔离网络内的计数增量，包括并发的长流。仅凭 `TCPAbortOnClose` 或探针收到的连接重置无法确定握手失败原因。
+
+两端的 debug 日志只在 REALITY 诊断时临时采集。样本只提取指定字段，不保留原始日志、密钥、用户标识或负载。可运行 `python3 -I -B scripts/e2e_reality_trace.py --edge /path/to/tauedge --wave /path/to/tauwave` 验证成功握手、TCP 拒连、TLS 超时及探针提前超时。
 
 ## AnyTLS 弱网回显
 

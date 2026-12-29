@@ -1,7 +1,7 @@
 # tauEDGE 项目规划（v7）
 
 > tauEDGE 既是分布式边缘网关引擎，也可以承担源站、内容分发和虚拟网络互联。单节点可独立部署，多节点通过明确授权共享部分服务。
-> C++23 · xmake · PACE 1.4.0 · glaze · AGPLv3 + 独立商业授权。
+> C++23 · xmake · PACE 1.4.1 · glaze · AGPLv3 + 独立商业授权。
 
 **当前主线是节点间按需共享服务和数据。** [边缘分发](DISTRIBUTION.md)与 [VNet 互联](NETWORKS.md#跨节点互联)共用部署原则，各自独立授权。 已有精简构建、TCP/UDP、上游组、HTTP 与 TLS 发布。[后端托管与计量](CONTROL.md)、[本机管理](MANAGEMENT.md)、[原生反向隧道](TUNNEL.md)、[frp 双向互通](FRP.md)和实验性 [WireGuard 账号网](WIREGUARD.md)均有可运行的验收测试。各阶段状态见 [§14](#14-里程碑)。
 
@@ -44,7 +44,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 
 ---
 
-## 2. PACE 能力核对（1.4.0）
+## 2. PACE 能力核对（1.4.1）
 
 ### 2.1 已提 issue 的状态
 
@@ -88,9 +88,9 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 | 原生 DNS：DoT/DoH/DoQ、HTTPS/SVCB 记录 | 上游解析 |
 | `relay`、`channel`、`snapshot`、`on`、`shard_for`、`file_watch`、信号、`wait_handle`、TUN fd 就绪、socket 选项 | 转发热路径、热替换、TUN、防路由回环 |
 
-### 2.3 PACE 1.4.0 与节点的分工
+### 2.3 PACE 1.4.1 与节点的分工
 
-- [PACE 1.4.0](https://github.com/TabNahida/PACE/releases/tag/v1.4.0) 可读取已经验证的 TLS 客户端证书并计算 SPKI SHA-256。EDGE 用它执行站点读取授权。直接 HTTP/1.1 反代增加响应头编辑与完成统计，受应用选路约束的动态路由仍需单独校验，不能为了加速绕过逐请求授权。
+- [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1) 可读取已经验证的 TLS 客户端证书并计算 SPKI SHA-256。EDGE 用它执行站点读取授权。直接 HTTP/1.1 反代增加响应头编辑与完成统计，受应用选路约束的动态路由仍需单独校验，不能为了加速绕过逐请求授权。
 - TCP 和 UDP 已可使用 `socket_options.interface_index`。EDGE 与 WAVE 已去掉 Darwin、Windows 双栈 UDP 的额外网卡选项，双地址族绑定和重置交给 PACE，见 [#83](https://github.com/TabNahida/PACE/issues/83)。
 - 网关用 `pace::net::ip_address`、`ip_prefix` 和 `host_port` 解析文本、保留 CIDR 主机位和处理映射地址，见 [#84](https://github.com/TabNahida/PACE/issues/84)。DNS 与可选协议的二进制地址使用 PACE 的 `ip_address::from_bytes()`，见 [#86](https://github.com/TabNahida/PACE/issues/86)。
 - 本机服务可用 [PACE Unix 套接字与双向 UID 校验](MESH.md#本机-unix-套接字)，见 [#85](https://github.com/TabNahida/PACE/issues/85)。站点权限、服务目录和配置分发协议由 EDGE 维护。
@@ -758,5 +758,5 @@ M39 已通过三中心全量换钥与旧信任退役、写满恢复、重新入�
 3. **uTLS 指纹保真度**：需要持续维护，并定期对比真实浏览器的抓包。
 4. **IKEv2 自研**：各系统客户端行为差异大，要靠大量真机互通测试。
 5. **工具链门槛**：glaze 只跟进最新编译器，加上 C++23，可能卡住 Android NDK、FreeBSD 或老发行版。跟踪最低工具链 CI，必要时单独替换 edge 的配置解析库。
-6. **PACE 版本**。EDGE 使用 tauRepo 的 1.4.0，各组件源码按完整 Git 提交独立固定。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
+6. **PACE 版本**。EDGE 使用 tauRepo 的 1.4.1，各组件源码按完整 Git 提交独立固定。[PACE #72](https://github.com/TabNahida/PACE/issues/72) 已修复 MSVC 14.52 的 C4737，Windows CI 使用默认工具集，保留 C++23 和 `/MD`。升级时对照发行说明，并分别运行协议回环和外部对端矩阵。
 7. **范围大**：按里程碑推进，P2 协议按需求驱动。

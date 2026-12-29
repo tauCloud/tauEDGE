@@ -9,9 +9,9 @@ option("components", {default = "gateway", values = {"gateway", "all"}, showmenu
                       description = "Stage the gateway or all optional services and SDKs"})
 if get_config("components") == "all" then
     add_requires("taufin d70aa094fdcb4401d7f848c3ceaffc6a7a54f060", {configs = {source_only = true}})
-    add_requires("tautide eaac020398877ebaebfc5e831aafce65f98e677e")
-    add_requires("tauport 8b59e72f06004dad3db3d1494e1d7454f514b4fa")
-    add_requires("tauwave a72a3551ddba1d4d3f545da103050feae5622b64")
+    add_requires("tautide a0a5ec3aefb171a6cbf5aaae0a44c412e92a9c6d")
+    add_requires("tauport cebc863fae020e52a4268f6027424c7d189786b3")
+    add_requires("tauwave 58d089dba40e699011e1a5a6b2cf31a23da30c47")
 end
 
 target("components")

@@ -35,7 +35,11 @@ public:
 
 private:
     pace::task<std::unique_ptr<stream>> transport(session_meta hop);
-    pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> outer(session_meta hop);
+    struct dial_trace;
+    pace::task<std::unique_ptr<tau::proxy::vless::xtls_connection>> outer(
+        session_meta hop,
+        dial_trace* trace = nullptr
+    );
 
     std::string tag_;
     vless_options options_;

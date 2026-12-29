@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bench_netem as netem
+from reality_trace import ProbeTrace
 import netem_report as links
 import soak_report as soak
 import check_components as components
@@ -127,6 +128,31 @@ class Evidence(unittest.TestCase):
         del rows[0]["binary_sha256"]
         with self.assertRaisesRegex(ValueError, "executable identity"):
             soak.segments([write(path, rows)], 86400, "steady", continuous=True)
+
+    def test_reality_log_isolation(self):
+        paths = {k: self.root / k for k in ("edge", "wave")}
+        edge = ("DEBUG reality_dial session=72 client_port=40101 local_port=40202 phase=tls result=timeout "
+                "category=generic code=110 timeout_ms=10000 tcp_us=1000 tls_us=9999000 request_us=-1 elapsed_us=10000000\n")
+        wave = "DEBUG reality_accept peer_port=40202 phase=tls result=error elapsed_us=9000 code=54\n"
+        paths["edge"].write_text(edge)
+        paths["wave"].write_text(wave)
+        trace = ProbeTrace(paths)
+        trace.probe.update(local_port=40101)
+        self.assertEqual(trace.result()["join"], "unmatched")
+        with paths["edge"].open("a") as out:
+            out.write(edge.replace("result=timeout", "result=pending"))
+        self.assertEqual(trace.result()["edge"]["result"], "pending")
+        with paths["edge"].open("a") as out:
+            out.write(edge.replace("40101", "50000") + "private_key=hidden\n" + edge)
+        with paths["wave"].open("a") as out:
+            out.write(wave.replace("40202", "50000") + wave + "user=hidden\n")
+        result = trace.result()
+        self.assertEqual(result["edge"]["session"], 72)
+        self.assertEqual([r["peer_port"] for r in result["wave"]], [40202])
+        self.assertNotIn("hidden", json.dumps(result))
+        with paths["edge"].open("a") as out:
+            out.write(edge)
+        self.assertEqual(trace.result()["join"], "ambiguous")
 
     def test_udp_deadline(self):
         trace = netem.EchoTrace()

@@ -50,11 +50,11 @@ def free_port(udp=False):
 
 
 @contextmanager
-def run(binary, config):
+def run(binary, config, *, diagnostic_log=None):
     with tempfile.TemporaryDirectory(prefix="edge-download-") as directory:
         path = Path(directory) / ("node.json" if isinstance(config, dict) else "node.toml")
         path.write_text(json.dumps(config) if isinstance(config, dict) else config)
-        with tempfile.TemporaryFile() as log:
+        with (diagnostic_log.open("w+b") if diagnostic_log else tempfile.TemporaryFile()) as log:
             proc = subprocess.Popen([binary, "run", "-c", path], stdout=log, stderr=log)
             try:
                 time.sleep(0.4)
@@ -62,8 +62,9 @@ def run(binary, config):
                     raise RuntimeError(f"{binary} stopped during startup")
                 yield proc
             except Exception:
-                log.seek(0)
-                print(log.read().decode(errors="replace")[-1600:], file=sys.stderr)
+                if diagnostic_log is None:
+                    log.seek(0)
+                    print(log.read().decode(errors="replace")[-1600:], file=sys.stderr)
                 raise
             finally:
                 running = proc.poll() is None

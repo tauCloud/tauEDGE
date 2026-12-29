@@ -97,13 +97,36 @@ def origin(observe_udp=None):
             udp.shutdown()
 
 
-def ping(port, timeout=8):
+def ping(port, timeout=8, trace=None):
     begin = clock()
-    with socket.create_connection((HOST, port), timeout=timeout) as sock:
-        sock.sendall(b"P")
-        if exact(sock, 1) != b"!":
-            raise RuntimeError("invalid probe")
-        return (clock() - begin) * 1000
+    phase = "connect"
+    with socket.socket() as sock:
+        sock.settimeout(timeout)
+        try:
+            sock.connect((HOST, port))
+            if trace is not None:
+                trace.update(local_port=sock.getsockname()[1], connect_us=round((clock()-begin)*1e6))
+            phase = "send"
+            sock.sendall(b"P")
+            phase = "receive"
+            reply = exact(sock, 1)
+            phase = "validate"
+            if reply != b"!":
+                raise RuntimeError("invalid probe")
+            phase = "complete"
+            return (clock() - begin) * 1000
+        except (OSError, RuntimeError) as exc:
+            if trace is not None:
+                if "local_port" not in trace:
+                    try:
+                        trace["local_port"] = sock.getsockname()[1]
+                    except OSError:
+                        trace["local_port"] = 0
+                trace.update(errno=getattr(exc, "errno", None), error_type=type(exc).__name__)
+            raise
+        finally:
+            if trace is not None:
+                trace.update(phase=phase, elapsed_us=round((clock()-begin)*1e6), timeout_ms=round(timeout*1000))
 
 
 def datagrams(port, samples):
@@ -165,13 +188,15 @@ def metrics(values):
 
 
 @contextmanager
-def gateway(args, root, profile, endpoints, observe=None, management=None):
+def gateway(args, root, profile, endpoints, observe=None, management=None, logs=None):
     if profile == "raw":
         yield endpoints
         return
     with ExitStack() as stack:
         tcp, udp, proxy = ports(3)
         conf = '[node]\nid = "bench"\nservices = ["gateway"]\n[log]\nlevel = "error"\n'
+        if logs:
+            conf = conf.replace('level = "error"', 'level = "debug"')
         if management:
             conf += management
         for kind, bind, dest in zip(("tcp", "udp"), (tcp, udp), endpoints):
@@ -183,9 +208,12 @@ target = "{HOST}:{dest}"
 '''
         if profile != "direct":
             relay = stack.enter_context(peer(args.wave, root, profile, proxy))
-            wave = stack.enter_context(run(args.wave, relay.server.read_text()))
+            server = relay.server.read_text()
+            if logs:
+                server += '\n[log]\nlevel = "debug"\n'
+            wave = stack.enter_context(run(args.wave, server, diagnostic_log=logs and logs["wave"]))
             conf += relay.outbound
-        edge = stack.enter_context(run(args.edge, conf))
+        edge = stack.enter_context(run(args.edge, conf, diagnostic_log=logs and logs["edge"]))
         if observe:
             observe(edge, wave if profile != "direct" else None, proxy)
         yield tcp, udp

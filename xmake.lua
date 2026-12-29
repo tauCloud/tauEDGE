@@ -44,7 +44,7 @@ local checkout = os.getenv("TAUCLOUD_LOCAL")
 local registry = checkout and path.join(checkout, "tauRepo") or os.getenv("TAUCLOUD_REGISTRY")
 add_repositories(registry and ("tau-local " .. registry)
                           or "tau-repo https://github.com/tauCloud/tauRepo.git")
-add_requires("pace 1.4.0", {configs = {
+add_requires("pace 1.4.1", {configs = {
     -- Optimize across QUIC transport and runtime boundaries on desktop macOS.
     lto = is_plat("macosx") and is_mode("release") or nil,
     cxxstandard = "cxx23", -- Match set_languages above. The PACE package defaults to cxx20.

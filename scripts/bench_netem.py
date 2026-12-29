@@ -19,6 +19,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_gateway import HOST, PROFILES, bulk, emit, gateway, metrics, origin, ping
 from soak_cluster import sample
+from reality_trace import ProbeTrace
 from e2e_components import ports
 from e2e_management import Management, TOKEN, READ_ONLY_TOKEN
 sys.path.pop(0)
@@ -184,25 +185,40 @@ def measure(args, root, profile, endpoints, case, trace):
         reader.write_bytes(READ_ONLY_TOKEN)
         config = (f'[management]\nlisten = "{HOST}:{port}"\n'
                   f'token_file = "{admin}"\nread_only_token_file = "{reader}"\n')
-    with gateway(args, root, profile, endpoints, observe, config) as (tcp, udp), link(case, selectors):
-        first = ping(tcp)
+    logs = {name: root / (name + ".log") for name in ("edge", "wave")} if profile == "reality" else None
+
+    def probe(timeout, context, capture=False):
+        trace = ProbeTrace(logs) if logs else None
+        try:
+            elapsed = ping(tcp, timeout, trace.probe if trace else None)
+        except (OSError, RuntimeError) as exc:
+            emit(profile=profile, case=case, **context, probe_error=str(exc),
+                 cumulative_queues=counters() if case != "clean" else {},
+                 **({"diagnostic": trace.result(failed=True)} if trace else {}))
+            raise
+        return elapsed, trace.result() if trace and capture else None
+
+    with gateway(args, root, profile, endpoints, observe, config, logs) as (tcp, udp), link(case, selectors):
+        first, _ = probe(8, dict(mode="warmup"))
         for clients in args.clients:
             short, up, down, loads = [], [], [], []
             with ThreadPoolExecutor(2) as pool:
-                for _ in range(args.runs):
+                for run_index in range(1, args.runs + 1):
                     for mode, values in [(b"D", down), (b"U", up)]:
                         initial = udp_metrics(api)
                         before = udp_counters()
                         timing = {}
                         stream = pool.submit(bulk, tcp, clients, args.mib, mode, timing)
                         datagrams = pool.submit(udp_load, udp, args.datagrams, trace)
+                        diagnostic = None
+                        probe_index = 0
                         while True:
-                            try:
-                                short.append(ping(tcp, timeout=8 if case == 'clean' else 60))
-                            except (OSError, RuntimeError) as exc:
-                                emit(profile=profile, case=case, mode=mode.decode(), clients=clients,
-                                     probe_error=str(exc), cumulative_queues=counters() if case != "clean" else {})
-                                raise
+                            probe_index += 1
+                            context = dict(mode=mode.decode(), clients=clients, run=run_index, probe_index=probe_index)
+                            elapsed, detail = probe(8 if case == "clean" else 60, context, probe_index == 1)
+                            short.append(elapsed)
+                            if detail:
+                                diagnostic = detail
                             loads.append({k: sample(p.pid) for k, p in procs.items()})
                             if stream.done():
                                 break
@@ -212,7 +228,8 @@ def measure(args, root, profile, endpoints, case, trace):
                         errors = {k: v-before[k] for k, v in udp_counters().items()}
                         counts = {k: v-initial[k] for k, v in udp_metrics(api).items()}
                         emit(profile=profile, case=case, clients=clients, mode=mode.decode(),
-                             udp=udp_stats, kernel_udp_errors=errors, gateway_udp=counts, **timing)
+                             udp=udp_stats, kernel_udp_errors=errors, gateway_udp=counts, run=run_index, **timing,
+                             **({"first_probe": diagnostic} if diagnostic else {}))
                         if udp_stats["sent"] != args.datagrams:
                             raise RuntimeError("driver missed the UDP send deadline")
                         if not udp_stats["on_time"] or case == "clean" and udp_stats["on_time"] != args.datagrams:

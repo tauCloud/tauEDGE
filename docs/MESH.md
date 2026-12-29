@@ -125,7 +125,7 @@ tauedge mesh monitor -c west/adapter.toml --route home
 
 ## 本机 Unix 套接字
 
-在 Linux、macOS 或 FreeBSD 上，可选用 PACE 1.4.0 的 `pace::local` 控制通道。本机服务使用系统 UID 作为身份。跨节点连接仍须配置双向 TLS。Windows 或同一个系统账号下需要不同服务身份时，使用前面的独立证书配置。
+在 Linux、macOS 或 FreeBSD 上，可选用 PACE 1.4.1 的 `pace::local` 控制通道。本机服务使用系统 UID 作为身份。跨节点连接仍须配置双向 TLS。Windows 或同一个系统账号下需要不同服务身份时，使用前面的独立证书配置。
 
 以 west 为例，在节点配置中添加下表，递增节点 `revision`，并将原有 `[[service]]` 中的 `pins` 替换成 `uid = 501`。把示例值改成适配器进程的实际 UID，不能同时保留 `pins`。一个 UID 只能对应一个服务，拥有该 UID 的所有本机进程均具有相同权限。其他服务仍可独立选用证书。
 

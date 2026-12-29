@@ -94,6 +94,15 @@ void log_failure(const session_meta& session, std::string_view what, std::except
     }
     catch (const std::system_error& error)
     {
+        if (session.transport == network::tcp)
+        {
+            log::debug(
+                "tcp_failure session={} phase={} code={}",
+                session.id,
+                what == "connect failed" ? "connect" : "relay",
+                error.code().value()
+            );
+        }
         if (detail::is_cancellation(error.code()))
         {
             log::debug(
