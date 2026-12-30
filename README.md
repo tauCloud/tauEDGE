@@ -1,48 +1,49 @@
 # tauEDGE
 
-English · [简体中文](README.zh-CN.md)　|　[Start the tutorial](docs/tutorial/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Documentation](docs/README.md)
+English · [简体中文](README.zh-CN.md)　|　[Tutorial](docs/tutorial/README.md) · [Technical reference](docs/reference/README.md) · [Architecture](docs/ARCHITECTURE.md) · [All docs](docs/README.md)
 
-tauEDGE serves websites, proxies HTTP requests and forwards TCP streams and UDP datagrams. Start with a single `tauedge` process. Add a configuration center when multiple sites need coordinated updates.
+**tauEDGE is an integrated gateway for websites, APIs and proxy traffic, with native configuration clustering.** It can play the familiar NGINX role in front of an application, serving files, terminating HTTPS and routing requests by host and path. The same gateway can forward TCP and UDP for other protocols while it serves the site.
 
-> **Development branch** · [Beta 1 candidate](docs/releases/beta1-candidate.md). Configuration and APIs may change. Check `tauedge --features` against your [build profile](docs/COMPONENTS.md) before upgrading.
+Imagine running a public website and a proxy service at several locations. You need to decide which process receives each connection, who holds the credentials, and how to change the backends without editing every gateway by hand.
 
-**New to gateways?** [Trace an order lookup](docs/tutorial/01-site.md) from a browser click to the backend. See why a working homepage can still have a broken search button.
+[Explore what EDGE can do →](docs/tutorial/README.md)　·　[Try a working site →](docs/tutorial/01-site.md)
 
-## Serve your first HTTPS page
+## One port number for a website and two proxy protocols
 
-From the repository root, use an installed gateway on `PATH`. If you need a binary, [build the default gateway](docs/tutorial/build.md#build-a-gateway-from-source) with Xmake 3, C++23 and [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1).
+![EDGE uses SNI for HTTPS and AnyTLS on TCP. WAVE separates HTTP/3 from Hysteria 2 on UDP.](docs/diagrams/shared.svg)
+
+On **TCP 18443**, EDGE reads the name in the TLS handshake. Website connections go to its HTTPS listener. AnyTLS connections pass through to tauWAVE for authentication. On **UDP 18443**, EDGE forwards datagrams to WAVE. WAVE handles QUIC, accepts Hysteria 2 and sends ordinary web requests back to EDGE. [Follow all five paths](docs/tutorial/shared.md).
+
+A standalone site can terminate HTTP/3 on EDGE itself. You only need WAVE here because the UDP port also serves Hysteria 2.
+
+## What runs where?
+
+| Need | Component and behavior | Reference |
+|---|---|---|
+| Publish a site or API | EDGE serves files, streams responses, handles HTTP/1.1, HTTP/2, HTTP/3, WebSocket and gRPC. | [Web listeners](docs/reference/web.md) |
+| Forward connections | EDGE routes by TLS SNI or relays TCP streams and UDP datagrams to fixed destinations or pools. The endpoint can speak a proxy or VPN protocol. | [Forwarding and pools](docs/reference/forwarding.md) |
+| Select a network path | Match sessions against policy, choose a direct or grouped outbound, resolve names, or use an existing Linux VPN interface. | [Routing and DNS](docs/reference/routing.md) |
+| Dial a proxy from EDGE | Build with TIDE for AnyTLS, VLESS including Vision and REALITY, or Hysteria 2 clients. | [Choose a build](docs/COMPONENTS.md) |
+| Coordinate gateways | Native centers replicate configuration, elect a leader and track application receipts for staged rollouts. | [Cluster](docs/reference/cluster.md) |
+| Find a private origin | Native mesh shares authorized services and objects. A separate tauPORT tunnel can reach an origin that only dials out. | [Mesh](docs/reference/mesh.md) · [Tunnels](docs/TUNNEL.md) |
+| Operate a deployment | Check merged configuration, reload listeners, inspect metrics and active connections, synchronize policy and report usage. | [CLI](docs/reference/config.md) · [Operations](docs/reference/operations.md) |
+
+## Start with the default build
+
+The default `tauedge` executable includes `run`, `cluster` and `mesh`. Start the commands you need as separate processes. For proxy users or VPN endpoints, run [tauWAVE](https://github.com/tauCloud/tauWAVE) separately. For reverse tunnels, run [tauPORT](https://github.com/tauCloud/tauPORT).
+
+From this checkout, use `tauedge` on your PATH or [build a gateway](docs/tutorial/build.md).
 
 ```sh
 tauedge --features
-tauedge check -c examples/gateway-site.toml
-tauedge run -c examples/gateway-site.toml
+tauedge check -c examples/tutorial/shop.toml
+tauedge run -c examples/tutorial/shop.toml
 ```
 
-In a second terminal at the repository root, request [the bundled page](examples/www/index.html).
+Open [the local page](http://127.0.0.1:18080/). The form works immediately. [Start the API](docs/tutorial/01-site.md) to look up orders. Press Ctrl+C to stop.
 
-```sh
-curl --noproxy '*' -4fsS --cacert examples/tls/example-ca.pem https://localhost:18443/
-```
+Keep test credentials on loopback. Replace them for deployment and check both address families when using wildcard listeners.
 
-Look for `Your site is live.` Press Ctrl+C in the first terminal to stop. The [sample](examples/gateway-site.toml) uses loopback and public test credentials. Use your own keys and certificates before exposing a listener. Keep the management API on loopback.
+**Development branch** · [Beta 1 candidate](docs/releases/beta1-candidate.md) · [Installation and rollback](docs/DEPLOY.md) · [Validation](docs/QUALIFICATION.md) · [Releases](RELEASE_NOTES.md) · [Roadmap](docs/PLAN.md)
 
-## Choose what to run
-
-![A client reaches the gateway, which serves a file or forwards to an origin. Configuration, discovery, access and tunnels are optional processes.](docs/diagrams/architecture.svg)
-
-| Goal | Start here |
-|---|---|
-| Share one HTTPS endpoint between files and an API | [Route a request](docs/tutorial/02-api.md) · [Web reference](docs/WEB.md) |
-| Send TCP and UDP traffic to local services | [Try both transports](docs/tutorial/03-forwarding.md) · [Origin pool](examples/gateway-pool.toml) |
-| Distribute configurations or discover services | [Trace a rollout](docs/tutorial/04-cluster.md) · [Cluster](docs/CLUSTER.md) · [Mesh](docs/MESH.md) |
-| Reach an origin that can only dial out | [Reverse tunnels](docs/TUNNEL.md) with [tauPORT](https://github.com/tauCloud/tauPORT) |
-| Authenticate proxy or VPN clients | [Account networks](docs/NETWORKS.md) with [tauWAVE](https://github.com/tauCloud/tauWAVE) |
-| Add AnyTLS, VLESS, Vision, REALITY or Hysteria 2 outbound support | [Build with TIDE](docs/COMPONENTS.md#部署组合) |
-
-## Before deploying
-
-[Install and roll back](docs/DEPLOY.md) · [Check runtime limits](edge/README.md) · [Inspect test coverage](docs/QUALIFICATION.md) · [Release notes](RELEASE_NOTES.md) · [Roadmap](docs/PLAN.md)
-
-Wildcard listeners default to IPv4 and IPv6. Check both firewall policies or set `dual_stack = false` to keep the specified family. Split older combined configurations by process before upgrading. Native OS IKEv2 client interoperability remains experimental.
-
-[AGPL-3.0](LICENSE) · A separate commercial license is available from the copyright holder. See [component licenses](LICENSING.md) and [contributing](CONTRIBUTING.md).
+[AGPL-3.0](LICENSE) · Commercial licensing available. See [component licenses](LICENSING.md) and [contributing](CONTRIBUTING.md).

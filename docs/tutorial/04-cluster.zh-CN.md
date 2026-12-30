@@ -1,6 +1,6 @@
 # 换了后端，下一条连接会去哪里？
 
-[教程目录](README.zh-CN.md)  /  04  ·  [English](04-cluster.md)  ·  [文档索引](../README.md)
+[教程目录](README.zh-CN.md)  /  05  ·  [English](04-cluster.md)  ·  [文档索引](../README.md)
 
 仓库准备把 TCP 服务从 8080 迁到 8081。现场设备已经配好了网关地址，不想逐台修改。于是你保留 `listen`，只改 `target`。第一家仓库收到新文件后，就可以接着给下一家发了吗？
 
@@ -35,6 +35,8 @@ python3 -I -B scripts/e2e_cluster.py --edge "$EDGE"
 
 其余三项验证选举、复制和分批发布。演练会故意修改一项需要重启的设置，日志里可能出现 `restart required`。实际节点卡在 `installed` 时，先查这类日志和托管文件路径。需要回滚时，用**更高版本号**重新发布旧内容。手动操作见[单中心示例](../CLUSTER.md#单中心)。
 
+[字段与限制](../reference/cluster.zh-CN.md)
+
 ---
 
-← [什么时候该直接转发 TCP 和 UDP？](03-forwarding.zh-CN.md)  ·  [架构与部署](../ARCHITECTURE.zh-CN.md) →
+← [网站和代理共用端口](shared.zh-CN.md)  ·  [架构与部署](../ARCHITECTURE.zh-CN.md) →

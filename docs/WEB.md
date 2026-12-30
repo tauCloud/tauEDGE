@@ -1,6 +1,6 @@
 # 静态网站与 HTTP 反向代理
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/web.zh-CN.md) / [Reference](reference/web.md)
 
 **Web serving**　Start with [a working site](tutorial/01-site.md). Use `files` to serve a public directory and `routes` to select origins. Keep both listener configurations aligned when adding HTTP/3.
 

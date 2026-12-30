@@ -1,6 +1,6 @@
 # 独立网关的本地安装与升级
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/config.zh-CN.md) / [Reference](reference/config.md)
 
 **Install and roll back**　Use `deploy_gateway.sh` with a trusted digest and a configuration outside the version directory. The script switches the `current` symlink. Restart and probe the service separately.
 

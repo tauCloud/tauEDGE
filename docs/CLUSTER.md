@@ -1,6 +1,6 @@
 # 原生配置中心
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/cluster.zh-CN.md) / [Reference](reference/cluster.md)
 
 **Configuration centers**　Run `cluster serve` at the centers and `cluster watch` on the branch. The branch verifies a majority before installation. Use the application receipt to decide when to advance a rollout. [Try the lab](tutorial/04-cluster.md).
 

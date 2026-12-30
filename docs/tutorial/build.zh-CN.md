@@ -4,7 +4,7 @@
 
 ## 准备终端
 
-使用 Linux 或 macOS，准备 POSIX shell、Git、curl 和 Python 3.10 以上版本。第 4 课还需要 OpenSSL 命令行工具。Python 仅用于实验辅助程序。每个终端都从同一个仓库根目录开始。
+使用 Linux 或 macOS，准备 POSIX shell、Git、curl 和 Python 3.10 以上版本。端口共享和集群实验还需要 OpenSSL 命令行工具。端口共享实验另需独立 WAVE 程序。Python 仅用于实验辅助程序。每个终端都从同一个仓库根目录开始。
 
 ```sh
 git clone https://github.com/tauCloud/tauEDGE.git
@@ -28,7 +28,7 @@ EDGE=$(find "$PWD/build-gateway" -type f -name tauedge -print -quit)
 "$EDGE" --features
 ```
 
-保持终端 A 打开。后面四课都用 `EDGE` 指向这个文件。重新打开终端后执行最后两行即可。更换项目版本时，先切换配方仓库到对应提交，再重新配置构建。已有 `build/registry` 时跳过克隆该目录的命令。
+保持终端 A 打开。网关示例用 `EDGE` 指向这个文件。重新打开终端后执行最后两行即可。更换项目版本时，先切换配方仓库到对应提交，再重新配置构建。已有 `build/registry` 时跳过克隆该目录的命令。
 
 如果构建时提示找不到 PACE 分支，先用 `git -C build/registry rev-parse HEAD` 对照锁文件，再确认当前终端已导出 `TAUCLOUD_REGISTRY`。可选出站协议见[组件构建](../COMPONENTS.md)。
 

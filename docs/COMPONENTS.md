@@ -1,6 +1,6 @@
 # 组件构建和回退
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/config.zh-CN.md) / [Reference](reference/config.md)
 
 **Build profiles**　Use the default build for websites and forwarding. Check `tauedge --features` before selecting a configuration. Enable `--tide=y` for outbound protocols or build WAVE and PORT as independent services.
 

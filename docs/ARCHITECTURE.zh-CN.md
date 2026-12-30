@@ -1,6 +1,6 @@
 # 一次请求如何经过 tauEDGE
 
-[English](ARCHITECTURE.md) · [动手教程](tutorial/README.zh-CN.md) · [文档索引](README.md)
+[English](ARCHITECTURE.md) · [动手教程](tutorial/README.zh-CN.md) · [技术参考](reference/README.zh-CN.md) · [文档索引](README.md)
 
 先回答两个问题。客户端连接哪里？这一步由哪个进程持有证书或认证凭据？由此就能判断应该在哪个程序中配置监听、路由和访问策略。
 

@@ -1,6 +1,6 @@
 # VLESS REALITY 客户端
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/forwarding.zh-CN.md) / [Reference](reference/forwarding.md)
 
 **VLESS REALITY clients**　Use the public key, short ID, server name and account settings supplied by the peer. The optional TIDE build provides the EDGE outbound. For client programs and server roles, check the WAVE configuration.
 

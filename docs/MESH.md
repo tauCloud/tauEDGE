@@ -1,6 +1,6 @@
 # EDGE 节点分发
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/mesh.zh-CN.md) / [Reference](reference/mesh.md)
 
 **Service discovery**　Run `tauedge mesh serve` separately to advertise leases, share selected objects or route streams between authorized peers. For versioned gateway configuration, see [configuration centers](CLUSTER.md).
 
@@ -187,5 +187,11 @@ instance = "west"
 两端在对应路径上显式加上 `write` 后，消费端适配器可以执行 `write --route home --version 7`。只有接收端本机清单正好登记版本 7 才能提交。远端不能指定路径、上传密钥或执行命令。`validated-and-staged` 表示独立程序已校验且文件已原子交付，运行中的服务仍需按自身机制重载和确认。未登记该映射时拒绝写入。
 
 ## 验证
+
+联调脚本使用 Python 模拟 TLS 客户端，先检查当前解释器是否支持 TLS 1.3。输出应为 `True`。若为 `False`，请换用支持 TLS 1.3 的 Python 运行脚本。此项只影响联调客户端。
+
+```sh
+python3 -c 'import ssl; print(ssl.HAS_TLSv1_3)'
+```
 
 按[独立构建说明](COMPONENTS.md)准备程序后运行 `python3 -I -B scripts/e2e_mesh.py build-services/bin`。测试用临时 CA、三个独立的 EDGE 分发进程、PORT 客户端和服务端、WAVE 代理以及两个 VNet 实例。它不需要虚拟网卡或管理员权限。

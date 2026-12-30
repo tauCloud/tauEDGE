@@ -1,6 +1,6 @@
 # 节点策略与用量上报
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/operations.zh-CN.md) / [Reference](reference/operations.md)
 
 **Backend and accounting**　Give each process its own node identity, signing key and ledger. Select the settings managed by the backend and choose a single accounting point for each traffic path. See the [backend contract](../api/openapi.yaml).
 
@@ -133,7 +133,7 @@ tauwave run -c node.toml
 | `POST /edge/register` | 接收节点 ID、软件版本、后端修订号、服务和入口清单。允许重复注册，返回 2xx |
 | `GET /edge/{node}/config` | 无条件请求返回完整策略。条件请求还可返回增量或 304。200 或 304 若返回 ETag，必须与相应版本的带引号十进制值一致 |
 | `POST /edge/{node}/status` | 接收已应用的后端版本 `revision`、本地发布与应用版本、运行代次、待重启项、进程会话计数和 `sync_ok`，返回 2xx |
-| `POST /edge/{node}/traffic` | 按 `(node, seq)` 去重，在同一事务中记录序号并累加增量。提交后返回 200 和对应 JSON，如 `{"seq":1}`。重复的同批请求直接返回相同确认，序号相同但内容不同应拒绝 |
+| `POST /edge/{node}/traffic` | 按 `(node, seq)` 去重，在同一事务中记录序号并累加增量。提交后返回 2xx 和序号匹配的 JSON，如 `{"seq":1}`。重复的同批请求直接返回相同确认，序号相同但内容不同应拒绝 |
 
 使用 HTTPS。可选的 `backend.ca_file` 为 PEM 证书包，会替换系统信任根。仅数字回环地址 `127.0.0.0/8` 和 `[::1]` 支持明文 HTTP。签名密钥文件最多 4096 字节，去掉末尾 CR 和 LF 后必须为非空单行，不能含 NUL。
 

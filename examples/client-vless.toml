@@ -1,8 +1,9 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # A local proxy that sends everything through a VLESS server over TLS (the vless-tls inbound of
-# server-vless-reality.toml, Xray, sing-box). The REALITY client and Vision are planned. Currently the vless
-# outbound speaks VLESS over plain TCP or TLS, flow "".
+# server-vless-reality.toml, Xray, sing-box). This example selects ordinary TLS and leaves flow empty.
+# For a gateway that dials this peer, see gateway-vless.toml.
 #
-#   tauedge run -c client-vless.toml
+#   tauwave run -c client-vless.toml
 #   curl -x socks5h://127.0.0.1:2080 https://www.cloudflare.com/cdn-cgi/trace
 
 [node]

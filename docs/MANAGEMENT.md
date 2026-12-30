@@ -1,6 +1,6 @@
 # 本机管理接口
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/operations.zh-CN.md) / [Reference](reference/operations.md)
 
 **Local management**　Management is off by default. Enable the loopback listener and provision a separate read-only key for monitoring. The [API contract](../api/management.yaml) includes signing examples.
 

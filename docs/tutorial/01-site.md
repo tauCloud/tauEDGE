@@ -53,6 +53,8 @@ Click again without restarting EDGE. Compare the result with the log in B.
 
 Stop A with Ctrl+C. Leave B running for lesson 2, or stop it too. These loopback addresses assume both processes run on the same host.
 
+[Fields and limits](../reference/web.md)
+
 ---
 
 ← [Tutorial](README.md)  ·  [Add HTTPS without changing the API](02-api.md) →

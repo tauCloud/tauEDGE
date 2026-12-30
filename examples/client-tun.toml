@@ -1,8 +1,9 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # A desktop client in TUN "global mode": every connection of this machine enters the TUN device, is terminated
-# by tauEDGE's userspace stack and leaves through the direct outbound, bound to the physical interface so it
+# by tauWAVE's userspace stack and leaves through the direct outbound, bound to the physical interface so it
 # cannot loop back. DNS queries sent into the device are answered through the dns_hijack upstreams.
 #
-#   sudo tauedge run -c client-tun.toml      (Windows: as administrator, with wintun.dll beside tauedge.exe)
+#   sudo tauwave run -c client-tun.toml      (Windows: as administrator, with wintun.dll beside tauwave.exe)
 #
 # Ctrl-C or SIGTERM closes the device, which removes its routes and restores the system's DNS settings.
 

@@ -53,6 +53,8 @@ python3 -I -B examples/tutorial/origin.py orders
 
 在 A 按 Ctrl+C 停掉网关。继续下一课就留着 B，否则一起停掉。示例用回环地址，假设网关和订单服务运行在同一台机器上。
 
+[字段与限制](../reference/web.zh-CN.md)
+
 ---
 
 ← [教程目录](README.zh-CN.md)  ·  [订单服务只懂 HTTP，网站怎么用 HTTPS？](02-api.zh-CN.md) →

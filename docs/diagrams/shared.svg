@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="424" viewBox="0 0 960 530" role="img" aria-labelledby="title desc">
+<title id="title">One port number, two transports / 一个端口号，两种传输</title>
+<desc id="desc">EDGE selects TCP backends by SNI. WAVE terminates QUIC and returns public HTTP traffic to EDGE. / EDGE 按 SNI 分配 TCP 连接，WAVE 处理 QUIC，把网站请求送回 EDGE。</desc>
+<style>
+  @media (prefers-color-scheme: dark) {
+    [fill="#1b1b19"] { fill: #f0f3f6 }
+    [fill="#45443f"] { fill: #c7cdd4 }
+    [fill="#ae3018"] { fill: #ff8065 }
+    [fill="#fff"] { fill: #0d1117 }
+    [stroke="#1b1b19"] { stroke: #f0f3f6 }
+    [stroke="#45443f"] { stroke: #c7cdd4 }
+    [stroke="#898883"] { stroke: #87919c }
+    [stroke="#ae3018"] { stroke: #ff8065 }
+    [stroke="#fff"] { stroke: #0d1117 }
+  }
+</style>
+<defs>
+<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#45443f"/></marker>
+<marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+</defs>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="960" height="530" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
+<text x="28" y="42" text-anchor="start" fill="#ae3018" font-size="16" font-weight="700">FIG. 05</text>
+<text x="118" y="43" text-anchor="start" fill="#1b1b19" font-size="22" font-weight="700">Shared entrance   /   网站与代理共用端口</text>
+<text x="930" y="43" text-anchor="end" fill="#1b1b19" font-size="17" font-weight="700">tauEDGE</text>
+<path d="M28 57H930" fill="none" stroke="#1b1b19" stroke-width="1.5"/>
+<rect x="28" y="142" width="216" height="90" rx="0" fill="#fff" stroke="#1b1b19" stroke-width="1.2"/>
+<rect x="28" y="142" width="4" height="90" fill="#ae3018"/>
+<text x="136" y="184" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">EDGE · TCP 18443</text>
+<text x="136" y="209" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">TLS passthrough</text>
+<rect x="471" y="82" width="230" height="82" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="586" y="120" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">EDGE · 18444</text>
+<text x="586" y="145" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">HTTPS → HTTP</text>
+<rect x="471" y="209" width="230" height="82" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="586" y="247" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">WAVE · 18445</text>
+<text x="586" y="272" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">AnyTLS</text>
+<path d="M244 187H270V123H471" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M270 187V250H471" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
+<text x="367" y="108" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">localhost</text>
+<text x="369" y="235" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="600">proxy.example.org</text>
+<text x="144" y="125" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">SNI / 服务器名称</text>
+<rect x="763" y="143" width="166" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="846" y="183" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">HTTP · 8080</text>
+<text x="846" y="208" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">Origin / 源站</text>
+<path d="M701 123H845V143" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<rect x="28" y="358" width="216" height="86" rx="0" fill="#fff" stroke="#1b1b19" stroke-width="1.2"/>
+<rect x="28" y="358" width="4" height="86" fill="#ae3018"/>
+<text x="136" y="398" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">EDGE · UDP 18443</text>
+<text x="136" y="423" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">Forward / 转发</text>
+<rect x="309" y="358" width="224" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="421" y="398" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">WAVE · 18447</text>
+<text x="421" y="423" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">QUIC</text>
+<path d="M244 401H309" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<rect x="704" y="358" width="225" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="816.5" y="398" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">EDGE · 18446</text>
+<text x="816.5" y="423" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">HTTP / 本机回源</text>
+<path d="M533 401H704" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<text x="619" y="387" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">HTTP/3 → HTTP</text>
+<path d="M845 358V229" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M422 444V489H588" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
+<text x="603" y="495" text-anchor="start" fill="#ae3018" font-size="20" font-weight="700">Hysteria 2</text>
+<text x="343" y="476" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="600">POST /auth</text>
+<text x="137" y="477" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">Same port / 同号</text>
+<path d="M28 320H929" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
+</g>
+</svg>

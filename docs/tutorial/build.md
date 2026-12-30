@@ -4,7 +4,7 @@
 
 ## Prepare a terminal
 
-Use Linux or macOS with a POSIX shell, Git, curl and Python 3.10 or newer. Lesson 4 calls the OpenSSL CLI. Python runs the lab tools only. Start every terminal at the root of the same checkout.
+Use Linux or macOS with a POSIX shell, Git, curl and Python 3.10 or newer. The shared-port and cluster labs use OpenSSL. The shared-port lab also requires a separate WAVE binary. Python runs the lab tools only. Start every terminal at the root of the same checkout.
 
 ```sh
 git clone https://github.com/tauCloud/tauEDGE.git
@@ -28,7 +28,7 @@ EDGE=$(find "$PWD/build-gateway" -type f -name tauedge -print -quit)
 "$EDGE" --features
 ```
 
-Keep terminal A open. The shell variable `EDGE` points to your executable for all four lessons. If you reopen the shell, repeat the last two lines. When switching commits, check out the corresponding registry revision before reconfiguring. Reuse an existing `build/registry` checkout by skipping the clone line.
+Keep terminal A open. The shell variable `EDGE` points to your executable in the gateway examples. If you reopen the shell, repeat the last two lines. When switching commits, check out the corresponding registry revision before reconfiguring. Reuse an existing `build/registry` checkout by skipping the clone line.
 
 If a build tries to clone a missing PACE branch, check `git -C build/registry rev-parse HEAD` against the lock and make sure `TAUCLOUD_REGISTRY` is exported in this shell. See [build profiles](../COMPONENTS.md) for optional outbound protocols.
 

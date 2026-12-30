@@ -1,7 +1,8 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # A local proxy that sends everything through a Hysteria 2 server (server-hysteria2.toml, the official hysteria
 # server, sing-box). One QUIC connection carries every TCP stream and UDP session.
 #
-#   tauedge run -c client-hysteria2.toml
+#   tauwave run -c client-hysteria2.toml
 #   curl -x socks5h://127.0.0.1:2080 https://www.cloudflare.com/cdn-cgi/trace
 
 [node]

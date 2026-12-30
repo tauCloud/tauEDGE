@@ -48,6 +48,8 @@ The probe prints `hello` only after it receives the original bytes back. If only
 
 Stop A and B with Ctrl+C.
 
+[Fields and limits](../reference/forwarding.md)
+
 ---
 
-← [Add HTTPS without changing the API](02-api.md)  ·  [Which server gets the next connection?](04-cluster.md) →
+← [Add HTTPS without changing the API](02-api.md)  ·  [Website and proxies on one port](shared.md) →

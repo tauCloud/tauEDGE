@@ -1,6 +1,6 @@
 # 多节点站点分发
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/web.zh-CN.md) / [Reference](reference/web.md)
 
 **Multi-site delivery**　Use direct TLS when the edge can reach the origin. When only the origin can initiate a connection, use the [three-site example](../examples/distribution/) with two PORT servers and a single PORT client.
 

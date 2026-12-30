@@ -1,8 +1,9 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # An AnyTLS server (M2): what sing-box's anytls inbound does, for sing-box, mihomo and anytls-go clients. Every
 # stream a client opens goes out through the direct outbound; UDP travels over UDP-over-TCP streams.
 #
-#   tauedge check -c server-anytls.toml
-#   tauedge run -c server-anytls.toml
+#   tauwave check -c server-anytls.toml
+#   tauwave run -c server-anytls.toml
 #
 # Replace the certificate (tls/example.pem is a test certificate for localhost) and the passwords. Changing only
 # [[inbound.users]] and saving the file (or SIGHUP) applies the new users without dropping connections.

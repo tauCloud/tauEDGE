@@ -49,6 +49,8 @@ HTTP/1.1 和 HTTP/2 走 TCP。HTTP/3 使用基于 UDP 的 QUIC。`http3_port` �
 
 如果 `curl -V` 列出 HTTP2 或 HTTP3，把 `--http1.1` 换成 `--http2` 或 `--http3-only` 再试，对照订单和 B 的日志。最后在 A 和 B 按 Ctrl+C 停止。
 
+[字段与限制](../reference/web.zh-CN.md)
+
 ---
 
 ← [首页能打开，为什么查不到订单？](01-site.zh-CN.md)  ·  [什么时候该直接转发 TCP 和 UDP？](03-forwarding.zh-CN.md) →

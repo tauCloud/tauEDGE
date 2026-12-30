@@ -1,9 +1,10 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # A desktop client as a local proxy (M1): browsers and other applications point at the mixed inbound (SOCKS5 and
 # HTTP on one port). Route rules send some traffic straight out, block ads, answer DNS locally and send the rest
 # to a selector of upstream proxies. Option names follow sing-box.
 #
-#   tauedge check -c client-proxy.toml --dump    # the merged configuration, conf.d included
-#   tauedge run -c client-proxy.toml
+#   tauwave check -c client-proxy.toml --dump    # the merged configuration, conf.d included
+#   tauwave run -c client-proxy.toml
 #
 # Files in conf.d/ next to this one are merged in name order (e.g. conf.d/50-work.toml adding [[outbound]] and
 # [[route.rules]]): arrays of tables are appended, every other key may be set in one file only. SIGHUP, or saving

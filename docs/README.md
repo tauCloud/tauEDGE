@@ -2,9 +2,9 @@
 
 [项目首页](../README.zh-CN.md) · [Project home](../README.md)　|　[中文教程](tutorial/README.zh-CN.md) · [English tutorial](tutorial/README.md)　|　[架构导读](ARCHITECTURE.zh-CN.md) · [Architecture](ARCHITECTURE.md)
 
-首页、教程与架构导读各有中英文两版。下方参考页保留中文详解，并提供英文摘要和章节导航。
+第一次接触，先读 [EDGE 能做什么](tutorial/README.zh-CN.md)。要查字段、默认值或报错，打开[技术参考](reference/README.zh-CN.md)。下方的部署专题提供完整配置与操作步骤。
 
-The home page, tutorial and architecture guide are available in both languages. Reference pages have English summaries and navigation alongside detailed Chinese instructions.
+Start with [what EDGE can do](tutorial/README.md), or use the [technical reference](reference/README.md) for fields, defaults and failure behavior. Detailed deployment guides below include English summaries and Chinese instructions.
 
 ## 第一次运行 / First run
 
@@ -13,7 +13,20 @@ The home page, tutorial and architecture guide are available in both languages. 
 | 01 | [Follow an order lookup](tutorial/01-site.md) | [跟着一次订单查询走](tutorial/01-site.zh-CN.md) | [shop.toml](../examples/tutorial/shop.toml) |
 | 02 | [Add HTTPS to an HTTP API](tutorial/02-api.md) | [给订单服务加 HTTPS](tutorial/02-api.zh-CN.md) | [gateway-site.toml](../examples/gateway-site.toml) |
 | 03 | [Forward TCP and UDP](tutorial/03-forwarding.md) | [TCP 和 UDP 转发](tutorial/03-forwarding.zh-CN.md) | [gateway.toml](../examples/gateway.toml) |
-| 04 | [Trace a rollout](tutorial/04-cluster.md) | [跟踪配置发布](tutorial/04-cluster.zh-CN.md) | [e2e_cluster.py](../scripts/e2e_cluster.py) |
+| 04 | [Share a port](tutorial/shared.md) | [网站和代理共用入口](tutorial/shared.zh-CN.md) | [EDGE](../examples/site-and-gateway.toml) · [WAVE](../examples/site-wave.toml) |
+| 05 | [Trace a rollout](tutorial/04-cluster.md) | [跟踪配置发布](tutorial/04-cluster.zh-CN.md) | [e2e_cluster.py](../scripts/e2e_cluster.py) |
+
+## 技术参考 / Technical reference
+
+| 主题 | English | 简体中文 |
+|---|---|---|
+| CLI, TOML | [Files and reloads](reference/config.md) | [配置合并与重载](reference/config.zh-CN.md) |
+| HTTP, TLS | [Sites and origins](reference/web.md) | [站点、回源与缓存](reference/web.zh-CN.md) |
+| TCP, UDP, SNI | [Forwarding and proxies](reference/forwarding.md) | [转发、选源与代理协议](reference/forwarding.zh-CN.md) |
+| Routing, DNS | [Policy and resolution](reference/routing.md) | [路由与解析](reference/routing.zh-CN.md) |
+| Cluster | [Centers and receipts](reference/cluster.md) | [配置中心与回执](reference/cluster.zh-CN.md) |
+| Mesh | [Discovery and grants](reference/mesh.md) | [服务发现与授权](reference/mesh.zh-CN.md) |
+| Operations | [Management and accounting](reference/operations.md) | [管理接口与计量](reference/operations.zh-CN.md) |
 
 ## 按任务查阅 / Find a guide
 

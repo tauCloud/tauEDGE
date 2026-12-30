@@ -1,6 +1,6 @@
 # How tauEDGE handles a request
 
-[简体中文](ARCHITECTURE.zh-CN.md) · [Tutorial](tutorial/README.md) · [Documentation](README.md)
+[简体中文](ARCHITECTURE.zh-CN.md) · [Tutorial](tutorial/README.md) · [Technical reference](reference/README.md) · [Documentation](README.md)
 
 Start with two questions. Where does the client connect? Which process owns the certificate or credential at that point? These answers determine where to put the listener, route and access policy.
 

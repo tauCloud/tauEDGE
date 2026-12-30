@@ -1,6 +1,6 @@
 # Which server gets the next connection?
 
-[Tutorial](README.md)  /  04  ·  [简体中文](04-cluster.zh-CN.md)  ·  [Documentation](../README.md)
+[Tutorial](README.md)  /  05  ·  [简体中文](04-cluster.zh-CN.md)  ·  [Documentation](../README.md)
 
 The warehouse is moving its TCP service from port 8080 to 8081. The scanners must keep using the same address. You update the gateway's `target` and leave `listen` alone. Can you switch the next warehouse as soon as the file arrives?
 
@@ -35,6 +35,8 @@ Look for five `PASS` lines and exit code 0. Two checks answer the warehouse ques
 
 The other checks cover election, replication and batched rollout. A deliberate restart-only change can log `restart required`. On a live node stuck at `installed`, check that log and the managed file path. To roll back, publish the old contents with a **higher revision**. See [manual setup](../CLUSTER.md#单中心).
 
+[Fields and limits](../reference/cluster.md)
+
 ---
 
-← [When should the gateway forward the whole connection?](03-forwarding.md)  ·  [Architecture and deployment](../ARCHITECTURE.md) →
+← [Website and proxies on one port](shared.md)  ·  [Architecture and deployment](../ARCHITECTURE.md) →

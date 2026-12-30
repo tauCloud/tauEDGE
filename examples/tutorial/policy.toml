@@ -1,0 +1,48 @@
+# Run examples/tutorial/origin.py orders first. Both listeners point to that service.
+[node]
+id = "policy"
+services = ["gateway"]
+
+[[inbound]]
+tag = "orders"
+type = "tcp"
+listen = "127.0.0.1:18080"
+target = "localhost:8080"
+
+[[inbound]]
+tag = "reports"
+type = "tcp"
+listen = "127.0.0.1:18081"
+target = "localhost:8080"
+
+[[outbound]]
+tag = "local"
+type = "direct"
+
+[[outbound]]
+tag = "deny"
+type = "block"
+
+[route]
+final = "deny"
+resolve_strategy = "ipv4_only"
+
+[[route.rules]]
+inbound = ["orders", "reports"]
+lookup = "warehouse"
+
+[[route.rules]]
+table = "warehouse"
+inbound = ["orders"]
+network = ["tcp"]
+ip_cidr = ["127.0.0.1/32"]
+port = [8080]
+outbound = "local"
+
+[dns]
+strategy = "ipv4_only"
+final = "os"
+
+[[dns.servers]]
+tag = "os"
+address = "local"

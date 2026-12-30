@@ -1,11 +1,12 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # A VLESS server (M2) as Xray runs it: VLESS + REALITY + XTLS Vision on 443, and VLESS over ordinary TLS on 8443 for
-# clients without REALITY (including tauEDGE's current vless outbound). Xray, sing-box and mihomo clients connect with the
+# clients without REALITY. Xray, sing-box and mihomo clients connect with the
 # public key printed next to the private key.
 #
-#   tauedge generate reality-keypair   # PrivateKey (here), PublicKey (clients), ShortId (both)
-#   tauedge generate uuid              # a user id
-#   tauedge check -c server-vless-reality.toml
-#   tauedge run -c server-vless-reality.toml
+#   tauwave generate reality-keypair   # PrivateKey (here), PublicKey (clients), ShortId (both)
+#   tauwave generate uuid              # a user id
+#   tauwave check -c server-vless-reality.toml
+#   tauwave run -c server-vless-reality.toml
 #
 # REALITY borrows `dest`: a TLS 1.3 site with X25519 (most large sites). Clients send one of `server_names` as SNI;
 # anybody else (a browser, a prober, a client with the wrong key) is spliced to `dest` and sees the real site.

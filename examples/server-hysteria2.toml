@@ -1,8 +1,9 @@
+# Standalone tauWAVE / 独立 tauWAVE 配置。
 # A Hysteria 2 server (M2), as the official hysteria server and sing-box's hysteria2 inbound: QUIC with Brutal
 # congestion control, Salamander obfuscation, and a web page for everything that is not a client.
 #
-#   tauedge check -c server-hysteria2.toml
-#   tauedge run -c server-hysteria2.toml
+#   tauwave check -c server-hysteria2.toml
+#   tauwave run -c server-hysteria2.toml
 #
 # Replace the certificate (tls/example.pem is a test certificate for localhost) and the passwords. For port hopping,
 # forward a UDP port range to the listen port (e.g. iptables -t nat -A PREROUTING -p udp --dport 20000:30000

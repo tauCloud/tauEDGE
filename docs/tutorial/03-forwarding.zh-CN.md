@@ -48,6 +48,8 @@ UDP 51821 -> 51820 -> hello
 
 在 A、B 按 Ctrl+C 停止。
 
+[字段与限制](../reference/forwarding.zh-CN.md)
+
 ---
 
-← [订单服务只懂 HTTP，网站怎么用 HTTPS？](02-api.zh-CN.md)  ·  [换了后端，下一条连接会去哪里？](04-cluster.zh-CN.md) →
+← [订单服务只懂 HTTP，网站怎么用 HTTPS？](02-api.zh-CN.md)  ·  [网站和代理共用端口](shared.zh-CN.md) →

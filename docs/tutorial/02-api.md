@@ -49,6 +49,8 @@ A successful configuration check cannot tell you whether those sockets are free.
 
 If `curl -V` lists HTTP2 or HTTP3, try `--http2` or `--http3-only` in place of `--http1.1`. Compare the order and the log in B again. Stop A and B with Ctrl+C.
 
+[Fields and limits](../reference/web.md)
+
 ---
 
 ← [Why does the page load but the order lookup fail?](01-site.md)  ·  [When should the gateway forward the whole connection?](03-forwarding.md) →
