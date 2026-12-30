@@ -1,0 +1,10 @@
+[node]
+id = "shop"
+services = ["gateway"]
+
+[[inbound]]
+tag = "orders"
+type = "reverse_proxy"
+listen = "127.0.0.1:18080"
+files = { root = "www", index = "index.html" }
+routes = [{ path = "/api", target = "127.0.0.1:8080" }]

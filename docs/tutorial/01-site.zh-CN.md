@@ -1,44 +1,58 @@
-# 发布第一个 HTTPS 站点
+# 首页能打开，为什么查不到订单？
 
 [教程目录](README.zh-CN.md)  /  01  ·  [English](01-site.md)  ·  [文档索引](../README.md)
 
-先启动一个网关进程。第一次请求只读本地文件，API 暂时保持离线。
+仓库同事收藏了一个查订单的网址。打开页面时，浏览器只需要拿到查询框。点下**查询**，它才会去问订单 1042 有没有发货。地址栏一直没变，浏览器却发出了两次不同的请求。
 
-## 终端 A · 启动网关
+![打开首页时 EDGE 返回 HTML。查询订单时，EDGE 把请求交给 8080，收到结果后再回复浏览器。](../diagrams/orders.svg)
 
-使用[准备步骤](README.zh-CN.md)设置的 `EDGE`。先检查[站点配置](../../examples/gateway-site.toml)，再启动监听。
+## 同一个端口，网关怎么知道该找谁？
 
-```sh
-"$EDGE" check -c examples/gateway-site.toml
-"$EDGE" run -c examples/gateway-site.toml
+看 [shop.toml](../../examples/tutorial/shop.toml) 里的这一段。两次请求都到了 `18080`，只看端口分不出它们。选择 `reverse_proxy`，让 EDGE 读到 HTTP 请求里的路径。
+
+```toml
+[[inbound]]
+tag = "orders"
+type = "reverse_proxy"
+listen = "127.0.0.1:18080"
+files = { root = "www", index = "index.html" }
+routes = [{ path = "/api", target = "127.0.0.1:8080" }]
 ```
 
-检查结果应包含 `ok (2 inbounds, 1 outbound, 1 file, services [gateway])`。让第二条命令保持运行。配置能被解析后，进程还需要在启动时实际绑定端口。
+**打开页面。** 浏览器连到 `listen` 指定的地址，请求 `/`。这条路径没有匹配到 `/api`，于是网关按 `files` 找首页。`www` 从配置文件所在的目录算起。EDGE 读出 [www/index.html](../../examples/tutorial/www/index.html) 就可以回复，全程用不到订单服务。
 
-## 终端 B · 读取首页
+**查询 1042。** 页面把相对路径 `/api/orders/1042` 交给 `fetch`，浏览器仍然访问原来的地址。这次匹配到了 `/api`。EDGE 连到 `target`，把完整路径交给订单服务，再把结果带回浏览器。这样，网页里就不用写后端的端口号。
 
-```sh
-curl --noproxy '*' -4fsS --http1.1 --cacert examples/tls/example-ca.pem https://localhost:18443/
-```
+## 先让订单服务保持离线
 
-在输出中找到 `Your site is live.`，与[首页源码](../../examples/www/index.html)对照。配置里的 `files.root` 是 `www`，相对 TOML 所在目录解析，所以网关读的是 `examples/www/index.html`。
-
-访问地址使用证书对应的 `localhost`，`-4` 让客户端连接 IPv4 监听器。`--cacert` 只给这次请求指定示例 CA。示例私钥已公开，请保持回环监听，上线前换用自己的证书和私钥。
-
-## 为什么有两个入口？
-
-![TCP 与 UDP 使用相同端口号，各自按路径选择静态文件或 API 源站](../diagrams/request.svg)
-
-HTTP/1.1 和 HTTP/2 走 TCP，HTTP/3 使用基于 UDP 的 QUIC。`http3_port` 负责向客户端通告端口，第二个 `[[inbound]]` 才真正打开 UDP 监听。修改网站路由时记得同步两个入口。
-
-**可选验证** · 如果 `curl -V` 列出 HTTP2，执行下方命令，查找 `HTTP/2 200`。客户端支持 HTTP3 时，还可以将 `--http2` 换成 `--http3-only`。
+在终端 A 使用[准备好的网关](build.zh-CN.md)。确认本机 8080 端口空闲，从仓库根目录运行。
 
 ```sh
-curl --noproxy '*' -4fsS --http2 --cacert examples/tls/example-ca.pem -I https://localhost:18443/
+"$EDGE" run -c examples/tutorial/shop.toml
 ```
 
-**检查点** · 继续下一课时保持 A 运行。如果绑定失败，检查 `18443` 的 TCP 和 UDP 端口占用。只体验这一课的话，在 A 按 Ctrl+C 结束。
+打开[本机查询页](http://127.0.0.1:18080/)，点**查询**。页面下方的请求记录会显示 `502`。网关已经选中了订单路由，但连不上后端。这时改首页文件解决不了问题。
+
+## 只补上缺的那一段
+
+保持 A 运行。在终端 B 进入同一仓库根目录，启动[示例订单服务](../../examples/tutorial/origin.py)。
+
+```sh
+python3 -I -B examples/tutorial/origin.py orders
+```
+
+不用重启 EDGE，再点一次查询。换两个订单号，观察 B 里多了什么。
+
+| 订单号 | 页面结果 | 终端 B 的请求记录 |
+|---|---|---|
+| 1042 | 已打包 | `GET /api/orders/1042` → 200 |
+| 1043 | 已发货 | `GET /api/orders/1043` → 200 |
+| 9999 | 未找到订单 | `GET /api/orders/9999` → 404 |
+
+**这次的 404 是谁返回的？** B 里有这条记录，说明请求已经到了订单服务。连接通了，只是查不到这笔订单。再刷新页面，先别点查询。B 里不会多出 `GET /`，因为首页仍然由 EDGE 直接读取。
+
+在 A 按 Ctrl+C 停掉网关。继续下一课就留着 B，否则一起停掉。示例用回环地址，假设网关和订单服务运行在同一台机器上。
 
 ---
 
-← [教程目录](README.zh-CN.md)  ·  [让站点和 API 共用入口](02-api.zh-CN.md) →
+← [教程目录](README.zh-CN.md)  ·  [订单服务只懂 HTTP，网站怎么用 HTTPS？](02-api.zh-CN.md) →

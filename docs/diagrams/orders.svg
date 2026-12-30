@@ -1,0 +1,54 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="352" viewBox="0 0 960 440" role="img" aria-labelledby="title desc">
+<title id="title">Order lookup / 订单查询</title>
+<desc id="desc">The gateway serves HTML locally and sends only the lookup to the order service. / 首页由网关直接返回，只有查询才会发到订单服务。</desc>
+<style>
+  @media (prefers-color-scheme: dark) {
+    [fill="#1b1b19"] { fill: #f0f3f6 }
+    [fill="#45443f"] { fill: #c7cdd4 }
+    [fill="#ae3018"] { fill: #ff8065 }
+    [fill="#fff"] { fill: #0d1117 }
+    [stroke="#1b1b19"] { stroke: #f0f3f6 }
+    [stroke="#45443f"] { stroke: #c7cdd4 }
+    [stroke="#898883"] { stroke: #87919c }
+    [stroke="#ae3018"] { stroke: #ff8065 }
+    [stroke="#fff"] { stroke: #0d1117 }
+  }
+</style>
+<defs>
+<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#45443f"/></marker>
+<marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+</defs>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="960" height="440" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
+<text x="28" y="42" text-anchor="start" fill="#ae3018" font-size="16" font-weight="700">FIG. 01a</text>
+<text x="118" y="43" text-anchor="start" fill="#1b1b19" font-size="22" font-weight="700">Two requests   /   打开页面，查询订单</text>
+<text x="930" y="43" text-anchor="end" fill="#1b1b19" font-size="17" font-weight="700">tauEDGE</text>
+<path d="M28 57H930" fill="none" stroke="#1b1b19" stroke-width="1.5"/>
+<rect x="28" y="80" width="208" height="72" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="132" y="113" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Browser</text>
+<text x="132" y="138" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">浏览器</text>
+<rect x="370" y="80" width="220" height="72" rx="0" fill="#fff" stroke="#1b1b19" stroke-width="1.2"/>
+<rect x="370" y="80" width="4" height="72" fill="#ae3018"/>
+<text x="480" y="113" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">EDGE · 18080</text>
+<text x="480" y="138" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">网关</text>
+<rect x="724" y="80" width="208" height="72" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
+<text x="828" y="113" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Orders · 8080</text>
+<text x="828" y="138" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">订单服务</text>
+<path d="M132 152V414" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
+<path d="M480 152V414" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
+<path d="M828 152V414" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
+<path d="M132 199H480" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<text x="306" y="189" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">1   GET /</text>
+<text x="510" y="222" text-anchor="start" fill="#45443f" font-size="19" font-weight="500">files → www/index.html</text>
+<path d="M480 250H132" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
+<text x="306" y="240" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">HTML</text>
+<path d="M132 311H480" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
+<text x="306" y="301" text-anchor="middle" fill="#ae3018" font-size="19" font-weight="600">2   GET /api/orders/1042</text>
+<path d="M480 343H828" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
+<text x="654" y="333" text-anchor="middle" fill="#ae3018" font-size="19" font-weight="600">GET /api/orders/1042</text>
+<path d="M828 378H480" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
+<text x="654" y="368" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">JSON  ·  "packed"</text>
+<path d="M480 408H132" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
+<text x="306" y="398" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">Packed / 已打包</text>
+</g>
+</svg>

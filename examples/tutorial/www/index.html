@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Order lookup · 订单查询</title>
+<style>
+  :root { color-scheme: light dark; --paper: #faf9f6; --ink: #24231f; --accent: #ab3019; --rule: #bab7ae }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #111417; --ink: #edece8; --accent: #ff927b; --rule: #52575c }
+  }
+  body { margin: 9vh auto; padding: 0 6vw; max-width: 34rem; background: var(--paper);
+         color: var(--ink); font: 1rem/1.6 system-ui, sans-serif }
+  header, section { border-top: 1px solid var(--rule); padding-top: 1rem }
+  header { font-weight: 700; border-width: 3px; border-color: var(--ink) }
+  header span, code { color: var(--accent) }
+  h1 { margin: 1.5rem 0 1rem; font-size: clamp(1.5rem, 5vw, 2rem); line-height: 1.3 }
+  form { display: flex; gap: .6rem }
+  input, button { font: inherit; color: inherit; padding: .65rem .8rem; border: 1px solid var(--ink); border-radius: 3px }
+  input { min-width: 0; flex: 1; background: transparent }
+  button { cursor: pointer; background: var(--ink); color: var(--paper) }
+  output { display: block; margin: 1rem 0 2.5rem; font-weight: 600 }
+  code { overflow-wrap: anywhere }
+  p { margin: .5rem 0 }
+</style>
+<header><span>tauEDGE</span>　/　Local demo · 本机演示</header>
+<main>
+  <h1>Order lookup · 订单查询</h1>
+  <p id="hint">Try 1042 or 1043 · 输入示例订单号 1042 或 1043</p>
+  <form>
+    <input aria-label="Order number · 订单号" aria-describedby="hint" inputmode="numeric"
+           pattern="[0-9]{4}" maxlength="4" required value="1042">
+    <button>Look up · 查询</button>
+  </form>
+  <output aria-live="polite"></output>
+  <section>
+    <strong>Request log · 请求记录</strong>
+    <p><code>GET /</code><br>EDGE → www/index.html</p>
+    <p id="trace" hidden><code></code><br>EDGE → /api → 127.0.0.1:8080</p>
+  </section>
+</main>
+<script>
+  const form = document.querySelector('form');
+  const result = document.querySelector('output');
+  const trace = document.querySelector('#trace');
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const number = form.querySelector('input').value;
+    const path = '/api/orders/' + number;
+    trace.hidden = false;
+    const line = trace.querySelector('code');
+    line.textContent = 'GET ' + path;
+    result.textContent = 'Checking… · 查询中…';
+    const button = form.querySelector('button');
+    button.disabled = true;
+    try {
+      const response = await fetch(path, {cache: 'no-store'});
+      line.textContent += ' · HTTP ' + response.status;
+      const data = await response.json();
+      if (response.status === 404 && data.error === 'unknown order') {
+        result.textContent = 'Order not found · 未找到订单';
+      } else if (response.ok && data.order === number && ['packed', 'shipped'].includes(data.status)) {
+        const state = data.status === 'packed' ? 'Packed · 已打包' : 'Shipped · 已发货';
+        result.textContent = '#' + data.order + '　' + state;
+      } else {
+        throw new Error('Unexpected response');
+      }
+    } catch {
+      result.textContent = 'Check the API on port 8080 · 请检查 8080 上的订单服务';
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</html>

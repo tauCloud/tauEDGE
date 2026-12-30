@@ -1,44 +1,56 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="768" height="336" viewBox="0 0 960 420" role="img" aria-labelledby="title desc">
 <title id="title">Where a request goes / 请求的去向</title>
 <desc id="desc">TCP and UDP use separate listeners on port 18443. The gateway reads files or calls the origin on 8080. / 两个入口使用相同端口号，按路径选择文件或源站。</desc>
+<style>
+  @media (prefers-color-scheme: dark) {
+    [fill="#1b1b19"] { fill: #f0f3f6 }
+    [fill="#45443f"] { fill: #c7cdd4 }
+    [fill="#ae3018"] { fill: #ff8065 }
+    [fill="#fff"] { fill: #0d1117 }
+    [stroke="#1b1b19"] { stroke: #f0f3f6 }
+    [stroke="#45443f"] { stroke: #c7cdd4 }
+    [stroke="#898883"] { stroke: #87919c }
+    [stroke="#ae3018"] { stroke: #ff8065 }
+    [stroke="#fff"] { stroke: #0d1117 }
+  }
+</style>
 <defs>
-<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#4d4c49"/></marker>
-<marker id="teal" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
-<marker id="gold" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#45443f"/></marker>
+<marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
 </defs>
 <g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
 <rect x="0" y="0" width="960" height="420" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
-<text x="28" y="42" text-anchor="start" fill="#b22e16" font-size="16" font-weight="700">FIG. 02</text>
-<text x="118" y="43" text-anchor="start" fill="#181816" font-size="22" font-weight="700">One site, two listeners   /   同一站点，两个入口</text>
-<text x="930" y="43" text-anchor="end" fill="#272624" font-size="17" font-weight="700">tauEDGE</text>
-<path d="M28 57H930" fill="none" stroke="#252422" stroke-width="1.5"/>
-<rect x="28" y="162" width="164" height="90" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="28" y="42" text-anchor="start" fill="#ae3018" font-size="16" font-weight="700">FIG. 02</text>
+<text x="118" y="43" text-anchor="start" fill="#1b1b19" font-size="22" font-weight="700">One site, two listeners   /   同一站点，两个入口</text>
+<text x="930" y="43" text-anchor="end" fill="#1b1b19" font-size="17" font-weight="700">tauEDGE</text>
+<path d="M28 57H930" fill="none" stroke="#1b1b19" stroke-width="1.5"/>
+<rect x="28" y="162" width="164" height="90" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
 <text x="110" y="204" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">curl</text>
-<text x="110" y="229" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">localhost</text>
-<rect x="270" y="86" width="216" height="86" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="110" y="229" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">localhost</text>
+<rect x="270" y="86" width="216" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
 <text x="378" y="126" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">TCP · 18443</text>
-<text x="378" y="151" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">HTTP/1.1  ·  HTTP/2</text>
-<rect x="270" y="244" width="216" height="86" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="378" y="151" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">HTTP/1.1  ·  HTTP/2</text>
+<rect x="270" y="244" width="216" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
 <text x="378" y="284" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">UDP · 18443</text>
-<text x="378" y="309" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">HTTP/3</text>
-<rect x="550" y="162" width="126" height="90" rx="0" fill="#fff" stroke="#151513" stroke-width="1.2"/>
-<rect x="550" y="162" width="4" height="90" fill="#b22e16"/>
+<text x="378" y="309" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">HTTP/3</text>
+<rect x="550" y="162" width="126" height="90" rx="0" fill="#fff" stroke="#1b1b19" stroke-width="1.2"/>
+<rect x="550" y="162" width="4" height="90" fill="#ae3018"/>
 <text x="613" y="204" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Route</text>
-<text x="613" y="229" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">路径</text>
-<rect x="748" y="86" width="184" height="86" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="613" y="229" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">路径</text>
+<rect x="748" y="86" width="184" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
 <text x="840" y="126" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">index.html</text>
-<text x="840" y="151" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">本地文件</text>
-<rect x="748" y="244" width="184" height="86" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="840" y="151" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">本地文件</text>
+<rect x="748" y="244" width="184" height="86" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
 <text x="840" y="284" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">HTTP · 8080</text>
-<text x="840" y="309" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">本地源站</text>
-<path d="M192 207H228V129H266" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
-<path d="M228 207V287H266" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
-<path d="M486 129H613V158" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
-<path d="M486 287H613V256" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
-<path d="M676 207H711V129H744" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
-<path d="M711 207V287H744" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#gold)"/>
-<text x="710" y="108" text-anchor="middle" fill="#222" font-size="20" font-weight="700">/</text>
+<text x="840" y="309" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">本地源站</text>
+<path d="M192 207H228V129H266" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M228 207V287H266" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M486 129H613V158" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M486 287H613V256" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M676 207H711V129H744" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M711 207V287H744" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
+<text x="710" y="108" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">/</text>
 <text x="714" y="316" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="700">/api</text>
-<text x="480" y="382" text-anchor="middle" fill="#353430" font-size="17" font-weight="600">Both listeners use the same routes.   /   TCP 与 UDP 两个入口分别声明相同的路由。</text>
+<text x="480" y="382" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">Both listeners use the same routes.   /   TCP 与 UDP 两个入口分别声明相同的路由。</text>
 </g>
 </svg>

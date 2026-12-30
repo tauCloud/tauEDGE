@@ -1,44 +1,54 @@
-# Route requests to an API
+# Add HTTPS without changing the API
 
 [Tutorial](README.md)  /  02  ·  [简体中文](02-api.zh-CN.md)  ·  [Documentation](../README.md)
 
-Reuse the site from [lesson 1](01-site.md). The goal is to prove which process handles each path. Open a third terminal in the repository root.
+The warehouse wants an HTTPS site. The order service already works over HTTP and cannot load a certificate. Put the certificate on EDGE. The browser negotiates TLS with EDGE, which can then read the path and make a separate HTTP request on loopback.
 
-## Terminal C · Start an origin
-
-```sh
-python3 -I -B examples/tutorial/origin.py serve
+```text
+curl → HTTPS :18443 → EDGE → HTTP :8080 → /api/orders/1042
+     ←     TLS      ←      ←    JSON    ←
 ```
 
-Wait for `Ready on 127.0.0.1 (HTTP 8080, UDP 51820)`. This [demo process](../../examples/tutorial/origin.py) answers two HTTP paths, `/` and `/api/status`. Its UDP socket is for the next lesson. Neither socket serves files from your checkout.
+## What changes in the configuration?
 
-## Terminal B · Compare direct and proxied requests
+Open [gateway-site.toml](../../examples/gateway-site.toml). The `/api` rule still points to `127.0.0.1:8080`. A bare address here selects cleartext HTTP. The new `[inbound.tls]` section configures the **visitor side**. For a remote backend, plan [transport protection](../DISTRIBUTION.md) for the second leg as well.
+
+This example has its own [homepage](../../examples/www/index.html). Use curl to make the same lookup as the button did in lesson 1.
+
+## Compare the two legs
+
+Keep the order service running in B, or start it with `python3 -I -B examples/tutorial/origin.py orders`. Stop the first gateway. In terminal A, from the repository root, use the [same binary](build.md).
 
 ```sh
-curl --noproxy '*' -fsS 'http://127.0.0.1:8080/api/status?via=edge'
-curl --noproxy '*' -4fsS --cacert examples/tls/example-ca.pem 'https://localhost:18443/api/status?via=edge'
+"$EDGE" check -c examples/gateway-site.toml
+"$EDGE" run -c examples/gateway-site.toml
 ```
 
-Both requests should return the same JSON. Look for two GET lines in C.
+In a third terminal at the repository root, ask the service directly, then go through EDGE. The certificate names `localhost`. The test key is public, so keep this lab on loopback and trust the sample CA only for this command.
+
+```sh
+curl --noproxy '*' -fsS http://127.0.0.1:8080/api/orders/1042
+curl --noproxy '*' -4fsS --http1.1 --cacert examples/tls/example-ca.pem https://localhost:18443/api/orders/1042
+```
+
+Both replies should contain the same order. Look in B for two requests with the **full path**, including `/api`.
 
 ```json
-{"origin": "demo", "path": "/api/status?via=edge"}
+{"order": "1042", "status": "packed"}
 ```
 
-The first request establishes that the origin is healthy. The second reaches EDGE over HTTPS. EDGE terminates TLS, matches the `/api` route and forwards the original path and query over local HTTP. A bare `host:port` in this HTTP route selects plaintext upstream traffic.
+If the first fails, check the service on 8080. If only the second fails, check the certificate name and the 18443 listener. A 502 after TLS succeeds points to the connection from EDGE to the service.
 
-## Change one thing
+## Why does the file define port 18443 twice?
 
-```sh
-curl --noproxy '*' -4fsS --cacert examples/tls/example-ca.pem https://localhost:18443/
-```
+![TCP serves HTTP/1.1 and HTTP/2. UDP serves HTTP/3. Both select a file or an origin by path.](../diagrams/request.svg)
 
-You should see HTML and **no new request** in C. The default file handler answered `/`. For a second experiment, stop C with Ctrl+C. The API request should now fail while the homepage still loads. Restart C before lesson 3.
+HTTP/1.1 and HTTP/2 use TCP. HTTP/3 uses QUIC over UDP. `http3_port` advertises the port. The second listener actually binds UDP. Both need the same `/api` rule or the result can depend on which protocol the browser picks.
 
-If the direct request fails, check C and port `8080`. If only the HTTPS request fails, check the certificate, the TCP listener and the route in [gateway-site.toml](../../examples/gateway-site.toml). For an encrypted connection between hosts, see [origin TLS](../DISTRIBUTION.md).
+A successful configuration check cannot tell you whether those sockets are free. If startup fails, check both TCP and UDP on 18443.
 
-**Checkpoint** · Stop the gateway in A with Ctrl+C. Leave C running. If you are done, stop C too.
+If `curl -V` lists HTTP2 or HTTP3, try `--http2` or `--http3-only` in place of `--http1.1`. Compare the order and the log in B again. Stop A and B with Ctrl+C.
 
 ---
 
-← [Serve an HTTPS site](01-site.md)  ·  [Forward TCP and UDP](03-forwarding.md) →
+← [Why does the page load but the order lookup fail?](01-site.md)  ·  [When should the gateway forward the whole connection?](03-forwarding.md) →

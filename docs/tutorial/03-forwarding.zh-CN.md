@@ -1,44 +1,53 @@
-# 转发 TCP 和 UDP
+# 什么时候该直接转发 TCP 和 UDP？
 
 [教程目录](README.zh-CN.md)  /  03  ·  [English](03-forwarding.md)  ·  [文档索引](../README.md)
 
-保留终端 C 的源站。跳过第二课的读者请先在 C 运行 `python3 -I -B examples/tutorial/origin.py serve`。在 A 换用带两个固定目标的[网关配置](../../examples/gateway.toml)。
+仓库又接了一台扫码器。按一下“测试”，它就发出一条 UDP 消息。原有应用已经能读懂这条消息，网关只要把它送过去，再把回复带回来。这里没有可以匹配的 URL。
+
+应用还提供一个 TCP 状态端口。[gateway.toml](../../examples/gateway.toml) 为这两种流量各开一个入口。沿每一行从左往右读，回复再沿原路回来。
+
+```text
+                 listen              target
+curl   → TCP →   EDGE :18080    →    127.0.0.1:8080
+probe  → UDP →   EDGE :51821    →    127.0.0.1:51820
+```
+
+扫码器填的是 `listen`，网关转发时连的是 `target`。每个入口只有一个固定去处。TCP 传递连续字节，UDP 则保留每条消息的边界。配置里的 `vpn-forward` 只是名称，这次接收消息的是回显服务。
+
+## 扫码器能收到回复吗？
+
+先停掉前几课的程序。在终端 B 从仓库根目录启动两个服务。[同一个 Python 脚本](../../examples/tutorial/origin.py)运行 `serve` 时扮演应用，稍后运行 `probe` 时扮演扫码器。
 
 ```sh
-"$EDGE" check -c examples/gateway.toml
+python3 -I -B examples/tutorial/origin.py serve
+```
+
+在终端 A 启动[网关](build.zh-CN.md)。
+
+```sh
 "$EDGE" run -c examples/gateway.toml
 ```
 
-## 沿端口号看数据流
-
-```text
-client               tauedge run             origin.py
-curl   ── TCP ──►    127.0.0.1:18080   ──►   127.0.0.1:8080
-probe  ── UDP ──►    127.0.0.1:51821   ──►   127.0.0.1:51820
-```
-
-在 B 分别向两个入口发送一次请求。
+再开一个终端，发一次测试消息，然后读一次状态页。
 
 ```sh
-curl --noproxy '*' -fsS http://127.0.0.1:18080/
 python3 -I -B examples/tutorial/origin.py probe
+curl --noproxy '*' -fsS http://127.0.0.1:18080/
 ```
-
-预期输出如下。
 
 ```text
-{"origin": "demo", "path": "/"}
 UDP 51821 -> 51820 -> hello
+{"origin": "demo", "path": "/"}
 ```
 
-**为什么同样访问 `/`，首页变成了 JSON？** 这里的入口转发整个 TCP 字节流，由 Python 源站读取 HTTP 请求并选择响应。第二课使用 `reverse_proxy`，EDGE 可以读取路径并直接返回文件。
+探针收到原样返回的字节后才会打印 `hello`。如果只有 TCP 能通，单独核对 UDP 两端的地址。直接发到 51820 会绕过网关。
 
-UDP 探针向 `51821` 发送 `hello` 并校验收到的回显。即使 TCP 测试通过，UDP 回程也可能单独失败。`vpn-forward` 只是标签。本课的目标是回显服务。换成 VPN 端点时，密钥由该端点管理。
+## 为什么同一个首页变成了 JSON？
 
-UDP 超时时，确认 C 仍在运行，并对照 `listen` 和 `target`。探针应发往 `51821`，直接发往 `51820` 会绕过 EDGE。
+[第一课](01-site.zh-CN.md)访问的也是这个网址。当时 EDGE 读了路径，决定返回首页文件。现在入口换成 `type = "tcp"`，整条字节流都交给了 8080。读到 `GET /` 的是 Python，它对这个路径的回答就是 JSON。需要按路径区分去处时，再选 `reverse_proxy`。
 
-**检查点** · 在 A 和 C 分别按 Ctrl+C 停止服务。想尝试两个健康源站轮询，可查看 [gateway-pool.toml](../../examples/gateway-pool.toml)，它还需要一个运行在 `8081` 的服务。
+在 A、B 按 Ctrl+C 停止。
 
 ---
 
-← [让站点和 API 共用入口](02-api.zh-CN.md)  ·  [跟踪一次配置发布](04-cluster.zh-CN.md) →
+← [订单服务只懂 HTTP，网站怎么用 HTTPS？](02-api.zh-CN.md)  ·  [换了后端，下一条连接会去哪里？](04-cluster.zh-CN.md) →

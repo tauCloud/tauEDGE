@@ -8,7 +8,7 @@
 
 | 当前情况 | 下一步 |
 |---|---|
-| 第一次构建 | 按[源码构建](tutorial/README.zh-CN.md#从源码构建网关)检出与 CI 相同的配方版本，保留当前终端里的 `TAUCLOUD_REGISTRY` |
+| 第一次构建 | 按[源码构建](tutorial/build.zh-CN.md#从源码构建网关)检出与 CI 相同的配方版本，保留当前终端里的 `TAUCLOUD_REGISTRY` |
 | 已经有二进制文件 | 按[部署说明](DEPLOY.md)核对摘要、安装和回退 |
 | 升级早期组合版本 | 先读[进程关系](ARCHITECTURE.zh-CN.md)，再按下表拆分配置 |
 

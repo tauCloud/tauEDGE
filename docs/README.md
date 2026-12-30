@@ -10,8 +10,8 @@ The home page, tutorial and architecture guide are available in both languages. 
 
 | 目标 | English | 简体中文 | 文件 / Files |
 |---|---|---|---|
-| 01 | [Serve a site](tutorial/01-site.md) | [发布站点](tutorial/01-site.zh-CN.md) | [gateway-site.toml](../examples/gateway-site.toml) |
-| 02 | [Proxy an API](tutorial/02-api.md) | [API 反代](tutorial/02-api.zh-CN.md) | [origin.py](../examples/tutorial/origin.py) |
+| 01 | [Follow an order lookup](tutorial/01-site.md) | [跟着一次订单查询走](tutorial/01-site.zh-CN.md) | [shop.toml](../examples/tutorial/shop.toml) |
+| 02 | [Add HTTPS to an HTTP API](tutorial/02-api.md) | [给订单服务加 HTTPS](tutorial/02-api.zh-CN.md) | [gateway-site.toml](../examples/gateway-site.toml) |
 | 03 | [Forward TCP and UDP](tutorial/03-forwarding.md) | [TCP 和 UDP 转发](tutorial/03-forwarding.zh-CN.md) | [gateway.toml](../examples/gateway.toml) |
 | 04 | [Trace a rollout](tutorial/04-cluster.md) | [跟踪配置发布](tutorial/04-cluster.zh-CN.md) | [e2e_cluster.py](../scripts/e2e_cluster.py) |
 
@@ -52,7 +52,7 @@ The home page, tutorial and architecture guide are available in both languages. 
 
 | 现象 / Symptom | 先查什么 / First check |
 |---|---|
-| `check` 通过但启动失败 · Startup fails after validation | [端口是否已占用，TCP 和 UDP 分别检查 / Check both transports](tutorial/01-site.md) |
+| `check` 通过但启动失败 · Startup fails after validation | [端口是否已占用，TCP 和 UDP 分别检查 / Check both transports](tutorial/02-api.md) |
 | 首页正常但 API 失败 · Only the API fails | [直连源站后对照路径 / Compare the origin and gateway](tutorial/02-api.md) |
 | HTTP/2 正常但 HTTP/3 失败 · Only HTTP/3 fails | [客户端能力和 UDP 入口 / Check curl and the UDP listener](WEB.md#试用-httpshttp2-和-http3) |
 | 配置已安装但未生效 · Installed without application | [核对托管文件和回执 / Check the file and receipt](CLUSTER.md#复制分批与回执) |

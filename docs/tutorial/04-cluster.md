@@ -1,37 +1,40 @@
-# Follow a configuration rollout
+# Which server gets the next connection?
 
 [Tutorial](README.md)  /  04  ·  [简体中文](04-cluster.zh-CN.md)  ·  [Documentation](../README.md)
 
-Imagine moving the API to another server. Writing a new address to disk shows that the node received the file. How do you know the running gateway actually switched?
+The warehouse is moving its TCP service from port 8080 to 8081. The scanners must keep using the same address. You update the gateway's `target` and leave `listen` alone. Can you switch the next warehouse as soon as the file arrives?
 
-![The watcher checks a majority and installs a file. The gateway confirms application and the watcher reports the matching digest.](../diagrams/cluster.svg)
+Imagine finding these three observations on the first gateway.
 
-## Run a disposable cluster
+| Evidence | What you know |
+|---|---|
+| `installed` | The watcher wrote the new TOML to disk. The running gateway might still use 8080. |
+| `applied` for this revision | The gateway accepted the file. The service on 8081 could still be down. |
+| A **new** connection returns the reply unique to 8081 | A real request reached the new service and came back. |
 
-Stop the previous examples first. In terminal A use the executable from [setup](README.md). The [exercise](../../scripts/e2e_cluster.py) creates temporary identities, loopback processes and separate test directories. It needs Python and the `openssl` command. The deployed gateway needs neither tool to run these cluster commands.
+Use the matching receipt to gate the next batch. Test the actual service as well. An existing TCP session can still be talking to the old server.
+
+## How does the center know which file was applied?
+
+![The watcher checks a majority, installs the file, then reports the digest that the gateway acknowledged.](../diagrams/cluster.svg)
+
+With three centers, `cluster watch` checks that at least two agree on the leader and snapshot digest. The leader supplies the file. After applying it, `tauedge run` writes the digest to a local `.applied` file. The watcher checks that the digest matches before reporting back. An old receipt on disk cannot confirm a new file.
+
+## Watch a real switch
+
+Stop the other examples. From the repository root, use the [gateway from setup](build.md), Python and the OpenSSL CLI. The [lab](../../scripts/e2e_cluster.py) creates and removes temporary certificates, directories and processes.
 
 ```sh
 python3 -I -B scripts/e2e_cluster.py --edge "$EDGE"
 ```
 
-Expect five `PASS` lines and exit code 0. The command can be quiet during elections. These checks run separate scenarios. Flags such as `--vpn` and `--tide` select different exercises.
+Look for five `PASS` lines and exit code 0. Two checks answer the warehouse question directly.
 
-| Look for | What it establishes |
-|---|---|
-| `election` | The branch can recover after a leader stops. |
-| `resumable replication` | A replacement leader can recover a snapshot. A minority cannot publish alone. |
-| `batched rollout` | Later nodes can wait for the first batch to apply a change. |
-| `stale receipts` | A receipt for the previous file cannot advance the new revision. |
-| `switched its origin` | The running gateway sends a new connection to the updated destination. |
+- `stale receipts` leaves the old digest in place. The center sees installation and waits for a matching digest.
+- `switched its origin` uses one center and two real TCP services on dynamically assigned ports. The script connects through the same listener before and after the change and sends `ping`. Each service replies with its own port number.
 
-## Read the receipt
-
-In a three-center setup, the watcher checks that a majority agrees on the active center and snapshot digest. Only the active center supplies file contents. `installed` means the watcher wrote the managed TOML. After the gateway applies it, the gateway writes a local `.applied` file. The watcher compares the digest before reporting application to the center.
-
-When installation succeeds but application is pending, inspect the gateway log and the managed path. Some changes require a restart. For rollback, publish the previous content under a **higher revision**. Preserve the managed file so the branch remembers its current revision.
-
-The exercise cleans up its temporary directories and child processes. To reproduce the steps manually, follow [the single-center example](../CLUSTER.md#单中心) and then add two centers. See [mesh](../MESH.md) when the goal is to discover or share a service.
+The other checks cover election, replication and batched rollout. A deliberate restart-only change can log `restart required`. On a live node stuck at `installed`, check that log and the managed file path. To roll back, publish the old contents with a **higher revision**. See [manual setup](../CLUSTER.md#单中心).
 
 ---
 
-← [Forward TCP and UDP](03-forwarding.md)  ·  [Architecture and deployment](../ARCHITECTURE.md) →
+← [When should the gateway forward the whole connection?](03-forwarding.md)  ·  [Architecture and deployment](../ARCHITECTURE.md) →

@@ -7,19 +7,39 @@ import threading
 from urllib.parse import urlsplit
 
 HOST = "127.0.0.1"
+ORDERS = {"/api/orders/1042": "packed", "/api/orders/1043": "shipped"}
 
 
 class Origin(BaseHTTPRequestHandler):
     def do_GET(self):
-        if urlsplit(self.path).path not in ("/", "/api/status"):
+        path = urlsplit(self.path).path
+        status = 200
+        if path in ORDERS:
+            data = {"order": path.split("/")[-1], "status": ORDERS[path]}
+        elif path.startswith("/api/orders/"):
+            status = 404
+            data = {"error": "unknown order"}
+        elif path in ("/", "/api/status"):
+            data = {"origin": "demo", "path": self.path}
+        else:
             self.send_error(404)
             return
-        body = (json.dumps({"origin": "demo", "path": self.path}) + "\n").encode()
-        self.send_response(200)
+        body = (json.dumps(data) + "\n").encode()
+        self.send_response(status)
+        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+
+def orders():
+    with ThreadingHTTPServer((HOST, 8080), Origin) as http:
+        print("Orders on http://127.0.0.1:8080", flush=True)
+        try:
+            http.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 def serve():
@@ -47,9 +67,11 @@ def probe():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["serve", "probe"])
+    parser.add_argument("action", choices=["orders", "serve", "probe"])
     args = parser.parse_args()
-    if args.action == "serve":
+    if args.action == "orders":
+        orders()
+    elif args.action == "serve":
         serve()
     else:
         probe()

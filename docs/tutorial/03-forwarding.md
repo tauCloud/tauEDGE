@@ -1,44 +1,53 @@
-# Forward TCP and UDP
+# When should the gateway forward the whole connection?
 
 [Tutorial](README.md)  /  03  ·  [简体中文](03-forwarding.zh-CN.md)  ·  [Documentation](../README.md)
 
-Keep the origin in terminal C. If you skipped lesson 2, run `python3 -I -B examples/tutorial/origin.py serve` in C first. In A, use the [gateway configuration](../../examples/gateway.toml) with two fixed targets.
+The warehouse now has a scanner. It sends one UDP datagram when someone presses **Test**. The existing application understands the message. The gateway only needs to get it there and return the reply. There is no URL to match.
+
+The same application also has a TCP status port. Here is how [gateway.toml](../../examples/gateway.toml) connects the two services. Read each row from left to right, then follow the reply back.
+
+```text
+                 listen              target
+curl   → TCP →   EDGE :18080    →    127.0.0.1:8080
+probe  → UDP →   EDGE :51821    →    127.0.0.1:51820
+```
+
+The device sends to `listen`. EDGE sends to `target`. Both rows have a fixed destination. The TCP listener passes a stream of bytes. The UDP listener preserves the boundaries between messages. The tag `vpn-forward` is just a name. This lab uses an echo service.
+
+## Did the reply make it back?
+
+Stop previous examples. From the repository root, start both services in terminal B. The [Python helper](../../examples/tutorial/origin.py) plays the application. Its `probe` command will play the scanner.
 
 ```sh
-"$EDGE" check -c examples/gateway.toml
+python3 -I -B examples/tutorial/origin.py serve
+```
+
+In terminal A, start the [gateway](build.md).
+
+```sh
 "$EDGE" run -c examples/gateway.toml
 ```
 
-## Follow the port numbers
-
-```text
-client               tauedge run             origin.py
-curl   ── TCP ──►    127.0.0.1:18080   ──►   127.0.0.1:8080
-probe  ── UDP ──►    127.0.0.1:51821   ──►   127.0.0.1:51820
-```
-
-In B, send one request through each listener.
+In a third terminal, send one message and request the status page.
 
 ```sh
-curl --noproxy '*' -fsS http://127.0.0.1:18080/
 python3 -I -B examples/tutorial/origin.py probe
+curl --noproxy '*' -fsS http://127.0.0.1:18080/
 ```
-
-Expect two lines.
 
 ```text
-{"origin": "demo", "path": "/"}
 UDP 51821 -> 51820 -> hello
+{"origin": "demo", "path": "/"}
 ```
 
-**Why did `/` change from HTML to JSON?** This listener forwards the TCP stream. The Python origin receives the HTTP request and chooses the response. Lesson 2 used `reverse_proxy`, where EDGE could read the path and choose the file itself.
+The probe prints `hello` only after it receives the original bytes back. If only TCP works, check the UDP addresses separately. Sending directly to 51820 would bypass EDGE.
 
-The UDP probe sends `hello` to `51821` and checks the reply. It can detect a broken return path even if the TCP test succeeds. The `vpn-forward` tag is only a label. In this lab the destination is an echo socket. If you substitute a VPN endpoint, that endpoint owns the VPN keys.
+## Why did the homepage turn into JSON?
 
-If UDP times out, confirm C is running and compare `listen` with `target`. The probe must send to `51821`. Sending directly to `51820` would bypass EDGE.
+[Lesson 1](01-site.md) used the very same URL. That listener read the path and chose a file. With `type = "tcp"` the whole stream goes to 8080. Python now reads `GET /` and returns JSON. To make different paths go to different places, switch back to `reverse_proxy`.
 
-**Checkpoint** · Stop A and C with Ctrl+C. For two healthy origins and round-robin selection, see [gateway-pool.toml](../../examples/gateway-pool.toml). It needs a second server on port `8081`.
+Stop A and B with Ctrl+C.
 
 ---
 
-← [Route requests to an API](02-api.md)  ·  [Follow a configuration rollout](04-cluster.md) →
+← [Add HTTPS without changing the API](02-api.md)  ·  [Which server gets the next connection?](04-cluster.md) →

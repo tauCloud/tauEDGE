@@ -2,45 +2,23 @@
 
 [English](README.md)  ·  [文档索引](../README.md)
 
-从浏览器的一次请求开始，最后在同一台机器上观察三个配置中心如何完成发布。全程用普通用户运行，所有监听器只绑定回环地址。
+仓库同事想在一个网页里查订单有没有发货。查询框是写好的 HTML 文件，订单状态却随时会变，得问仓库里的订单服务。怎么让同一个网址既能打开页面，又能查到最新状态？
 
-| 课程 | 你将验证什么 |
+[从订单查询页开始 →](01-site.zh-CN.md)
+
+只读教程也能跟着请求走一遍。想在本机动手，先[准备网关和 Python 环境](build.zh-CN.md)。前两课用浏览器和 curl 验证，所有示例只监听本机回环地址。
+
+## 按需求选一课
+
+| 你遇到的情况 | 动手看什么 |
 |---|---|
-| [01 · 发布 HTTPS 站点](01-site.zh-CN.md) | 无需后端，默认网关就能返回首页。 |
-| [02 · 让站点和 API 共用入口](02-api.zh-CN.md) | 同一个端口上的两条路径可以走向不同的目的地。 |
-| [03 · 转发 TCP 和 UDP](03-forwarding.zh-CN.md) | 字节流和数据报通过独立入口到达同一个示例程序。 |
-| [04 · 跟踪配置发布](04-cluster.zh-CN.md) | 观察主中心切换，以及运行中的网关如何确认新回源地址。 |
+| 页面能开，订单却查不出来 | [01 · 跟着一次点击走](01-site.zh-CN.md)，看看订单不存在和服务连不上有什么区别。 |
+| 网站要上 HTTPS，订单服务只支持 HTTP | [02 · 决定在哪里解密](02-api.zh-CN.md)，用同一笔订单对照两段连接。 |
+| 扫码器用 UDP，应用自己处理协议 | [03 · 选转发方式](03-forwarding.zh-CN.md)，看看为什么换个入口，首页就变了。 |
+| 新服务器要接手旧服务 | [04 · 验证配置发布](04-cluster.zh-CN.md)，对照回执和真实连接，判断什么时候可以继续切换。 |
 
-## 准备终端
-
-使用 Linux 或 macOS，准备 POSIX shell、Git、curl 和 Python 3.10 以上版本。第 4 课还需要 OpenSSL 命令行工具。Python 仅用于实验辅助程序。每个终端都从同一个仓库根目录开始。
-
-```sh
-git clone https://github.com/tauCloud/tauEDGE.git
-cd tauEDGE
-```
-
-**已有网关程序？** 在终端 A 运行 `EDGE=$(command -v tauedge)`，也可以将 `EDGE` 设为可执行文件的绝对路径。运行 `"$EDGE" --features`，确认输出包含 `tauedge gateway`，然后进入[第一课](01-site.zh-CN.md)。
-
-## 从源码构建网关
-
-安装 Xmake 3 或更高版本和支持 C++23 的编译工具链。下面的命令与 CI 一样，使用[组件锁文件](../../deps/components.lock)指定的配方仓库提交。在全新检出的仓库中运行一次，确保当前终端未设置 `TAUCLOUD_LOCAL`。
-
-```sh
-registry=$(python3 -c 'import json; print(json.load(open("deps/components.lock"))["tauRepo"])')
-git clone --no-checkout https://github.com/tauCloud/tauRepo.git build/registry
-git -C build/registry checkout --detach "$registry"
-export TAUCLOUD_REGISTRY="$PWD/build/registry"
-xmake f -P . -c -m release -o build-gateway -y
-xmake build -P . -y tauedge
-EDGE=$(find "$PWD/build-gateway" -type f -name tauedge -print -quit)
-"$EDGE" --features
-```
-
-保持终端 A 打开。后面四课都用 `EDGE` 指向这个文件。重新打开终端后执行最后两行即可。更换项目版本时，先切换配方仓库到对应提交，再重新配置构建。已有 `build/registry` 时跳过克隆该目录的命令。
-
-如果构建时提示找不到 PACE 分支，先用 `git -C build/registry rev-parse HEAD` 对照锁文件，再确认当前终端已导出 `TAUCLOUD_REGISTRY`。可选出站协议见[组件构建](../COMPONENTS.md)。
+只想搭网站，读完前两课就够了。后两课可以独立操作。
 
 ---
 
-[发布第一个 HTTPS 站点](01-site.zh-CN.md) →
+[首页能打开，为什么查不到订单？](01-site.zh-CN.md) →

@@ -6,9 +6,11 @@ tauEDGE 可以发布静态网站、反向代理 HTTP 请求、转发 TCP 字节�
 
 > **开发分支** · 当前目标为 [Beta 1](docs/releases/beta1-candidate.md)。配置和 API 仍可能变化，升级前用 `tauedge --features` 核对[构建能力](docs/COMPONENTS.md)。
 
-## 发布第一个页面
+**第一次接触网关？** [跟着一次订单查询走](docs/tutorial/01-site.zh-CN.md)，看看为什么页面能打开，点查询却会报错。
 
-从仓库根目录运行以下命令，需要 `PATH` 中已有 `tauedge`。也可以按[源码构建步骤](docs/tutorial/README.zh-CN.md#从源码构建网关)使用 Xmake 3、C++23 和 [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1) 编译默认网关。
+## 发布第一个 HTTPS 页面
+
+从仓库根目录运行以下命令，需要 `PATH` 中已有 `tauedge`。也可以按[源码构建步骤](docs/tutorial/build.zh-CN.md#从源码构建网关)使用 Xmake 3、C++23 和 [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1) 编译默认网关。
 
 ```sh
 tauedge --features

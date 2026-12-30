@@ -6,9 +6,11 @@ tauEDGE serves websites, proxies HTTP requests and forwards TCP streams and UDP 
 
 > **Development branch** · [Beta 1 candidate](docs/releases/beta1-candidate.md). Configuration and APIs may change. Check `tauedge --features` against your [build profile](docs/COMPONENTS.md) before upgrading.
 
-## Serve your first page
+**New to gateways?** [Trace an order lookup](docs/tutorial/01-site.md) from a browser click to the backend. See why a working homepage can still have a broken search button.
 
-From the repository root, use an installed gateway on `PATH`. If you need a binary, [build the default gateway](docs/tutorial/README.md#build-a-gateway-from-source) with Xmake 3, C++23 and [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1).
+## Serve your first HTTPS page
+
+From the repository root, use an installed gateway on `PATH`. If you need a binary, [build the default gateway](docs/tutorial/build.md#build-a-gateway-from-source) with Xmake 3, C++23 and [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1).
 
 ```sh
 tauedge --features
