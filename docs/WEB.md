@@ -1,5 +1,11 @@
 # 静态网站与 HTTP 反向代理
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Web serving**　Start with [a working site](tutorial/01-site.md). Use `files` to serve a public directory and `routes` to select origins. Keep both listener configurations aligned when adding HTTP/3.
+
+[HTTPS and HTTP/3](#试用-httpshttp2-和-http3) · [Share a site with WAVE](#网站与独立代理) · [File rules](#文件发布规则) · [Origins](#反向代理回源) · [Caching](#多节点分发和公开资源缓存) · [Connection pools](#回源连接池) · [Streaming](#流式转发) · [WebSocket and gRPC](#websocket-和原生-grpc)
+
 网关使用 `type = "reverse_proxy"` 发布网站。一个监听器可以同时提供本地文件和后端 API。静态站点无需额外的 HTTP 服务进程。下面是最小明文示例。
 
 ```toml
@@ -37,7 +43,11 @@ curl -4 --http2 --cacert examples/tls/example-ca.pem -I https://localhost:18443/
 curl -4 --http3-only --cacert examples/tls/example-ca.pem https://localhost:18443/
 ```
 
-示例的 `/api` 需要本机 8080 端口的应用。上线前替换公开的示例证书和私钥，并为 TCP 和 UDP 分别配置防火墙。不要在系统全局信任示例 CA。
+![同一域名的 TCP 与 UDP 请求经过各自入口，按路径选择文件或 HTTP 源站](diagrams/request.svg)
+
+首页可独立运行。`/api` 需要本机 8080 端口的应用。[反代练习](tutorial/02-api.zh-CN.md)提供可直接运行的源站，并演示如何通过日志判断请求走向。
+
+上线前替换公开的示例证书和私钥，并为 TCP 和 UDP 分别配置防火墙。不要在系统全局信任示例 CA。
 
 | 入口 | 配置 |
 | --- | --- |

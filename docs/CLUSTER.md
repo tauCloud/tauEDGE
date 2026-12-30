@@ -1,6 +1,20 @@
 # 原生配置中心
 
-开发版的 `tauedge cluster` 用 C++ 和 PACE 实现。普通网关、中心和分节点可以使用同一个默认构建的可执行文件。无需 Python、TIDE、WAVE 或 PORT。中心和同步代理作为独立进程启动，普通 `tauedge run` 不会加入集群。
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Configuration centers**　Run `cluster serve` at the centers and `cluster watch` on the branch. The branch verifies a majority before installation. Use the application receipt to decide when to advance a rollout. [Try the lab](tutorial/04-cluster.md).
+
+[One center](#单中心) · [Failover](#多中心和故障处理) · [Receipts](#复制分批与回执) · [Key rotation](#中心滚动换钥) · [Transport](#跨节点传输)
+
+默认构建的 `tauedge` 可以承担下列三项工作。每项独立启动，运行时无需 Python、TIDE、WAVE 或 PORT。只想看一次完整发布时，可先跑[本机演练](tutorial/04-cluster.zh-CN.md)。
+
+| 进程 | 在哪里运行 | 观察什么 |
+|---|---|---|
+| `tauedge cluster serve` | 各配置中心 | 主中心、快照版本、分节点回执 |
+| `tauedge cluster watch` | 分节点 | 主中心与多数派是否一致、文件是否已安装 |
+| `tauedge run` | 分节点 | 服务是否应用配置、是否写出对应的 `.applied` |
+
+![分节点与中心核对版本，网关应用后由同步代理发送回执](diagrams/cluster.svg)
 
 分节点主动连接各中心，适合只允许出站的环境。只有当选的主中心可以发回文件内容。备用中心参加心跳和投票，向分节点确认主中心身份及配置摘要。这里下发的是完整的 EDGE 网关配置。PORT、WAVE 仍各自管理配置，服务发现和跨节点转发见[分发进程](MESH.md)。
 

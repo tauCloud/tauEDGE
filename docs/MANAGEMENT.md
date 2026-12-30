@@ -1,5 +1,11 @@
 # 本机管理接口
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Local management**　Management is off by default. Enable the loopback listener and provision a separate read-only key for monitoring. The [API contract](../api/management.yaml) includes signing examples.
+
+[Permissions](#启用与权限) · [Signing](#请求签名) · [Safe retries](#安全重试写操作) · [Endpoints](#接口与数据范围)
+
 管理接口默认关闭。启用后，本机运维工具可以查询节点、监听器状态和流量、断开指定会话或设备，并请求重新读取配置。接口使用独立的回环 TCP 监听，提供 HTTP/1.1。路径、请求体、响应及签名测试向量见 [OpenAPI 3.1 规范](../api/management.yaml)。
 
 ## 启用与权限

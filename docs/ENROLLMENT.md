@@ -1,5 +1,11 @@
 # 设备注册和专属订阅
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Device enrollment**　Use `tauwave enroll` for invitations and subscriptions. The VPN node consumes exported public keys. Keep enrollment state and invitations outside the public web root.
+
+[User steps](#用户怎么用) · [Administration](#管理员准备) · [Publishing](#发布入口) · [State](#状态保护和边界)
+
 由 `tauwave enroll` 管理账号邀请、设备注册和订阅。注册服务使用独立的 JSON 设置和状态文件，VPN 节点通过 `tauwave run` 加载导出的设备公钥表。需要 HTTPS 时，可在注册服务所在主机另启 `tauedge` 做反向代理。三个进程职责不同，网关无需读取注册库、设备私钥或邀请令牌文件。
 
 从旧版合并部署迁移时，先备份设置、模板、状态库与已部署的公钥表，保留原有的路径关系和网络顺序。使用 `tauwave enroll list settings.json` 核对设备清单。下文的 `init` 只用于首次创建注册库。

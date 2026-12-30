@@ -1,5 +1,11 @@
 # 独立网关的本地安装与升级
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Install and roll back**　Use `deploy_gateway.sh` with a trusted digest and a configuration outside the version directory. The script switches the `current` symlink. Restart and probe the service separately.
+
+[Install](#首次安装) · [Upgrade and rollback](#升级与回退) · [Verify a candidate](#候选构建核对)
+
 Linux 和 macOS 可用 [deploy_gateway.sh](../scripts/deploy_gateway.sh) 管理独立 EDGE 的多个构建。只需要系统 shell、常用文件工具和 sha256sum 或 shasum。默认构建无需 Python、TIDE、WAVE 或 PORT。服务进程、开机启动和配置文件由部署者独立管理。
 
 ## 首次安装

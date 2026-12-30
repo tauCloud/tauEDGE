@@ -1,5 +1,11 @@
 # 在 Gateway 上发布 frp 服务
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**frp interoperability**　Choose the PORT client or server to match the external peer. Match transport, authentication and `tcp_mux` settings at both ends. The gateway forwards traffic to the local server.
+
+[TCP lab](#用默认示例验证-tcp) · [Official peers](#与官方实现搭配) · [Proxy types](#选择代理类型) · [Limits](#部署限制与验证) · [Private access](#私有访问)
+
 默认 tauEDGE 网关将访客流量转发给本机的 `tauport-server`。[tauPORT](https://github.com/tauCloud/tauPORT) 提供 frp v1 的客户端与服务端，可分别对接官方 frps 和 frpc。互通测试覆盖 [frp 0.71.0](https://github.com/fatedier/frp/releases/tag/v0.71.0) 和 [frp 0.72.1](https://github.com/fatedier/frp/releases/tag/v0.72.1)。两端都使用 tauPORT 时，也可选择支持多个服务标签共享同一 TLS 端点的[原生协议](TUNNEL.md)。
 
 | 配置 | 边缘端 | 内网端 |

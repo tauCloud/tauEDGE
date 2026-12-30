@@ -1,5 +1,11 @@
 # 用 WireGuard 连接同一账号下的设备
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**WireGuard devices**　WAVE authenticates devices and manages address leases. EDGE can forward encrypted UDP to WAVE. To allow access to a LAN or egress through the node, grant the required routes explicitly.
+
+[Keys](#准备密钥) · [Node configuration](#配置节点) · [Rotate keys](#轮换密钥) · [Address assignment](#自动分配地址) · [Leases](#离线维护地址租约) · [LAN access](#通过设备访问授权的局域网) · [Egress device](#按目标网段选择出口设备) · [Client checks](#配置设备并验证) · [Kernel peers](#linux-内核对端验收) · [Node egress](#由节点出网或接入代理链)
+
 独立的 `tauwave` 可以作为 WireGuard UDP 响应端，在内存中把已认证的 IP 包转发给同一账号的另一台设备。节点可以按账号自动分配双栈地址，也可以将指定的局域网网段交给某台设备转发。节点无需创建系统 TUN 设备或修改主机路由，可以指定同账号设备转发选定网段，也可以按设备授权节点提供用户态 TCP、UDP 出口和代理分流。如需由 tauEDGE 提供公网入口，可将 UDP 转发到 WAVE 的监听地址。两者在同一台主机上时，请使用不同的监听地址或端口。
 
 ## 准备密钥

@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="345.6" viewBox="0 0 960 432" role="img" aria-labelledby="title desc">
+<title id="title">tauEDGE · Process map / 进程关系</title>
+<desc id="desc">Clients reach the gateway, which serves files or forwards traffic. Optional peers run independently. / 网关提供文件或转发流量，其他服务按需独立运行。</desc>
+<defs>
+<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#4d4c49"/></marker>
+<marker id="teal" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+<marker id="gold" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+</defs>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="960" height="432" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
+<text x="28" y="42" text-anchor="start" fill="#b22e16" font-size="16" font-weight="700">FIG. 01</text>
+<text x="118" y="43" text-anchor="start" fill="#181816" font-size="22" font-weight="700">Process map   /   进程关系</text>
+<text x="930" y="43" text-anchor="end" fill="#272624" font-size="17" font-weight="700">tauEDGE</text>
+<path d="M28 57H930" fill="none" stroke="#252422" stroke-width="1.5"/>
+<rect x="28" y="111" width="186" height="86" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="121" y="151" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Client</text>
+<text x="121" y="176" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">客户端</text>
+<rect x="328" y="110" width="268" height="88" rx="0" fill="#fff" stroke="#151513" stroke-width="1.2"/>
+<rect x="328" y="110" width="4" height="88" fill="#b22e16"/>
+<text x="462" y="151" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauedge run</text>
+<text x="462" y="176" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Gateway  /  网关</text>
+<rect x="714" y="72" width="216" height="72" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="822" y="105" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Local files</text>
+<text x="822" y="130" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">本地文件</text>
+<rect x="714" y="166" width="216" height="72" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="822" y="199" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Origin service</text>
+<text x="822" y="224" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">上游服务</text>
+<path d="M214 154H324" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<text x="270" y="140" text-anchor="middle" fill="#262623" font-size="15" font-weight="500">TCP / UDP</text>
+<path d="M596 154H655V108H710" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
+<path d="M655 154V202H710" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#teal)"/>
+<text x="28" y="262" text-anchor="start" fill="#353430" font-size="18" font-weight="600">Optional processes   /   按需独立启动</text>
+<path d="M342 256H930" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
+<rect x="28" y="283" width="216" height="80" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="136" y="320" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">cluster</text>
+<text x="136" y="345" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Config  /  配置发布</text>
+<rect x="258" y="283" width="206" height="80" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="361" y="320" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">mesh</text>
+<text x="361" y="345" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Discovery  /  发现</text>
+<rect x="478" y="283" width="219" height="80" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="587.5" y="320" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauWAVE</text>
+<text x="587.5" y="345" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Proxy · VPN  /  接入</text>
+<rect x="711" y="283" width="219" height="80" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="820.5" y="320" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauPORT</text>
+<text x="820.5" y="345" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Tunnel  /  反向隧道</text>
+<text x="480" y="405" text-anchor="middle" fill="#353430" font-size="17" font-weight="600">TIDE adds outbound protocols at build time.   /   TIDE 在编译时提供可选出站协议。</text>
+</g>
+</svg>

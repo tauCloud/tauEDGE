@@ -1,0 +1,44 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="768" height="323.20000000000005" viewBox="0 0 960 404" role="img" aria-labelledby="title desc">
+<title id="title">Two directions through PORT / PORT 隧道的两个方向</title>
+<desc id="desc">The private client dials the public server. User traffic flows from the gateway toward the private application. / 客户端从内网拨号，业务请求由网关转向内网应用。</desc>
+<defs>
+<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#4d4c49"/></marker>
+<marker id="teal" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+<marker id="gold" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+</defs>
+<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
+<rect x="0" y="0" width="960" height="404" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
+<text x="28" y="42" text-anchor="start" fill="#b22e16" font-size="16" font-weight="700">FIG. 04</text>
+<text x="118" y="43" text-anchor="start" fill="#181816" font-size="22" font-weight="700">Reverse tunnel   /   反向隧道</text>
+<text x="930" y="43" text-anchor="end" fill="#272624" font-size="17" font-weight="700">tauEDGE</text>
+<path d="M28 57H930" fill="none" stroke="#252422" stroke-width="1.5"/>
+<text x="28" y="95" text-anchor="start" fill="#252422" font-size="18" font-weight="700">Edge host   /   边缘主机</text>
+<text x="925" y="95" text-anchor="end" fill="#252422" font-size="18" font-weight="700">Private host   /   内网主机</text>
+<path d="M480 78V350" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
+<rect x="28" y="117" width="258" height="76" rx="0" fill="#fff" stroke="#151513" stroke-width="1.2"/>
+<rect x="28" y="117" width="4" height="76" fill="#b22e16"/>
+<text x="157" y="152" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauedge</text>
+<text x="157" y="177" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">TCP  ·  18080</text>
+<rect x="28" y="257" width="258" height="76" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="157" y="292" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauport-server</text>
+<text x="157" y="317" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Local  /  本机  ·  18081</text>
+<rect x="674" y="117" width="258" height="76" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="803" y="152" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Application</text>
+<text x="803" y="177" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">HTTP  ·  8080</text>
+<rect x="674" y="257" width="258" height="76" rx="0" fill="#fff" stroke="#94938c" stroke-width="1.2"/>
+<text x="803" y="292" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauport-client</text>
+<text x="803" y="317" text-anchor="middle" fill="#46443f" font-size="16" font-weight="400">Private  /  内网</text>
+<path d="M674 279H290" stroke="#4d4c49" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
+<path d="M286 316H670" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#teal)"/>
+<path d="M157 193V253" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#teal)"/>
+<path d="M803 257V197" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#teal)"/>
+<rect x="306" y="115" width="348" height="83" fill="white"/>
+<text x="480" y="145" text-anchor="middle" fill="#252422" font-size="17" font-weight="600">1    Connect to server  /  主动拨入</text>
+<text x="480" y="178" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="600">2    Forward request  /  转发请求</text>
+<rect x="354" y="230" width="252" height="40" fill="white"/>
+<text x="480" y="258" text-anchor="middle" fill="#252422" font-size="17" font-weight="600">1   ·   TLS   /   18443</text>
+<rect x="339" y="324" width="282" height="32" fill="white"/>
+<text x="480" y="345" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="600">2   ·   Request   /   业务请求</text>
+<text x="480" y="386" text-anchor="middle" fill="#46443f" font-size="16" font-weight="500">Arrows show initiation and request direction.   /   箭头分别表示建连方向与请求方向。</text>
+</g>
+</svg>

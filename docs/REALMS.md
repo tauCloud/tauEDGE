@@ -1,5 +1,9 @@
 # 通过 Realms 接入 Hysteria 2
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Hysteria 2 Realms**　The rendezvous service helps peers locate one another. Configure independent Hysteria 2 credentials, server identity and TLS settings. Keep the rendezvous token in a separate file.
+
 在完整版的 `[[inbound]]` 或 `[[outbound]]` 下添加 `realm`。仍使用独立的 Hysteria 2 用户、密码、TLS 证书和服务器名。会合服务只交换地址与短期打洞材料。会合令牌单独保存在文件中。
 
 服务端使用具体网卡地址，例如 `listen = "192.0.2.10:443/udp"`。该端口由一个接收循环分发打洞和 QUIC 报文，不能配置共享 HTTP/3 网站。客户端保留正常的 `server` 和 `tls.server_name`，实际 UDP 对端由会合结果确定。不能同时设置跳端口、detour 或跳过证书验证。

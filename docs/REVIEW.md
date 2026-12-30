@@ -1,5 +1,11 @@
 # tauEDGE 实现审查 · 2026-12-12
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Implementation review**　This is a historical review of `82d4b99`. Consult [qualification results](QUALIFICATION.md) for later builds and the [release checklist](PLAN.md#发布前剩余检查) for remaining checks.
+
+[Fixes](#已修复的问题) · [Accounting](#账号后端与服务复核) · [Release scope](#使用与发布边界) · [Tests](#验证范围)
+
 基线为 `82d4b99`。本轮按模块检查实现、测试、构建脚本和计划，重点追踪配置生效、身份与流量归属、转发边界及异常重启后的恢复。审查采用静态阅读和定向回归，未逐行证明全部平台与协议的正确性。
 
 ## 已修复的问题

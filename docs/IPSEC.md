@@ -1,5 +1,11 @@
 # IKEv2 与 IPsec ESP
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**IKEv2 and IPsec**　Start with the [two-device loopback configuration](../examples/ikev2.toml) in WAVE. Verify the selected authentication method and client interoperability before deployment. Native OS support is still under test.
+
+[Lab](#运行双设备实验节点) · [Authentication](#端口身份与认证) · [Client validation](#原生客户端验收)
+
 M9 目前在 `tau_vpn` 中提供报文编解码、IKEv2 握手、IKE 和 Child SA 换钥、双向 ESP 收发。完整节点可显式启用响应方，支持 PSK、固定叶证书、EAP-TLS 1.3 和显式启用的 EAP-MSCHAPv2。
 
 ## 运行双设备实验节点

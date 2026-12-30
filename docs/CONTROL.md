@@ -1,5 +1,11 @@
 # 节点策略与用量上报
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Backend and accounting**　Give each process its own node identity, signing key and ledger. Select the settings managed by the backend and choose a single accounting point for each traffic path. See the [backend contract](../api/openapi.yaml).
+
+[Managed SOCKS](#配置一个托管的-socks-入口) · [Policy](#托管与生效) · [API](#后端对接) · [Quotas](#账号并发与配额) · [Key rotation](#离线换钥与后端迁移) · [Recovery](#离线运行和恢复) · [Tests](#回环验收)
+
 启用上报后，tauEDGE 网关和 tauWAVE 代理节点分别主动连接控制后端，无需开放管理端口。后端接口、字段和签名测试向量见 [OpenAPI 3.1 契约](../api/openapi.yaml)。如需本机查询用量、撤销会话或重载配置，可独立启用[回环管理接口](MANAGEMENT.md)。
 
 | 运行方式 | 配置 | 行为 |

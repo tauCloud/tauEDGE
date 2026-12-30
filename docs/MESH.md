@@ -1,5 +1,11 @@
 # EDGE 节点分发
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Service discovery**　Run `tauedge mesh serve` separately to advertise leases, share selected objects or route streams between authorized peers. For versioned gateway configuration, see [configuration centers](CLUSTER.md).
+
+[PORT path](#一条-port-链路) · [Unix sockets](#本机-unix-套接字) · [Grants](#信任授权和撤销) · [Web and VNet](#站点出口与-vnet) · [Local delivery](#交付本机预先审核的配置) · [Tests](#验证)
+
 只需给分节点分发网关配置时，使用[原生配置中心](CLUSTER.md)。下文的进程处理跨节点服务发现、授权和流量转发。
 
 分发进程由默认 C++ 程序 `tauedge mesh` 提供，使用 PACE 的 TLS 1.3、TCP 和本机套接字。普通网关、配置中心、分发进程各自启动。本机交付只需安装所选的独立 PORT 或 WAVE 程序，无需 Python。

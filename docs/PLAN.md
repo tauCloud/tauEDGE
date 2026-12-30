@@ -1,5 +1,9 @@
 # tauEDGE 项目规划（v7）
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Roadmap**　Use the [release checklist](#发布前剩余检查) to track outstanding validation. This roadmap includes planned capabilities. Check the active build and the [architecture guide](ARCHITECTURE.md) for current process boundaries.
+
 > tauEDGE 既是分布式边缘网关引擎，也可以承担源站、内容分发和虚拟网络互联。单节点可独立部署，多节点通过明确授权共享部分服务。
 > C++23 · xmake · PACE 1.4.1 · glaze · AGPLv3 + 独立商业授权。
 

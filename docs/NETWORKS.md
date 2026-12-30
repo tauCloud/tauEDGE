@@ -1,5 +1,11 @@
 # 服务端分流与账号组网
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Account networks**　Use WAVE for device authentication and routing. Choose temporary VNet addresses for short sessions or persistent WireGuard identities for stable addresses. Authorize cross-node access separately.
+
+[Shared site](#同一节点发布网站与代理) · [VPN upstreams](#将-wireguard-和-ipsec-作为上游) · [Persistent addresses](#单入口持久组网) · [Temporary VNet](#临时组网) · [Direct peers](#设备直连) · [Across nodes](#跨节点互联)
+
 `tauedge` 负责网站和 TCP/UDP 转发。`tauwave` 负责代理凭据、账号策略、VPN 和设备组网。两个程序可以在同一台主机运行，各自使用自己的配置和密钥。下表中的账号授权由 WAVE 执行。不同节点之间还需[单独授权](NODE_ACCESS.md)。
 
 | 需求 | 客户端 | 服务端 |

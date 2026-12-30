@@ -1,5 +1,11 @@
 # 发布前长测和压力测试
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Release qualification**　Compare the commit, binary digest, profile and duration before combining samples. Five hosted segments use fresh processes. Only a continuous run can track a single gateway and watcher for 24 hours.
+
+[Cluster load](#三中心并发负载) · [Link matrix](#linux-release-链路) · [Recovery](#跨内核恢复) · [Repeat a suite](#单组重跑) · [Failure analysis](#复核失败的测试) · [Hysteria 2](#hysteria-2-大批量写入回归) · [REALITY](#reality-短连接诊断) · [AnyTLS](#anytls-弱网回显) · [Cold UDP](#udp-冷启动与乱序) · [Apply latency](#配置生效延迟)
+
 [Linux Release 工作流](../.github/workflows/qualification.yml)在 main 或原开发分支推送修改工作流的 `qualify:` 提交时启动。也可手动触发。推送包含工作流文件或受监测测试脚本变更的 `benchmark:` 提交时，仅重建协议测试程序并重跑五种链路测试。单项工况出错后继续收集独立工况样本，最后统一判失败。普通 CI 不取消长测，不推送标签或发布包。下载的测试二进制均核对同一构建生成的 SHA-256。
 
 ## 三中心并发负载

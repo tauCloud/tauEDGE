@@ -1,12 +1,14 @@
 # 用 Gateway 发布内网 TCP 和 UDP 服务
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Reverse tunnels**　Start a local origin, the gateway and the two PORT processes. The private client connects to the edge server. The public gateway forwards visitor traffic to the server's local listener.
+
+[TCP lab](#本机演示-tcp) · [UDP lab](#本机演示-udp) · [Separate hosts](#分机部署) · [Multiple services](#在同一个端点注册多个标签) · [Runtime](#运行行为)
+
 内网设备运行 `tauport-client`，主动连接边缘节点的 `tauport-server`。两端事先约定服务标签、令牌、协议和目标。默认的 `tauedge` 网关在服务端所在主机上独立运行，将 TCP 或 UDP 流量发到服务端的回环地址。客户端无需公网监听端口或 TUN 设备。本文说明默认的 `protocol = "tauedge"`。和官方 frpc 或 frps 对接时，请使用[frp 兼容模式](FRP.md)。
 
-```text
-访客 → Gateway TCP 入口 → 服务端回环端口 → 已认证的反向连接 → 客户端 → 本机 TCP 服务
-          :18080            :18081            ↑                         :8080
-                                   客户端主动拨入 :18443
-```
+![内网客户端主动建立 TLS 连接，业务请求沿隧道到达内网应用。](diagrams/tunnel.svg)
 
 ## 本机演示 TCP
 

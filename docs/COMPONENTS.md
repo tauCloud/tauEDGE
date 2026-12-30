@@ -1,11 +1,23 @@
 # 组件构建和回退
 
-独立网关的安装、升级与回退见[部署说明](DEPLOY.md)。
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Build profiles**　Use the default build for websites and forwarding. Check `tauedge --features` before selecting a configuration. Enable `--tide=y` for outbound protocols or build WAVE and PORT as independent services.
+
+[Profiles](#部署组合) · [Local delivery](#本机配置交付) · [Release checks](#发布前检查) · [Updates and rollback](#更新与回退)
+
+| 当前情况 | 下一步 |
+|---|---|
+| 第一次构建 | 按[源码构建](tutorial/README.zh-CN.md#从源码构建网关)检出与 CI 相同的配方版本，保留当前终端里的 `TAUCLOUD_REGISTRY` |
+| 已经有二进制文件 | 按[部署说明](DEPLOY.md)核对摘要、安装和回退 |
+| 升级早期组合版本 | 先读[进程关系](ARCHITECTURE.zh-CN.md)，再按下表拆分配置 |
 
 从 Alpha 4 起，官方桌面版和新建构建目录都默认只运行网关。已发布的 Alpha 3 包保持原有组合。
 升级前运行 `tauedge --features` 确认能力，再用 `tauedge check -c 现有配置.toml` 检查配置。若配置要求未编译的服务，启动会失败。可以保留现有节点，把代理或隧道迁移到独立进程，再切换入口。
 
-默认网关可以直接从 Git 检出构建。它只需要通用构建依赖和 PACE。若使用可选协议或移动 SDK，通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定提交的源码包，[锁定的 Git 提交](../deps/components.lock) 将 EDGE、TIDE、WAVE 和 PORT 的独立构建统一到 PACE 1.4.1，FIN 维持原提交。
+默认网关使用通用构建依赖和 PACE。可选协议或移动 SDK 通过 [tauRepo](https://github.com/tauCloud/tauRepo) 安装固定版本的源码包。[锁文件](../deps/components.lock)将 EDGE、TIDE、WAVE 和 PORT 的独立构建统一到 PACE 1.4.1，FIN 维持原提交。
+
+已经准备好配方仓库时，可在项目根目录构建并运行单元测试。
 
 ```sh
 xmake f -c -m release -o build-gateway -y

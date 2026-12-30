@@ -1,5 +1,11 @@
 # 多节点站点分发
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**Multi-site delivery**　Use direct TLS when the edge can reach the origin. When only the origin can initiate a connection, use the [three-site example](../examples/distribution/) with two PORT servers and a single PORT client.
+
+[Direct TLS](#节点直连) · [Three sites](#一个源站两个边缘站点) · [Local exercise](#在本机运行) · [Failover](#一个边缘节点接入主备源站) · [Directory](#节点目录与灰度切换) · [Signed updates](#签名目录与自动选源) · [Verification](#自动验证) · [Separate hosts](#分机部署)
+
 ## 节点直连
 
 两台机器能直接建立 TCP 连接时，默认网关即可使用 PACE 的 TLS。将回源目标写成 `https://域名:端口` 或 `h2://域名:端口`，配置可信根并使用与证书匹配的主机名。仅写 `host:port` 的 HTTP 回源仍是明文。需要双向认证时，可按下面的方式分别配置。示例中的路径相对于各自的配置文件。

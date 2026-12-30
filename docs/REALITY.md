@@ -1,5 +1,9 @@
 # VLESS REALITY 客户端
 
+[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+
+**VLESS REALITY clients**　Use the public key, short ID, server name and account settings supplied by the peer. The optional TIDE build provides the EDGE outbound. For client programs and server roles, check the WAVE configuration.
+
 完整版可在 VLESS 出站上开启 REALITY。下例的服务器地址、UUID、公钥、短 ID 和域名都要换成服务端分配的值。客户端只需要服务端公钥。省略 `flow` 可以连接未启用 Vision 的用户。
 
 ```toml
