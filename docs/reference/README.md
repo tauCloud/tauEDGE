@@ -30,8 +30,8 @@ These pages describe the current gateway executable. For a first deployment, sta
 |---|---|
 | `tauedge run` | [shop.toml](../../examples/tutorial/shop.toml) · [gateway-pool.toml](../../examples/gateway-pool.toml) · [site-and-gateway.toml](../../examples/site-and-gateway.toml) |
 | `tauedge run` + TIDE | [AnyTLS](../../examples/gateway-anytls.toml) · [VLESS](../../examples/gateway-vless.toml) · [Hysteria 2](../../examples/gateway-hysteria2.toml) |
-| `tauedge cluster serve / watch` | [center.toml + branch.toml](../CLUSTER.md#单中心) |
-| `tauedge mesh serve / maintain` | [mesh.toml + adapter.toml](../MESH.md#一条-port-链路) |
+| `tauedge cluster serve / watch` | [center.toml + branch.toml](../CLUSTER.md#set-up-one-center) |
+| `tauedge mesh serve / maintain` | [mesh.toml + adapter.toml](../MESH.md#connect-a-port-tunnel) |
 | `tauwave run` | [site-wave.toml](../../examples/site-wave.toml) · [account-routing.toml](../../examples/account-routing.toml) |
 | `tauport-server / tauport-client` | [Server](../../examples/tunnel-server.toml) · [Client](../../examples/tunnel-client.toml) |
 

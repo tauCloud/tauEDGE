@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="400" viewBox="0 0 860 400" role="img" aria-labelledby="t d">
+<title id="t">一个网站，两个监听器</title>
+<desc id="d">TCP 和 UDP 监听器各自配置路由。文件由 EDGE 直接读取，API 请求转给后端。</desc>
+<style>
+  text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
+  .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
+  .bg { fill: #ffffff } .zone { fill: #f6f8fa; stroke: #d1d9e0 } .box { fill: #ffffff; stroke: #818b98 } .new { fill: #fff1ec; stroke: #c4320a; stroke-width: 1.8 }
+  .opt { stroke-dasharray: 5 4 } .halo { paint-order: stroke; stroke: #ffffff; stroke-width: 6px; stroke-linejoin: round } .zh { stroke: #f6f8fa }
+  path { fill: none; stroke: #59636e; stroke-width: 1.8 } path.r { fill: none; stroke: #c4320a } .life { stroke: #d1d9e0; stroke-width: 1.4 } .reply { stroke-dasharray: 6 4 }
+  .ai { fill: #59636e; stroke: none } .ar { fill: #c4320a; stroke: none } circle { fill: #59636e } circle.r { fill: #c4320a }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #f0f6fc } .s { fill: #9198a1 } .r { fill: #ff8a6b } .bg { fill: #0d1117 } .zone { fill: #161b22; stroke: #3d444d }
+    .box { fill: #0d1117; stroke: #6e7681 } .new { fill: #2b1712; stroke: #ff8a6b } .halo { stroke: #0d1117 } .zh { stroke: #161b22 }
+    path { stroke: #9198a1 } path.r { stroke: #ff8a6b } .life { stroke: #3d444d } .ai { fill: #9198a1 } .ar { fill: #ff8a6b } circle { fill: #9198a1 } circle.r { fill: #ff8a6b }
+  }
+</style>
+<defs>
+<marker id="i" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ai"/></marker>
+<marker id="r" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ar"/></marker>
+</defs>
+<rect width="860" height="400" class="bg"/>
+<rect x="16" y="166" width="130" height="60" rx="6" class="box"/>
+<text x="81.0" y="191.0" class="b m">浏览器</text>
+<text x="81.0" y="211.0" class="s m">或 curl</text>
+<rect x="236" y="16" width="380" height="324" rx="10" class="zone"/>
+<text x="250" y="40" class="b">tauedge</text>
+<text x="602" y="40" class="s e">一个进程</text>
+<rect x="254" y="52" width="344" height="128" rx="6" class="box"/>
+<text x="270" y="78" class="b">TCP 18443</text>
+<text x="582" y="78" class="s e">HTTP/1.1 · HTTP/2</text>
+<text x="270" y="104" class="r">TLS 证书</text>
+<path d="M254 116H598" class="life"/>
+<text x="270" y="140" class="b">/</text>
+<text x="330" y="140" class="">→ 读取 www/</text>
+<text x="270" y="165" class="b">/api</text>
+<text x="330" y="165" class="">→ 127.0.0.1:8080</text>
+<rect x="254" y="196" width="344" height="128" rx="6" class="new"/>
+<text x="270" y="222" class="b">UDP 18443</text>
+<text x="582" y="222" class="s e">HTTP/3</text>
+<text x="270" y="248" class="r">TLS 证书</text>
+<path d="M254 260H598" class="life"/>
+<text x="270" y="284" class="b">/</text>
+<text x="330" y="284" class="">→ 读取 www/</text>
+<text x="270" y="309" class="b">/api</text>
+<text x="330" y="309" class="">→ 127.0.0.1:8080</text>
+<path d="M146 184H190V116H247" class="" marker-end="url(#i)"/>
+<path d="M146 208H190V260H247" class="r" marker-end="url(#r)"/>
+<rect x="700" y="166" width="144" height="60" rx="6" class="box"/>
+<text x="772.0" y="191.0" class="b m">订单服务</text>
+<text x="772.0" y="211.0" class="s m">HTTP 8080</text>
+<path d="M598 160H650V186H693" class="" marker-end="url(#i)"/>
+<path d="M598 304H650V206H693" class="r" marker-end="url(#r)"/>
+<text x="650" y="150" class="halo m b">/api</text>
+<text x="650" y="326" class="halo m b r">/api</text>
+<text x="426" y="374" class="m">两个监听器各写一份路由，内容要保持一致。</text>
+</svg>

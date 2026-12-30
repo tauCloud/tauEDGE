@@ -4,7 +4,7 @@
 
 先回答两个问题。客户端连接哪里？这一步由哪个进程持有证书或认证凭据？由此就能判断应该在哪个程序中配置监听、路由和访问策略。
 
-![默认网关与可选服务的进程关系](diagrams/architecture.svg)
+![默认网关与可选服务的进程关系](diagrams/architecture.zh-CN.svg)
 
 ## 1. 路由规则需要读取什么信息
 
@@ -19,7 +19,7 @@
 
 ## 2. 区分请求与连接
 
-![一个站点同时使用 TCP 和 UDP 入口](diagrams/request.svg)
+![一个站点同时使用 TCP 和 UDP 入口](diagrams/request.zh-CN.svg)
 
 [第二课](tutorial/02-api.zh-CN.md)里，访客连接 18443。网关可以直接读文件，也可以另建连接访问 8080。源站无需持有访客侧证书。首页成功只验证了到网关这一段。排查 API 时，先直连源站，再让相同路径经过 EDGE。
 
@@ -29,17 +29,17 @@
 
 网关能主动访问源站时，先用固定目标。跨机器的 HTTP 回源可使用 [HTTPS 或双向 TLS](DISTRIBUTION.md#节点直连)，并明确[每条路由允许哪些节点读取](NODE_ACCESS.md)。身份和权限都要验证。源站只能主动拨出时，加入 PORT。
 
-![隧道客户端主动拨入 18443，访客请求经网关转入内网 8080。](diagrams/tunnel.svg)
+![隧道客户端主动拨入 18443，访客请求经网关转入内网 8080。](diagrams/tunnel.zh-CN.svg)
 
 内网客户端主动建立认证连接，后续业务请求沿链路进入内网服务。每个进程读取自己的配置。参见 [TCP 本机演示](TUNNEL.md#本机演示-tcp)和[一个源站两个站点](../examples/distribution/)。对接官方 frpc 或 frps 时使用 [frp 模式](FRP.md)。
 
 ## 4. 区分配置发布与服务发现
 
-![中心、同步代理和网关之间的发布与回执路径](diagrams/cluster.svg)
+![中心、同步代理和网关之间的发布与回执路径](diagrams/cluster.zh-CN.svg)
 
-`tauedge run` 读取本地 TOML。需要协调发布时，另外启动 `tauedge cluster serve` 和 `tauedge cluster watch`。分节点通过双向 TLS 轮询一个、三个或五个中心，核对主中心与多数派后安装完整快照。网关另行确认已应用。[运行发布演练](tutorial/04-cluster.zh-CN.md)。
+`tauedge run` 读取本地 TOML。需要协调发布时，另外启动 `tauedge cluster serve` 和 `tauedge cluster watch`。分节点通过双向 TLS 轮询一个、三个或五个中心，核对主中心与多数派后安装完整快照。网关另行确认已应用。[运行发布演练](tutorial/05-cluster.zh-CN.md)。
 
-`tauedge mesh serve` 处理租约发现、委托对象读取和授权节点间的流量转发。能拉取自身配置的节点不会自动获得读取其他站点对象的权限。[节点分发授权](MESH.md)需要单独配置。只使用固定目标时可以省去分发进程和配置中心。
+`tauedge mesh serve` 处理租约发现、委托对象读取和授权节点间的流量转发。能拉取自身配置的节点不会自动获得读取其他站点对象的权限。[节点分发授权](MESH.zh-CN.md)需要单独配置。只使用固定目标时可以省去分发进程和配置中心。
 
 ## 5. 找到负责这项变更的组件
 

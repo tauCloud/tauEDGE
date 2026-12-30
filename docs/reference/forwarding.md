@@ -181,7 +181,8 @@ Check `tauedge --features` for `anytls-outbound`, `vless-tls-outbound` or `hyste
 **When TCP and UDP share an outbound**
 
 - [AnyTLS](../../gateway/runtime/edge/core/outbound/anytls.cpp) reuses idle TLS sessions across both traffic types. `idle_session_timeout` governs idle transports in the pool. An active UDP mapping has its own idle timer.
-- [Hysteria 2](../../gateway/runtime/edge/core/outbound/hysteria2.cpp) reserves the first QUIC connection for active UDP mappings when several connections are available. New TCP streams choose a least-loaded remaining connection. Existing streams stay put.
+- [Hysteria 2](../../gateway/runtime/edge/core/outbound/hysteria2.cpp) reserves the first QUIC connection for active UDP mappings when several connections are available. New TCP streams choose a least-loaded remaining connection. Existing streams stay put. `quic_connections` applies per I/O context. On a constrained link start with 1 and compare using the [link benchmark](../benchmarks/gateway-m37.md).
+- Hysteria 2 `congestion_control` only selects the algorithm used without a negotiated upload rate. A negotiated explicit bandwidth uses Brutal. A peer that answers `auto` keeps BBR.
 - [VLESS](../../gateway/runtime/edge/core/outbound/vless.cpp) uses TLS 1.3 for Vision and REALITY. For a REALITY TCP dial, look for `reality_dial` and compare `phase` (`tcp`, `tls`, `request`, `ready`) with `result`. A `reset` locates the observed failure stage without identifying which side caused it.
 
 **Example of a group.** In [gateway-vless.toml](../../examples/gateway-vless.toml) replace the final `[route]` section with this fragment to choose the proxy at startup and keep a local option. Verify that the destination means the same thing from both paths. In this loopback example `127.0.0.1` refers to the host doing the final dial.

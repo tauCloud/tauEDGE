@@ -1,56 +1,127 @@
-# Add HTTPS without changing the API
+# 2. Enable HTTPS and HTTP/3
 
-[Tutorial](README.md)  /  02  ·  [简体中文](02-api.zh-CN.md)  ·  [Documentation](../README.md)
+[简体中文](02-api.zh-CN.md) · [Tutorial](README.md) · [← Previous](01-site.md) · [Web reference](../reference/web.md)
 
-The warehouse wants an HTTPS site. The order service already works over HTTP and cannot load a certificate. Put the certificate on EDGE. The browser negotiates TLS with EDGE, which can then read the path and make a separate HTTP request on loopback.
+By the end, the site from lesson 1 answers at `https://localhost:18443/` over HTTP/1.1, HTTP/2 and HTTP/3. The order service still speaks plain HTTP and needs no changes.
 
-```text
-curl → HTTPS :18443 → EDGE → HTTP :8080 → /api/orders/1042
-     ←     TLS      ←      ←    JSON    ←
-```
+![TCP 18443 accepts HTTP/1.1 and HTTP/2. UDP 18443 accepts HTTP/3. Each listener has its own routes and sends /api to 8080.](../diagrams/request.svg)
 
-## What changes in the configuration?
+Keep the same three terminals: A for the gateway, B for the order service, C for editing and testing. If B has stopped, run `python3 -I -B examples/tutorial/origin.py orders` again.
 
-Open [gateway-site.toml](../../examples/gateway-site.toml). The `/api` rule still points to `127.0.0.1:8080`. A bare address here selects cleartext HTTP. The new `[inbound.tls]` section configures the **visitor side**. For a remote backend, plan [transport protection](../DISTRIBUTION.md) for the second leg as well.
+## 1. Add a certificate
 
-This example has its own [homepage](../../examples/www/index.html). Use curl to make the same lookup as the button did in lesson 1.
-
-## Compare the two legs
-
-Keep the order service running in B, or start it with `python3 -I -B examples/tutorial/origin.py orders`. Stop the first gateway. In terminal A, from the repository root, use the [same binary](build.md).
+In terminal C, copy the sample certificate. It only covers `localhost` and its key is public, so never use it for a real site.
 
 ```sh
-"$EDGE" check -c examples/gateway-site.toml
-"$EDGE" run -c examples/gateway-site.toml
+cp -R examples/tls build/lab/
 ```
 
-In a third terminal at the repository root, ask the service directly, then go through EDGE. The certificate names `localhost`. The test key is public, so keep this lab on loopback and trust the sample CA only for this command.
+Change `build/lab/shop.toml` to the following. `listen` moves to 18443 and `[inbound.tls]` is new.
+
+```toml
+[node]
+id = "shop"
+services = ["gateway"]
+
+[[inbound]]
+tag = "https"
+type = "reverse_proxy"
+listen = "127.0.0.1:18443"
+files = { root = "www" }
+
+[[inbound.routes]]
+path = "/api"
+target = "127.0.0.1:8080"
+
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+alpn = ["h2", "http/1.1"]
+```
+
+Check it and start the gateway in terminal A.
 
 ```sh
-curl --noproxy '*' -fsS http://127.0.0.1:8080/api/orders/1042
-curl --noproxy '*' -4fsS --http1.1 --cacert examples/tls/example-ca.pem https://localhost:18443/api/orders/1042
+"$EDGE" check -c build/lab/shop.toml
+"$EDGE" run -c build/lab/shop.toml
 ```
 
-Both replies should contain the same order. Look in B for two requests with the **full path**, including `/api`.
+Send a request from terminal C. `--cacert` trusts the sample CA for this request only.
+
+```sh
+curl --noproxy '*' -4sS --cacert build/lab/tls/example-ca.pem https://localhost:18443/api/orders/1042
+```
 
 ```json
 {"order": "1042", "status": "packed"}
 ```
 
-If the first fails, check the service on 8080. If only the second fails, check the certificate name and the 18443 listener. A 502 after TLS succeeds points to the connection from EDGE to the service.
+Encryption ends at the gateway. `target` names no scheme, so the gateway still uses plain HTTP to reach the order service. When the origin is on another machine, [connect to it over TLS](../WEB.md#connect-to-an-origin-over-tls).
 
-## Why does the file define port 18443 twice?
+## 2. Add HTTP/3
 
-![TCP serves HTTP/1.1 and HTTP/2. UDP serves HTTP/3. Both select a file or an origin by path.](../diagrams/request.svg)
+HTTP/3 runs over UDP and needs its own listener. First add one line under `listen` in the `tag = "https"` listener. It tells browsers which port serves HTTP/3.
 
-HTTP/1.1 and HTTP/2 use TCP. HTTP/3 uses QUIC over UDP. `http3_port` advertises the port. The second listener actually binds UDP. Both need the same `/api` rule or the result can depend on which protocol the browser picks.
+```toml
+http3_port = 18443
+```
 
-A successful configuration check cannot tell you whether those sockets are free. If startup fails, check both TCP and UDP on 18443.
+Then append the UDP listener to the end of the file. TCP and UDP ports are separate, so both can use the same number.
 
-If `curl -V` lists HTTP2 or HTTP3, try `--http2` or `--http3-only` in place of `--http1.1`. Compare the order and the log in B again. Stop A and B with Ctrl+C.
+```toml
 
-[Fields and limits](../reference/web.md)
+[[inbound]]
+tag = "http3"
+type = "reverse_proxy"
+listen = "127.0.0.1:18443/udp"
+files = { root = "www" }
 
----
+[[inbound.routes]]
+path = "/api"
+target = "127.0.0.1:8080"
 
-← [Why does the page load but the order lookup fail?](01-site.md)  ·  [When should the gateway forward the whole connection?](03-forwarding.md) →
+[inbound.tls]
+certificate_path = "tls/example.pem"
+key_path = "tls/example.key"
+alpn = ["h3"]
+```
+
+Save it, wait for `configuration applied`, and look at the response headers.
+
+```sh
+curl --noproxy '*' -4sS -o /dev/null -D - --cacert build/lab/tls/example-ca.pem https://localhost:18443/
+```
+
+`alt-svc: h3=":18443"` is the advertisement that `http3_port` adds.
+
+If `curl -V` lists `HTTP3` under Features, test the UDP listener directly. `--http3-only` keeps curl from falling back to TCP. Otherwise use a curl build with HTTP/3, or just read the next section.
+
+```sh
+curl --noproxy '*' -4sS --http3-only --cacert build/lab/tls/example-ca.pem https://localhost:18443/api/orders/1042
+```
+
+## 3. Break it on purpose
+
+Delete the three `[[inbound.routes]]` lines from the `tag = "http3"` listener and save. Look up the order once with each protocol.
+
+```sh
+curl --noproxy '*' -4sS -o /dev/null -w '%{http_code}\n' --http1.1 --cacert build/lab/tls/example-ca.pem https://localhost:18443/api/orders/1042
+curl --noproxy '*' -4sS -o /dev/null -w '%{http_code}\n' --http3-only --cacert build/lab/tls/example-ca.pem https://localhost:18443/api/orders/1042
+```
+
+```text
+200
+404
+```
+
+The same URL gives different results depending on the protocol. Browsers switch to HTTP/3 on their own, so this mistake looks like an intermittent fault. Put the three lines back and confirm that both requests return 200.
+
+## Recap
+
+- The gateway holds the certificate. The backend does not change.
+- `http3_port` only advertises HTTP/3. The UDP listener accepts it.
+- Change the routes on both listeners together.
+
+Compare your file with [gateway-site.toml](../../examples/gateway-site.toml), which adds an `/assets` route. Stop terminals A and B with Ctrl+C.
+
+[← Publish a site and connect an API](01-site.md) · [Next: forward TCP and UDP →](03-forwarding.md)

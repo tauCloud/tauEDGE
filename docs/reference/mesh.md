@@ -1,8 +1,10 @@
 # Mesh services, leases and grants
 
-[Reference](README.md) · [简体中文](mesh.zh-CN.md) · [Complete PORT example](../MESH.md#一条-port-链路) · [Configuration cluster](cluster.md)
+[Reference](README.md) · [简体中文](mesh.zh-CN.md) · [Deployment and operations guide](../MESH.md) · [Configuration cluster](cluster.md)
 
-The PORT client in `west` needs to reach the PORT server in `east`. Operations wants to withdraw access when that service stops. A **grant** describes which calls may follow a named path. A **lease** says a particular local service is available until a deadline. A **route** is the ID of a grant selected by the consumer.
+This page lists the commands, fields, grant checks and failure behavior of `tauedge mesh`. For deployment, revocation, certificate rotation and delivery steps, follow the [deployment and operations guide](../MESH.md).
+
+A **grant** describes which calls may follow a named path. A **lease** says a particular local service is available until a deadline. A **route** is the ID of a grant selected by the consumer. `resource` names the service within a tenant and kind and may differ from the grant ID.
 
 [Commands](#commands) · [Policy](#node-policy) · [Adapters](#adapter-identity) · [Grants](#grant-rules) · [Leases](#lease-lifetime) · [Recovery](#recovery-and-diagnostics)
 
@@ -15,43 +17,7 @@ west                                                     east
 PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0.0.1:18443 → PORT server
 ```
 
-These are excerpts from the [two node policies](../MESH.md#一条-port-链路). Replace each placeholder with the corresponding adapter's certificate fingerprint. The consumer in **west** reserves a fixed loopback port and names a route.
-
-```toml
-[[service]]
-id = "port-client"
-pins = ["<client-adapter-cert-sha256>"]
-tenant = "team"
-kind = "port"
-resource = "home"
-bind = 28443
-routes = ["home"]
-```
-
-The origin in **east** declares the one local port that this resource reaches. The client cannot choose another destination.
-
-```toml
-[[service]]
-id = "port-server"
-pins = ["<server-adapter-cert-sha256>"]
-tenant = "team"
-kind = "port"
-resource = "home"
-target = 18443
-```
-
-Both nodes register this grant and each other as peers. `id` names the route. `resource` names the service within a tenant and kind. They may have different values. Replace the sample deadline with your own absolute Unix time.
-
-```toml
-[[grant]]
-id = "home"
-tenant = "team"
-kind = "port"
-resource = "home"
-path = ["west", "east"]
-actions = ["monitor", "connect"]
-expires = 1893456000
-```
+In the [guide's PORT example](../MESH.md#connect-a-port-tunnel), `west` is the consumer and `east` the origin. The origin declares the one local port that a resource reaches. The client cannot choose another destination.
 
 1. Both adapters publish a lease to their own local mesh. The adapters stay outside the data path.
 2. A client connects to `west` on 28443. EDGE checks its local lease and the `connect` permission for `home`, then opens a mutually authenticated connection to `east`.
@@ -78,7 +44,7 @@ One-shot adapter commands print JSON. Check lease activity with `status`. Only `
 
 ## Node policy
 
-[Types and defaults](../../apps/tauedge/mesh.hpp#L49) · [Validation](../../apps/tauedge/mesh_policy.cpp#L83) · [Full examples](../MESH.md#一条-port-链路)
+[Types and defaults](../../apps/tauedge/mesh.hpp#L49) · [Validation](../../apps/tauedge/mesh_policy.cpp#L83) · [Full examples](../MESH.md#connect-a-port-tunnel)
 
 Paths are strings relative to the containing TOML. A label matches `[a-z0-9][a-z0-9_-]{0,63}`. Ports are uint16 from 1 through 65535. Node, peer and service IDs share a namespace. Grant IDs have their own namespace. Omit unused optional fields. Arrays default to empty unless required.
 
@@ -113,7 +79,7 @@ Choose either `bind` with `routes` or an origin with `file` or `target`. Both `b
 
 In the [adapter TOML](../../apps/tauedge/mesh_policy.cpp#L62) provide `cert`, `key` and `ca` paths for the service, the local mesh `port`, its `pins` and optional `server_name` (default `"localhost"`). The service entry on the node pins the **adapter**. The adapter pins the **node**. Only a loopback connection can use a service certificate for control. A peer certificate identifies another node.
 
-**Unix socket.** On systems supporting peer credentials, set `socket` under `[local]` on the node, map `uid` to the adapter's OS account and omit its service pins. The [socket adapter](../MESH.md#本机-unix-套接字) uses `socket` (path) and `server_uid` (uint32 below 4294967295, the **broker's** UID). Omit TLS paths, pins and port. The optional legacy `program` string on either socket table is ignored. Use a private directory without group or other write permission. There is no fallback to TCP. Processes sharing a UID share its authority. Identity failure closes the request. Only local control uses the socket.
+**Unix socket.** On systems supporting peer credentials, set `socket` under `[local]` on the node, map `uid` to the adapter's OS account and omit its service pins. The [socket adapter](../MESH.md#use-a-unix-socket) uses `socket` (path) and `server_uid` (uint32 below 4294967295, the **broker's** UID). Omit TLS paths, pins and port. The optional legacy `program` string on either socket table is ignored. Use a private directory without group or other write permission. There is no fallback to TCP. Processes sharing a UID share its authority. Identity failure closes the request. Only local control uses the socket.
 
 ## Grant rules
 
@@ -134,21 +100,6 @@ Every `[[grant]]` needs a unique `id`, the three resource labels, `path` (array 
 
 ## Lease lifetime
 
-For a new service with no prior version, run the following for each adapter in its own directory. The example uses a 120-second manual lease. Replace version 1 with a value above the `version` reported by `status` when reusing a service.
-
-```sh
-tauedge mesh status -c adapter.toml
-tauedge mesh publish -c adapter.toml --version 1 --until "$(( $(date +%s) + 120 ))"
-tauedge mesh status -c adapter.toml
-```
-
-Then from the consumer directory use the grant ID for this example.
-
-```sh
-tauedge mesh discover -c adapter.toml
-tauedge mesh monitor -c adapter.toml --route home
-```
-
 - [Manual updates](../../apps/tauedge/mesh.cpp#L412) require `now < until ≤ now + 300` for publication. An exact repeat with the same version, policy revision and still-valid deadline is idempotent. Extending a lease or withdrawing it requires a higher version. A withdrawn service retains its counter.
 - [Automatic renewal](../../apps/tauedge/mesh.cpp#L673) requires no active lease. `maintain` checks a positive PID up to 2147483647, publishes for 30 seconds, renews about every 10 seconds and attempts withdrawal on orderly stop or process exit. On a crash the last deadline still applies. Use one owner per lease. PID existence alone cannot verify readiness or prevent PID reuse.
 - [Discovery](../../apps/tauedge/mesh.cpp#L444) needs an active local consumer lease. Probes have a 5-second deadline. Missing `monitor` permission, expired leases and failed probes remove routes from the result. A successful `monitor` checks the origin lease and, for `site`, file readability. It does not dial a TCP target.
@@ -162,7 +113,7 @@ tauedge mesh monitor -c adapter.toml --route home
 |---|---|
 | TCP | When all routes fail the connection closes. [Framing](../../apps/tauedge/mesh.cpp#L148) supports independent half-closes, chunks up to 64 KiB and a 30-second write deadline. |
 | Revocation | Both stream endpoints [recheck](../../apps/tauedge/mesh.cpp#L218) lease, grant expiry and service generation every 250 ms. A withdrawal or republish after expiry invalidates previous streams. A timely renewal preserves them. |
-| Site | Send `GET / HTTP/1.1` or `GET / HTTP/1.0` with a complete header within 4 seconds. A different request line gives 400. No usable route gives 503. Success returns 200 with `application/octet-stream`, `no-store` and connection close. |
+| Site | Serves only the path `/`, without HEAD. Send `GET / HTTP/1.1` or `GET / HTTP/1.0` with a complete header within 4 seconds. A different request line gives 400. No usable route gives 503. Success returns 200 with `application/octet-stream`, `no-store` and connection close. |
 | Cache | Each forwarding node [keeps up to 32 route entries](../../apps/tauedge/mesh.cpp#L344). Even a hit requires upstream confirmation of the tag and a matching SHA-256 digest. A disconnected origin cannot be served from stale cache. |
 | Load | Up to 256 simultaneous accepted handlers across listeners. Excess connections close. Headers are limited to 8192 bytes. The server's TLS handshake deadline is 4 seconds, the usual peer RPC deadline is 8 seconds and an adapter exchange allows 11 seconds. |
 
@@ -170,7 +121,7 @@ tauedge mesh monitor -c adapter.toml --route home
 
 An origin adapter may request a local change for its own active service. A consumer needs an active lease and a route explicitly permitting `write` or `invalidate` at both endpoints. `invalidate` advances the origin's object counter without sending a file. The next read revalidates the object.
 
-For `write`, define [`[service.delivery]`](../MESH.md#交付本机预先审核的配置) immediately under the origin service. All fields are required strings.
+For `write`, define [`[service.delivery]`](../MESH.md#deliver-a-prepared-local-configuration) immediately under the origin service. All fields are required strings.
 
 | Field | Meaning |
 |---|---|
@@ -188,11 +139,11 @@ Each node owns its directory, `mesh.lock` and [`mesh.state`](../../apps/tauedge/
 
 | Symptom | Next check |
 |---|---|
-| `check` passes, `serve` fails | Inspect port conflicts, socket ownership, an existing process holding the lock and the state ledger. A legacy `mesh.sqlite3` without a ledger needs [offline migration](../../scripts/migrate_mesh.py). Stop old processes, back up the directory, run `python3 -I scripts/migrate_mesh.py west` once for directory `west` and raise the policy revision. |
+| `check` passes, `serve` fails | Inspect port conflicts, socket ownership, an existing process holding the lock and the state ledger. A legacy `mesh.sqlite3` without a ledger needs [offline migration](../MESH.md#migrate-from-the-old-distribution-service). |
 | `stale or conflicting policy` | The fingerprint covers raw TOML and the digests of the CA and certificate files. Even whitespace or certificate renewal can require a higher `revision`. Keep the node ID stable. |
 | `status` has a version but is inactive | A policy revision change invalidates old leases while preserving counters. Publish with a higher version. A restart at the same revision can retain an unexpired lease. |
 | `another lease is active` | Check the service manager and `status` before starting `maintain`. Wait for expiry or arrange withdrawal by the current owner. |
 | `discover` empty or `monitor` works but traffic fails | Check both service leases, clock, route order, exact grant descriptors and each hop's permissions. Verify `read` or `connect` separately and test the actual origin. |
-| `mesh operation denied` or closed control connection | Compare adapter and node identities in both directions. Check loopback access or both socket UIDs. [Audit JSON](../../apps/tauedge/mesh.cpp#L205) uses `epoch` for policy revision, `at` for Unix time and `decision` for the event. `allow` records a passed authorization check. A later `unavailable` or `deny` can still follow. |
+| `mesh operation denied` or closed control connection | Compare adapter and node identities in both directions. Check loopback access or both socket UIDs. [Audit JSON](../../apps/tauedge/mesh.cpp#L205) uses `epoch` for policy revision, `at` for Unix time and `decision` for the event. `allow` records a passed authorization check. A later `unavailable` or `deny` can still follow. Audit output omits certificates, tokens, objects and TOML content. |
 
-For certificate rotation, register both fingerprints on verifying peers or adapters, switch the presented certificate, then remove the retired fingerprint. Increase affected node revisions and restart after each policy change. Existing streams close at restart. Re-establish service leases. The [three-node test](../../scripts/e2e_mesh.py) covers delegation, live PORT and WAVE traffic, revocation, migration, restart and failure handling.
+The [three-node test](../../scripts/e2e_mesh.py) covers delegation, live PORT and WAVE traffic, revocation, migration, restart and failure handling. After [building the separate programs](../COMPONENTS.md#部署组合), run `python3 -I -B scripts/e2e_mesh.py build-services/bin`. It needs a Python with TLS 1.3 and no virtual interface or administrator access.

@@ -37,7 +37,7 @@ The private client initiates the authenticated connection. User requests later t
 
 ![Publication from centers to a watcher and the return path for a matching receipt](diagrams/cluster.svg)
 
-`tauedge run` reads a local TOML file. `tauedge cluster serve` and `tauedge cluster watch` run as separate processes when you want coordinated updates. A branch polls one, three or five centers over mutual TLS. It installs a complete snapshot only after checking the leader and matching majority. The gateway reports application separately. [Run the exercise](tutorial/04-cluster.md).
+`tauedge run` reads a local TOML file. `tauedge cluster serve` and `tauedge cluster watch` run as separate processes when you want coordinated updates. A branch polls one, three or five centers over mutual TLS. It installs a complete snapshot only after checking the leader and matching majority. The gateway reports application separately. [Run the exercise](tutorial/05-cluster.md).
 
 `tauedge mesh serve` handles leased discovery, delegated object reads and streams between authorized nodes. A node that can fetch its own configuration has no automatic right to read another site's objects. Configure [mesh grants](MESH.md) separately. A deployment with fixed targets can omit both mesh and the cluster.
 

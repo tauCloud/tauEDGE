@@ -25,7 +25,7 @@ tauedge run -c examples/site-and-gateway.toml
 
 EDGE 在 TCP 18443 读取 TLS ClientHello 的 SNI。访问 `localhost` 时进入本机 HTTPS 反代，访问 `proxy.example.org` 时转到 WAVE 的 AnyTLS 入口。两个目标需用不同的可见 SNI 名称。示例只适合回环测试，部署时按域名替换证书和口令。WAVE 根据代理认证识别用户，前置连接的源地址不能代表账号。
 
-[网站部署](WEB.md#网站与独立代理)说明了 HTTP/3 与 Hysteria 2 的端口安排。独立端口可分别交给 EDGE 和 WAVE。采用[共享 QUIC 入口](NODE_ACCESS.md#共享-quic-入口)时，WAVE 终止 QUIC，将普通网站请求交给本机 EDGE。WireGuard、IKEv2 与启用 Salamander 的 Hysteria 2 仍需独立的 UDP 入口。
+[网站部署](WEB.zh-CN.md#与代理共用一个端口)说明了 HTTP/3 与 Hysteria 2 的端口安排。独立端口可分别交给 EDGE 和 WAVE。采用[共享 QUIC 入口](NODE_ACCESS.md#共享-quic-入口)时，WAVE 终止 QUIC，将普通网站请求交给本机 EDGE。WireGuard、IKEv2 与启用 Salamander 的 Hysteria 2 仍需独立的 UDP 入口。
 
 ## 将 WireGuard 和 IPsec 作为上游
 
@@ -47,7 +47,7 @@ tauwave enroll init single.json
 tauwave enroll peers single.json access > access.peers
 ```
 
-在 WAVE 接入节点使用 `services = ["vpn", "vnet"]`、[WireGuard 监听和私钥配置](WIREGUARD.md)，附加导出的 peer 表。保留[上游示例](../examples/vpn-upstreams.toml)的 outbound 和 route 部分，去掉 SOCKS 入站，将 team 换成实际授权的账号。按需增加其他服务和账号。先检查完整节点配置，再启动节点和注册服务。`upstream_routes` 同时写入订阅的 AllowedIPs、分流规则和导出端的 `node_routes`。每个入口最多 32 个互不重叠的 RFC 1918 IPv4 /24，不能和接入网或其他入口重叠。没有授权私网的默认出口仍排除私网。
+在 WAVE 接入节点使用 `services = ["vpn", "vnet"]`、[WireGuard 监听和私钥配置](WIREGUARD.md)，附加导出的 peer 表。保留[上游示例](../examples/vpn-upstreams.toml)的 outbound 和 route 部分，去掉 SOCKS 入站，将 team 换成实际授权的账号。按需增加其他服务和账号。先用 `tauwave check` 检查节点配置，再启动节点和注册服务。`upstream_routes` 同时写入订阅的 AllowedIPs、分流规则和导出端的 `node_routes`。每个入口最多 32 个互不重叠的 RFC 1918 IPv4 /24，不能和接入网或其他入口重叠。没有授权私网的默认出口仍排除私网。
 
 **明确指定拒绝出口。** 单独导出的 peer 表只授权目的网段，下一跳取决于节点路由。省略路由可能让节点经默认直连访问这些网段。不同账号的网段权限应在服务端收紧。更换下一跳只需调整服务端。改变网段时重新导出 peer、重启相关服务并刷新订阅，保留原状态库与接入地址。双网切换到单网需新库和重新注册。撤销旧设备需同步更新节点 peer 表。
 

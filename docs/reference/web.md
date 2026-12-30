@@ -1,23 +1,10 @@
 # Web serving and reverse proxy
 
-[Reference](README.md) · [简体中文](web.zh-CN.md) · [Site tutorial](../tutorial/01-site.md) · [TCP, UDP and TLS passthrough](forwarding.md)
+[Reference](README.md) · [简体中文](web.zh-CN.md) · [Guide](../WEB.md) · [Site tutorial](../tutorial/01-site.md) · [TCP, UDP and TLS passthrough](forwarding.md)
 
-A `reverse_proxy` listener handles HTTP requests. It matches the **client Host and path** before it opens a file or selects an origin. The client and origin can use different HTTP versions. For example, an HTTPS page can load from disk while its `/api` requests go to a local HTTP/1.1 service.
+A `reverse_proxy` listener handles HTTP requests. It matches the **client Host and path** before it opens a file or selects an origin. The client and origin can use different HTTP versions. For example, an HTTPS page can load from disk while its `/api` requests go to a local HTTP/1.1 service. For the steps to publish a site, enable HTTPS and HTTP/3 or turn on caching, follow the [guide](../WEB.md).
 
 [Listener](#listener) · [TLS](#tls) · [Route order](#route-order) · [Files](#files) · [Origins](#origins) · [Cache](#cache) · [Reuse and limits](#reuse-and-limits) · [WebSocket](#websocket) · [gRPC](#grpc) · [Errors](#errors)
-
-**Runnable example.** From the repository root, use a build with `gateway`. [gateway-site.toml](../../examples/gateway-site.toml) binds TCP and UDP on loopback. The home page needs no origin. Keep the bundled certificate and key for local testing only.
-
-```sh
-tauedge check -c examples/gateway-site.toml
-tauedge run -c examples/gateway-site.toml
-```
-
-In a second terminal, expect `Your site is live.` from [www/index.html](../../examples/www/index.html). Use `--http3-only` in place of `--http1.1` to test UDP with an HTTP/3 build of curl.
-
-```sh
-curl --noproxy '*' -4fsS --http1.1 --cacert examples/tls/example-ca.pem https://localhost:18443/
-```
 
 ## Listener
 
@@ -106,7 +93,7 @@ GET and HEAD support ETag, Last-Modified and a single byte range. Hidden files a
 
 ## Origins
 
-A fixed `target` string requires a host and an explicit port from 1 to 65535. Bracket IPv6 addresses. Omit credentials, path, query and fragment. The scheme determines the origin protocol independently of the listener.
+A fixed `target` string requires a host and an explicit port from 1 to 65535. Bracket IPv6 addresses. Omit credentials, path, query and fragment. The scheme determines the origin protocol independently of the listener. A TLS, ALPN or routing failure never downgrades to cleartext or bypasses routing with a direct connection.
 
 | Example `target` | Origin connection |
 | --- | --- |
@@ -127,18 +114,11 @@ Use `origins` on a route to read a standalone tauPORT signed directory. It requi
 
 ## Cache
 
-**Route fragment.** Enable the in-memory cache only for public assets served identically to all readers. It is off by default. `files.cache_control` controls the client's cache separately.
-
-```toml
-[[inbound.routes]]
-path = "/images"
-target = "127.0.0.1:9000"
-cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
-```
+Enable the in-memory cache only for public assets served identically to all readers. Set the `cache` table on an origin route. It is off by default. See the [example](../WEB.md#cache-public-assets). `files.cache_control` controls the client's cache separately.
 
 | `cache` field | Integer default | Inclusive range |
 | --- | --- | --- |
-| `max_bytes` | Required | 1–268435456 bytes per route per worker, up to 1024 entries. Concurrent fills can reserve another `max_bytes` |
+| `max_bytes` | Required | 1–268435456 bytes per route per worker, up to 1024 entries. Concurrent fills can reserve another `max_bytes`. This budgets bodies and does not cap process memory |
 | `max_object_bytes` | 262144 | 1–4194304 bytes, at most `max_bytes` |
 | `ttl_seconds` | 60 | 1–86400 seconds |
 
@@ -150,7 +130,7 @@ cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
 
 ## Reuse and limits
 
-Origin connections are private to a worker and service. Reuse requires the same **client connection**, normalized Host, origin protocol and address, trust settings, site version and routing generation. A selector or URL test outbound anywhere in the configuration, routing DNS resolution or applicable session limits disable reuse and cache lookup. Shared `[[upstream]]` pools belong to [TCP and UDP forwarding](forwarding.md). A `reverse_proxy` rejects `upstream`.
+Origin connections are private to a worker and service. Reuse requires the same **client connection**, normalized Host, origin protocol and address, trust settings, site version and routing generation. A selector or URL test outbound anywhere in the configuration, routing DNS resolution or applicable session limits disable reuse and cache lookup. Shared `[[upstream]]` pools belong to [TCP and UDP forwarding](forwarding.md). A `reverse_proxy` rejects `upstream`. One origin session can carry many requests, so session counts differ from request counts.
 
 | Scope | Runtime limit |
 | --- | --- |
@@ -164,19 +144,7 @@ Proxy bodies stream in both directions. Known sizes are checked against the conf
 
 ## WebSocket
 
-**Route fragments** from [gateway-web.toml](../../examples/gateway-web.toml), shown as tables. The listener must offer HTTP/1.1 for `/ws` and HTTP/2 for `/example.Echo`. The example uses TLS with both ALPN values.
-
-```toml
-[[inbound.routes]]
-host = "localhost"
-path = "/ws"
-target = "http://127.0.0.1:8082"
-
-[[inbound.routes]]
-host = "localhost"
-path = "/example.Echo"
-target = "h2c://127.0.0.1:50051"
-```
+The listener must offer HTTP/1.1. See the [route example](../WEB.md#proxy-websocket-and-grpc).
 
 - **Handshake.** Use a bodyless HTTP/1.1 GET with `Connection: Upgrade`, `Upgrade: websocket`, version 13 and a valid WebSocket key. The origin must use HTTP/1.1, optionally with TLS. CONNECT and extended CONNECT are rejected.
 - **Forwarding.** Each handshake opens a dedicated connection. Origin, Cookie, Authorization and offered subprotocols pass through. Extension offers are stripped. The gateway verifies the 101 response, challenge and chosen subprotocol.
@@ -184,9 +152,9 @@ target = "h2c://127.0.0.1:50051"
 
 ## gRPC
 
-A POST with `application/grpc` or `application/grpc+…` requires HTTP/2 on both legs. Use TLS with `h2` or cleartext prior knowledge at the listener, and `h2://` or `h2c://` at the origin. The example matches `/example.Echo/Send` and forwards the full method path. To route just that method, put the full path in `path`.
+A POST with `application/grpc` or `application/grpc+…` requires HTTP/2 on both legs. Use TLS with `h2` or cleartext prior knowledge at the listener, and `h2://` or `h2c://` at the origin. A route for `/example.Echo` matches `/example.Echo/Send` and forwards the full method path. To route just that method, put the full path in `path`.
 
-Unary and streaming calls preserve metadata, deadlines and trailers, including trailers-only errors. The body limits apply to the stream as a whole. There is no gRPC-Web conversion. For rapid, repeated small messages, check the [PACE 1.4.1 flow-control issue](https://github.com/TabNahida/PACE/issues/114) when diagnosing resets.
+Unary and streaming calls preserve metadata, deadlines and trailers, including trailers-only errors. The body limits apply to the stream as a whole. There is no gRPC-Web conversion. For rapid, repeated small messages, check the [PACE 1.4.1 flow-control issue](https://github.com/TabNahida/PACE/issues/114) and the [endurance test](../QUALIFICATION.md#grpc-持续回显) when diagnosing resets.
 
 ## Errors
 

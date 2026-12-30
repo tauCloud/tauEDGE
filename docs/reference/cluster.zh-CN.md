@@ -1,19 +1,19 @@
 # 原生配置集群
 
-[技术参考](README.zh-CN.md) · [English](cluster.md) · [本机演练](../tutorial/04-cluster.zh-CN.md)
+[技术参考](README.zh-CN.md) · [English](cluster.md) · [本机演练](../tutorial/05-cluster.zh-CN.md)
 
-仓库网关 `west` 对客户端一直开放 18080 端口。现在要把新连接切到本机的 8081 服务。谁来传配置，谁来转发请求，怎样判断下一座仓库可以跟进？
+本页列出 `tauedge cluster` 的命令、字段、状态和判定规则。搭建中心、发布变更、分批上线和换钥的步骤见[部署与运维指南](../CLUSTER.zh-CN.md)。
 
-[命令](#命令) · [配置示例](#一个分节点涉及的三个文件) · [字段](#集群-toml-字段) · [回执](#如何读-status) · [分批](#复制与分批发布) · [选举](#选举与拉取时序) · [排错](#排错)
+[命令](#命令) · [字段](#集群-toml-字段) · [快照与回执](#快照与回执) · [分批](#复制与分批规则) · [选举](#选举与拉取时序) · [身份](#身份与信任边界) · [排错](#排错)
 
 | 进程 | 网络上传什么 |
 |---|---|
 | `tauedge cluster serve` | 各中心互相投票，可选复制快照。主中心向每个分节点提供各自的配置。 |
 | `tauedge cluster sync` 或 `watch` | 分节点主动联系所有中心，核对后写文件并上报回执。这些连接只传控制信息。 |
-| `tauedge run` | 分节点的网关在 18080 接受客户端连接，转发到选定的服务。请求不经过配置中心。 |
+| `tauedge run` | 分节点的网关接受客户端连接，转发到选定的服务。请求不经过配置中心。 |
 | [`tauedge mesh serve`](mesh.zh-CN.md) | 独立处理服务租约、获授权的对象和跨节点流转发。仅下发配置时无需启动。 |
 
-![同步代理核对多数派，网关应用后由代理向各中心上报回执。](../diagrams/cluster.svg)
+![同步代理核对多数派，网关应用后由代理向各中心上报回执。](../diagrams/cluster.zh-CN.svg)
 
 ## 命令
 
@@ -29,76 +29,6 @@
 | `watch` | 分节点 | 持续拉取，记录安装和失败重试。正常轮询遇到内容未变时保持静默。 |
 
 [命令入口](../../apps/tauedge/cluster.cpp#L731)在成功时返回 0，参数格式错误返回 2，捕获到异常返回 1。`watch` 单轮失败会记录 `sync failed: …` 并继续运行。
-
-## 一个分节点涉及的三个文件
-
-此回环示例沿用[联测证书布局](../../scripts/mesh_cert.py)。将 `ca.pem`、`a.pem` 和 `west.pem` 放在各自集群配置旁。每个身份单独用一把密钥，私钥只放在所属节点。中心证书 `a.pem` 的 DNS 名为 `localhost`，支持服务端和客户端认证。分节点证书 `west.pem` 支持客户端认证。
-
-**`center.toml`** 中的 `node = "a"` 命中中心 ID。进程在 `bind` 地址和自己的中心端口监听。认证为 `west` 的客户端只能取得 `west.snapshot`。
-
-```toml
-cluster = "demo"
-node = "a"
-ca = "ca.pem"
-certificate = "a.pem"
-key = "a.key"
-bind = "127.0.0.1"
-
-[[centers]]
-id = "a"
-host = "127.0.0.1"
-port = 9443
-server_name = "localhost"
-certificate = "a.pem"
-
-[[publish]]
-node = "west"
-certificate = "west.pem"
-source = "west.snapshot"
-```
-
-**`branch.toml`** 中的 `west` 不在中心列表中。分节点拨号到 `host:port`，用 `localhost` 校验证书名称。在配置旁预建私有、可写的 `managed/` 目录，保持目录中无 `conf.d` 配置片段。
-
-```toml
-cluster = "demo"
-node = "west"
-ca = "ca.pem"
-certificate = "west.pem"
-key = "west.key"
-output = "managed/west.managed.toml"
-
-[[centers]]
-id = "a"
-host = "127.0.0.1"
-port = 9443
-server_name = "localhost"
-certificate = "a.pem"
-```
-
-**`west.snapshot`** 是存放在中心的完整网关 TOML。下面的回环地址指向分节点本机。初始版本接入旧服务 8080。
-
-```toml
-# tauedge demo west 1
-[node]
-id = "west"
-services = ["gateway"]
-
-[[inbound]]
-tag = "web"
-type = "tcp"
-listen = "127.0.0.1:18080"
-target = "127.0.0.1:8080"
-```
-
-在各自配置目录分别执行 `tauedge cluster check -c center.toml` 和 `tauedge cluster check -c branch.toml`。中心常驻运行 `tauedge cluster serve -c center.toml`。分节点先执行一次 `tauedge cluster sync -c branch.toml` 创建文件，随后分别常驻运行下面两个进程。
-
-```sh
-tauedge cluster watch -c branch.toml
-```
-
-```sh
-tauedge run -c managed/west.managed.toml
-```
 
 ## 集群 TOML 字段
 
@@ -159,18 +89,11 @@ tauedge run -c managed/west.managed.toml
 | `public_key` | 字符串，空 | 仅 VLESS REALITY 使用。填写 Base64URL 编码的非全零 32 字节 X25519 公钥。 |
 | `short_id` | 字符串，空 | 依赖 `public_key`。0–8 字节，每字节用两位十六进制表示。 |
 
-[传输示例](../CLUSTER.md#跨节点传输)使用上述平铺字段。网关 `[[outbound]]` 的 `quic_connections` 等参数不适用于这里。
+`hysteria2` 使用固定 UDP 端口，不支持跳端口、Realm 或混淆。[传输示例](../CLUSTER.zh-CN.md#经-vpn-或中继连接中心)使用上述平铺字段。网关 `[[outbound]]` 的 `quic_connections` 等参数不适用于这里。
 
-## 发布并核验版本 2
+## 快照与回执
 
-1. 在分节点上确认新服务能直接响应。把完整快照复制到源文件同目录的临时文件，首行改成 `# tauedge demo west 2`，`target` 改成 `"127.0.0.1:8081"`。保留原 `listen`。写完后原子替换 `west.snapshot`。
-2. 下次拉取时分节点比对本机和远端摘要，内容不同时由主中心发送完整文件。分节点先取得 `<output>.lock`，检查版本并校验新文件，再通过一次重命名同时更新版本头和正文。
-3. 分别读取下列两端状态。等版本都为 2、摘要一致且 `applied = true` 后，向 18080 发起一次**新连接**，确认回复来自 8081。已有会话可能仍连接着 8080。
-
-```sh
-tauedge cluster status -c branch.toml
-tauedge cluster status -c center.toml
-```
+分节点拉取时比对本机和远端摘要，内容不同时由主中心发送完整文件。分节点先取得 `<output>.lock`，检查版本并校验新文件，再通过一次重命名同时更新版本头和正文。
 
 ### 快照格式与安装条件
 
@@ -182,7 +105,7 @@ tauedge cluster status -c center.toml
 
 每行包含 `node`（字符串）、`hash`（十六进制字符串）、`revision`（uint64）、`installed` 和 `applied`（布尔）。分节点尚无输出，或复制模式下本中心尚无副本时，摘要为空串、版本为 0、两项布尔均为假。手工模式缺少源文件会报错。
 
-例如首次安装示例快照后、网关启动前，分节点的状态如下。示例使用 LF 换行并保留最后一个换行符。
+例如首次安装[指南中的示例快照](../CLUSTER.zh-CN.md#搭建单中心)后、网关启动前，分节点的状态如下。示例使用 LF 换行并保留最后一个换行符。
 
 ```json
 {"node":"west","hash":"ad0e05619d409b53352c48b3322fcd5ad3a6f050032727abe3a3cf80355824a7","revision":1,"installed":true,"applied":false}
@@ -198,27 +121,11 @@ tauedge cluster status -c center.toml
 
 [离线状态查询](../../apps/tauedge/cluster_files.cpp#L36)遇到文件被替换或短暂锁冲突，会整体重读，最多重试 10 次，累计退避 319 ms。持续占用、多个硬链接或非普通文件仍可能报错。
 
-## 复制与分批发布
+## 复制与分批规则
 
 默认采用**手工分发**。将同一分节点的快照逐字节一致地部署到各中心。三中心里如果只有主中心更新，必须等至少另一个中心也认可相同摘要才能安装。
 
-**自动复制**按发布项开启。例如把所有中心原来的 `[[publish]]` 段换成下列两项。为 `east` 准备独立身份，使用它自己的快照版本头、节点 ID 和网关设置。
-
-```toml
-[[publish]]
-node = "west"
-certificate = "west.pem"
-source = "west.snapshot"
-replicate = true
-batch = 0
-
-[[publish]]
-node = "east"
-certificate = "east.pem"
-source = "east.snapshot"
-replicate = true
-batch = 1
-```
+**自动复制**按发布项开启。下面的规则沿用[两批发布示例](../CLUSTER.zh-CN.md#复制与分批上线)，`west` 在批次 0，`east` 在批次 1。
 
 - 只在**当前主中心**放置已批准的输入。收到快照请求时，主中心将更高版本采纳为 `.replica`，忽略较旧输入，拒绝同版本不同摘要。备用中心接管后也会读取本机输入，因此不要提前放置未经批准的高版本。
 - [备用中心](../../apps/tauedge/cluster.cpp#L199)只向自己投票支持的主中心拉取，每块最多 64 KiB。仍有后续块时循环等待 100 ms，否则等待 350 ms。`.partial` 前缀匹配时续传，不匹配则从头传输。[完成时](../../apps/tauedge/cluster_files.cpp#L276)校验归属、摘要和版本再替换 `.replica`。远端副本永远不会覆盖 `source`。
@@ -236,17 +143,13 @@ batch = 1
 
 [持续同步的时序](../../apps/tauedge/cluster.cpp#L676)与投票分开。安装后直到下次空闲轮询前，每 100 ms 检查一次应用标记，匹配就提前拉取并复核文件。曾成功同步后，首次失败等待 500 ms，此后 6 秒内的失败每次等待 1 秒。更久的故障或启动后一直未成功时，等待 3 秒和配置间隔中的较大值。曾经健康的同步恢复时，若本轮内容未变，最多再等 500 ms 就额外检查一次。
 
-## 成员、换钥与恢复
+## 身份与信任边界
 
-[对端身份](../../apps/tauedge/cluster.cpp#L116)取自通过验证的叶证书公钥。原生集群使用 **SPKI SHA-256**，[mesh 证书指纹](../../apps/tauedge/mesh.cpp#L120)覆盖整张证书。每把登记的主公钥和备用公钥都要唯一。[成员摘要](../../apps/tauedge/cluster.cpp#L470)包含集群名及按顺序排列的中心 ID 和各自的 `membership_pin`。地址和分节点发布项不参与这个摘要。
+[对端身份](../../apps/tauedge/cluster.cpp#L116)取自通过验证的叶证书公钥。原生集群使用 **SPKI SHA-256**，[mesh 证书指纹](../../apps/tauedge/mesh.cpp#L120)覆盖整张证书。每把登记的主公钥和备用公钥都要唯一。[成员摘要](../../apps/tauedge/cluster.cpp#L470)包含集群名及按顺序排列的中心 ID 和各自的 `membership_pin`。地址和分节点发布项不参与这个摘要。显式设置的 `membership_pin` 只用来保持该摘要稳定，不会让已移除的旧密钥重新获得访问权。
 
-1. 通过 `tauedge cluster members -c center.toml` 保存最初的 `membership_pin`，与各分节点的本地 `members` 输出核对。
-2. 在所有参与者对应的中心条目中，用 `alternate_certificate` 增加新的公开叶证书。逐个重启中心，再重启同步代理。确认各节点重新加入后再继续。
-3. 将换钥中心的顶层 `certificate` 和 `key` 切换到新身份，重启并验证分节点能拉取。随后在各端把 `centers.certificate` 换成新证书、移除备用项，同时把 `membership_pin` 显式设为第一步保存的原值。再次滚动重启。以后换钥也要保留此值。它不会让已移除的旧密钥重新获得访问权。
+中心按认证得到的身份选择快照。认证为 `west` 的客户端只能取得 `west` 的文件，不能提交路径或代领其他节点的配置。中心之间复制时只核对发布项的主公钥。[换钥步骤](../CLUSTER.zh-CN.md#滚动换钥)先让新旧公钥重叠，再切换身份。
 
-分节点换钥时，先在各中心的 `[[publish]]` 接受新旧两把公钥，再切换分节点身份，最后统一将新公钥设为主公钥。复制请求会检查主公钥，须及时对齐。分节点发布项没有 `membership_pin`。
-
-单中心环境重启期间会短暂中断配置服务。每个投票身份只运行一个实例，使用稳定的单调时钟。调整成员或排列顺序需要协调停机并统一部署。该恢复机制依赖受信任的中心，无法处理虚拟机状态回滚或时钟长时间停顿。
+每个投票身份只运行一个实例，使用稳定的单调时钟。该恢复机制依赖受信任的中心，无法处理虚拟机状态回滚或时钟长时间停顿。
 
 ## 排错
 
@@ -259,4 +162,4 @@ batch = 1
 | `installed` 为真，`applied` 长时间为假 | 对比两端摘要，核对 `run -c` 指向的输出路径，检查应用标记的写权限和网关日志。修改 `node.dual_stack` 等设置可能需要安排网关重启。应用后再次拉取。 |
 | 失去多数派 | 让网关继续使用当前生效的配置。恢复足够多的原投票成员，等主中心当选、各副本追平后，重新验证拉取并建立一次真实客户端新连接。 |
 
-相关资料见[选举、复制、分批与真实流量联测](../../scripts/e2e_cluster.py)和[配置中心运维指南](../CLUSTER.md)。
+相关资料见[选举、复制、分批与真实流量联测](../../scripts/e2e_cluster.py)和[部署与运维指南](../CLUSTER.zh-CN.md)。

@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="396" viewBox="0 0 860 396" role="img" aria-labelledby="t d">
+<title id="t">同一个地址，两次请求</title>
+<desc id="d">首页由 EDGE 从磁盘返回，只有查询会到达订单服务。</desc>
+<style>
+  text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
+  .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
+  .bg { fill: #ffffff } .zone { fill: #f6f8fa; stroke: #d1d9e0 } .box { fill: #ffffff; stroke: #818b98 } .new { fill: #fff1ec; stroke: #c4320a; stroke-width: 1.8 }
+  .opt { stroke-dasharray: 5 4 } .halo { paint-order: stroke; stroke: #ffffff; stroke-width: 6px; stroke-linejoin: round } .zh { stroke: #f6f8fa }
+  path { fill: none; stroke: #59636e; stroke-width: 1.8 } path.r { fill: none; stroke: #c4320a } .life { stroke: #d1d9e0; stroke-width: 1.4 } .reply { stroke-dasharray: 6 4 }
+  .ai { fill: #59636e; stroke: none } .ar { fill: #c4320a; stroke: none } circle { fill: #59636e } circle.r { fill: #c4320a }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #f0f6fc } .s { fill: #9198a1 } .r { fill: #ff8a6b } .bg { fill: #0d1117 } .zone { fill: #161b22; stroke: #3d444d }
+    .box { fill: #0d1117; stroke: #6e7681 } .new { fill: #2b1712; stroke: #ff8a6b } .halo { stroke: #0d1117 } .zh { stroke: #161b22 }
+    path { stroke: #9198a1 } path.r { stroke: #ff8a6b } .life { stroke: #3d444d } .ai { fill: #9198a1 } .ar { fill: #ff8a6b } circle { fill: #9198a1 } circle.r { fill: #ff8a6b }
+  }
+</style>
+<defs>
+<marker id="i" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ai"/></marker>
+<marker id="r" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ar"/></marker>
+</defs>
+<rect width="860" height="396" class="bg"/>
+<rect x="20" y="16" width="170" height="56" rx="6" class="box"/>
+<text x="105.0" y="49.0" class="b m">浏览器</text>
+<rect x="330" y="16" width="200" height="56" rx="6" class="box"/>
+<text x="430.0" y="39.0" class="b m">tauedge</text>
+<text x="430.0" y="59.0" class="s m">127.0.0.1:18080</text>
+<rect x="660" y="16" width="180" height="56" rx="6" class="new"/>
+<text x="750.0" y="39.0" class="b m">订单服务</text>
+<text x="750.0" y="59.0" class="s m">127.0.0.1:8080</text>
+<path d="M105 72V384" class="life"/>
+<path d="M430 72V384" class="life"/>
+<path d="M750 72V384" class="life"/>
+<text x="20" y="102" class="halo b">1  打开页面</text>
+<path d="M105 128H423" class="" marker-end="url(#i)"/>
+<text x="264" y="120" class="halo m">GET /</text>
+<text x="446" y="132" class="halo s">没有匹配的路由</text>
+<text x="446" y="152" class="halo s">files → 读取 www/index.html</text>
+<path d="M430 172H112" class="reply" marker-end="url(#i)"/>
+<text x="264" y="164" class="halo m">页面</text>
+<text x="20" y="222" class="halo b">2  查询订单</text>
+<path d="M105 248H423" class="r" marker-end="url(#r)"/>
+<text x="264" y="240" class="halo m r">GET /api/orders/1042</text>
+<text x="446" y="240" class="halo s">匹配路由 /api</text>
+<path d="M430 276H743" class="r" marker-end="url(#r)"/>
+<text x="590" y="268" class="halo m r">GET /api/orders/1042</text>
+<path d="M750 316H437" class="reply r" marker-end="url(#r)"/>
+<text x="590" y="308" class="halo m r">&quot;packed&quot;（已打包）</text>
+<path d="M430 352H112" class="reply r" marker-end="url(#r)"/>
+<text x="264" y="344" class="halo m r">&quot;packed&quot;（已打包）</text>
+</svg>

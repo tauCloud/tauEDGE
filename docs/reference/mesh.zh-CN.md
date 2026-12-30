@@ -1,8 +1,10 @@
 # Mesh 服务、租约和授权
 
-[技术参考](README.zh-CN.md) · [English](mesh.md) · [完整 PORT 示例](../MESH.md#一条-port-链路) · [原生配置集群](cluster.zh-CN.md)
+[技术参考](README.zh-CN.md) · [English](mesh.md) · [部署与运维指南](../MESH.zh-CN.md) · [原生配置集群](cluster.zh-CN.md)
 
-`west` 的 PORT 客户端需要访问 `east` 的 PORT 服务端。服务停止时，运维希望这条链路也随之关闭。**授权**规定谁能沿指定路径执行哪些操作。**租约**表示某个本机服务在截止时间前声明自己可用。消费端以授权 ID 选择**路由**。
+本页列出 `tauedge mesh` 的命令、字段、授权判定和失败行为。部署、撤销、换证书和配置交付的步骤见[部署与运维指南](../MESH.zh-CN.md)。
+
+**授权**规定谁能沿指定路径执行哪些操作。**租约**表示某个本机服务在截止时间前声明自己可用。消费端以授权 ID 选择**路由**。`resource` 表示某租户、某类型下的资源名，可以与授权 ID 不同。
 
 [命令](#命令) · [策略](#节点策略) · [适配器](#适配器身份) · [授权](#授权规则) · [租约](#租约生命周期) · [恢复](#恢复与排错)
 
@@ -15,43 +17,7 @@ west                                                     east
 PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0.0.1:18443 → PORT server
 ```
 
-以下片段取自[两端的完整节点策略](../MESH.md#一条-port-链路)。请把占位符换成各自适配器的证书指纹。**west** 是消费端，保留固定回环端口，指定可走的路由。
-
-```toml
-[[service]]
-id = "port-client"
-pins = ["<client-adapter-cert-sha256>"]
-tenant = "team"
-kind = "port"
-resource = "home"
-bind = 28443
-routes = ["home"]
-```
-
-**east** 是发布端，为该资源指定唯一的本机目标端口。客户端无法另选目的地。
-
-```toml
-[[service]]
-id = "port-server"
-pins = ["<server-adapter-cert-sha256>"]
-tenant = "team"
-kind = "port"
-resource = "home"
-target = 18443
-```
-
-两端互相登记为对端节点，并各自配置以下授权。`id` 用来选路，`resource` 表示某租户、某类型下的资源名。两者可以取不同的值。请把示例截止时间换成自己的 Unix 时间戳。
-
-```toml
-[[grant]]
-id = "home"
-tenant = "team"
-kind = "port"
-resource = "home"
-path = ["west", "east"]
-actions = ["monitor", "connect"]
-expires = 1893456000
-```
+以[指南中的 PORT 链路](../MESH.zh-CN.md#连接一条-port-链路)为例，`west` 是消费端，`east` 是发布端。发布端为资源指定唯一的本机目标端口，客户端无法另选目的地。
 
 1. 两个适配器分别向本机 mesh 登记租约。业务数据不经过适配器。
 2. 客户端连接 `west` 的 28443。EDGE 核对本地租约和 `home` 授权的 `connect` 权限，再与 `east` 建立双向认证连接。
@@ -78,7 +44,7 @@ expires = 1893456000
 
 ## 节点策略
 
-[类型和默认值](../../apps/tauedge/mesh.hpp#L49) · [加载校验](../../apps/tauedge/mesh_policy.cpp#L83) · [完整示例](../MESH.md#一条-port-链路)
+[类型和默认值](../../apps/tauedge/mesh.hpp#L49) · [加载校验](../../apps/tauedge/mesh_policy.cpp#L83) · [完整示例](../MESH.zh-CN.md#连接一条-port-链路)
 
 路径是相对于本 TOML 所在目录的字符串。标识符匹配 `[a-z0-9][a-z0-9_-]{0,63}`。端口为 uint16，取值 1–65535。本节点、对端和服务的 ID 不能重名。授权 ID 在授权列表中单独判重。未用的可选字段请省略。非必填数组默认为空。
 
@@ -113,7 +79,7 @@ expires = 1893456000
 
 [适配器 TOML](../../apps/tauedge/mesh_policy.cpp#L62)填写服务身份的 `cert`、`key`、`ca` 路径，本机 mesh 的 `port`、`pins` 和可选 `server_name`（默认 `"localhost"`）。节点的服务条目登记**适配器**指纹，适配器登记**节点**指纹。控制请求须同时来自回环地址并使用服务证书。对端节点证书仅标识另一个节点。
 
-**Unix 套接字方式**适用于支持对端凭据的平台。在节点 `[local]` 下指定 `socket`，服务条目用 `uid` 登记适配器的系统账号，省略 `pins`。[套接字适配器](../MESH.md#本机-unix-套接字)填写 `socket`（路径）和 `server_uid`（小于 4294967295 的 uint32，表示**分发进程**的 UID），省略 TLS 路径、指纹和端口。两端兼容旧版 `program` 字符串，但不会执行它。请使用组和其他人均不可写的私有目录。同一 UID 下的进程共享权限。身份不匹配时请求失败，不会回退到 TCP。套接字只承载本机控制。
+**Unix 套接字方式**适用于支持对端凭据的平台。在节点 `[local]` 下指定 `socket`，服务条目用 `uid` 登记适配器的系统账号，省略 `pins`。[套接字适配器](../MESH.zh-CN.md#改用-unix-套接字)填写 `socket`（路径）和 `server_uid`（小于 4294967295 的 uint32，表示**分发进程**的 UID），省略 TLS 路径、指纹和端口。两端兼容旧版 `program` 字符串，但不会执行它。请使用组和其他人均不可写的私有目录。同一 UID 下的进程共享权限。身份不匹配时请求失败，不会回退到 TCP。套接字只承载本机控制。
 
 ## 授权规则
 
@@ -134,21 +100,6 @@ expires = 1893456000
 
 ## 租约生命周期
 
-对于没有历史版本的新服务，在各适配器自己的目录中分别执行以下命令，手工登记 120 秒租约。如果复用旧服务，请先读取 `status` 的 `version`，将示例中的 1 换成更大的值。
-
-```sh
-tauedge mesh status -c adapter.toml
-tauedge mesh publish -c adapter.toml --version 1 --until "$(( $(date +%s) + 120 ))"
-tauedge mesh status -c adapter.toml
-```
-
-随后在消费端目录使用本例的授权 ID 查询。
-
-```sh
-tauedge mesh discover -c adapter.toml
-tauedge mesh monitor -c adapter.toml --route home
-```
-
 - [手工更新](../../apps/tauedge/mesh.cpp#L412)要求发布时 `当前时间 < until ≤ 当前时间 + 300`。版本、策略版本及仍有效的截止时间完全相同时，重复提交不改变状态。延长期限或撤回都要递增版本。撤回后计数仍然保留。
 - [自动续租](../../apps/tauedge/mesh.cpp#L673)要求启动时没有活动租约。`maintain` 检查指定的正整数 PID（最大 2147483647），每次登记 30 秒，约每 10 秒续租一次，正常停止或被跟踪进程退出时尝试撤回。异常退出后最后一次截止时间仍然有效。每份租约只由一方管理。PID 存在无法证明服务就绪，也无法防止 PID 被复用。
 - [服务发现](../../apps/tauedge/mesh.cpp#L444)要求本机消费端租约有效。每条路由探测限时 5 秒。缺少 `monitor` 权限、租约过期或探测失败的路由不会出现在结果里。`monitor` 检查发布端租约，对 `site` 还会读取文件，但不会拨号测试 TCP 目标。
@@ -162,7 +113,7 @@ tauedge mesh monitor -c adapter.toml --route home
 |---|---|
 | TCP | 所有路由失败时关闭连接。[传输帧](../../apps/tauedge/mesh.cpp#L148)支持双向独立半关闭，单块最多 64 KiB，写入时限 30 秒。 |
 | 撤销 | 流两端每 250 ms [复核](../../apps/tauedge/mesh.cpp#L218)租约、授权期限和服务代次。撤回或到期后重新登记都会使旧流失效。按时续租可保留现有流。 |
-| 站点 | 在 4 秒内发出 `GET / HTTP/1.1` 或 `GET / HTTP/1.0` 及完整请求头。其他请求行返回 400，无可用路由时返回 503。成功时返回 200、`application/octet-stream` 和 `no-store`，随后关闭连接。 |
+| 站点 | 只提供路径 `/`，不支持 HEAD。在 4 秒内发出 `GET / HTTP/1.1` 或 `GET / HTTP/1.0` 及完整请求头。其他请求行返回 400，无可用路由时返回 503。成功时返回 200、`application/octet-stream` 和 `no-store`，随后关闭连接。 |
 | 缓存 | 每个转发节点[最多保留 32 条路由缓存](../../apps/tauedge/mesh.cpp#L344)。即使命中也要向上游确认标签并核对 SHA-256 摘要。源站失联时不会使用过期缓存。 |
 | 负载 | 各监听器合计最多并发处理 256 条已接入连接，超出的连接会关闭。头部上限 8192 字节。服务端 TLS 握手时限 4 秒，常规对端 RPC 时限 8 秒，适配器一次请求时限 11 秒。 |
 
@@ -170,7 +121,7 @@ tauedge mesh monitor -c adapter.toml --route home
 
 发布端适配器可以对自己租约有效的服务发起本机变更。消费端需要有效租约和两端明确授予 `write` 或 `invalidate` 的路由。`invalidate` 推进源站对象版本，不传文件，下次读取时重新核验对象。
 
-如需 `write`，紧接发布端服务配置 [`[service.delivery]`](../MESH.md#交付本机预先审核的配置)。下列字段均为必填字符串。
+如需 `write`，紧接发布端服务配置 [`[service.delivery]`](../MESH.zh-CN.md#交付本机预先审核的配置)。下列字段均为必填字符串。
 
 | 字段 | 含义 |
 |---|---|
@@ -188,11 +139,11 @@ tauedge mesh monitor -c adapter.toml --route home
 
 | 现象 | 核查步骤 |
 |---|---|
-| `check` 通过但 `serve` 启动失败 | 检查端口冲突、套接字归属、是否有进程持锁和状态文件是否有效。若只有旧 `mesh.sqlite3`，须先[离线迁移](../../scripts/migrate_mesh.py)。停止旧进程，备份目录。以 `west` 目录为例，执行一次 `python3 -I scripts/migrate_mesh.py west`，然后递增策略版本。 |
+| `check` 通过但 `serve` 启动失败 | 检查端口冲突、套接字归属、是否有进程持锁和状态文件是否有效。若只有旧 `mesh.sqlite3`，须先[离线迁移](../MESH.zh-CN.md#从旧版分发服务迁移)。 |
 | `stale or conflicting policy` | 指纹覆盖 TOML 原始字节以及 CA 和证书文件的摘要。仅改空白或续签证书也可能需要递增 `revision`。保持节点 ID 不变。 |
 | `status` 有版本但不活跃 | 策略版本变化会使旧租约失效，计数仍然保留。用更高版本重新登记。同一策略版本重启时可以沿用未过期的租约。 |
 | `another lease is active` | 启动 `maintain` 前核对服务管理器和 `status`。等待过期或由当前管理方撤回。 |
 | `discover` 为空，或 `monitor` 成功但业务不通 | 核对两端服务租约、时钟、路由顺序、授权各项及逐跳权限。单独检查 `read` 或 `connect` 并测试真实目标服务。 |
-| `mesh operation denied` 或控制连接关闭 | 双向核对适配器和节点身份，检查回环访问或套接字两端 UID。[审计 JSON](../../apps/tauedge/mesh.cpp#L205)中 `epoch` 表示策略版本，`at` 表示 Unix 时间，`decision` 表示事件。`allow` 只说明通过一次授权检查，后续仍可能出现 `unavailable` 或 `deny`。 |
+| `mesh operation denied` 或控制连接关闭 | 双向核对适配器和节点身份，检查回环访问或套接字两端 UID。[审计 JSON](../../apps/tauedge/mesh.cpp#L205)中 `epoch` 表示策略版本，`at` 表示 Unix 时间，`decision` 表示事件。`allow` 只说明通过一次授权检查，后续仍可能出现 `unavailable` 或 `deny`。审计不记录证书、令牌、对象或 TOML 内容。 |
 
-轮换证书时，先让核验证书的对端或适配器同时接受新旧指纹，再切换出示的证书，最后移除旧指纹。每次修改节点策略都要递增受影响节点的版本并重启。重启会关闭现有连接，随后重新登记服务租约。[三节点联测](../../scripts/e2e_mesh.py)覆盖转授、真实 PORT 和 WAVE 流量、撤销、迁移、重启和故障处理。
+[三节点联测](../../scripts/e2e_mesh.py)覆盖转授、真实 PORT 和 WAVE 流量、撤销、迁移、重启和故障处理。[构建各独立程序](../COMPONENTS.md#部署组合)后运行 `python3 -I -B scripts/e2e_mesh.py build-services/bin`。需要支持 TLS 1.3 的 Python，无需虚拟网卡或管理员权限。

@@ -165,4 +165,4 @@ management audit operation=users.kick role=read_only status=403
 
 操作名限定为 `connections.delete`、`users.kick`、`config.reload` 或 `unknown`。角色为 `admin` 或 `read_only`。审计消息只包含操作名、角色及 HTTP 状态码，省略原始路径、身份、请求内容、签名和凭据。202 仅表示重载请求已接受。认证失败及 GET 请求不产生这类记录。
 
-每个监听最多并发处理 16 个连接，每连接一次请求。请求头上限 8 KiB，请求体上限 4 KiB。读取头部、处理请求和发送响应的超时设置均为 5 秒。响应带 `Cache-Control: no-store`。通过认证及授权后访问未知路径返回 404。可用完整版二进制运行 `python3 -I scripts/e2e_management.py /path/to/tauedge` 完成回环验证。
+每个监听最多并发处理 16 个连接，每连接一次请求。请求头上限 8 KiB，请求体上限 4 KiB。读取头部、处理请求和发送响应的超时设置均为 5 秒。响应带 `Cache-Control: no-store`。通过认证及授权后访问未知路径返回 404。回环验证使用独立 WAVE，运行 `python3 -I scripts/e2e_management.py /path/to/tauwave`。

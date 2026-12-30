@@ -4,7 +4,7 @@
 
 **VLESS REALITY clients**　Use the public key, short ID, server name and account settings supplied by the peer. The optional TIDE build provides the EDGE outbound. For client programs and server roles, check the WAVE configuration.
 
-完整版可在 VLESS 出站上开启 REALITY。下例的服务器地址、UUID、公钥、短 ID 和域名都要换成服务端分配的值。客户端只需要服务端公钥。省略 `flow` 可以连接未启用 Vision 的用户。
+用 `--tide=y` 构建的网关可在 VLESS 出站上开启 REALITY，默认构建不含此出站。先[选择构建组合](COMPONENTS.md#部署组合)，用 `tauedge --features` 确认输出包含 `reality-client`。下例的服务器地址、UUID、公钥、短 ID 和域名都要换成服务端分配的值。客户端只需要服务端公钥。省略 `flow` 可以连接未启用 Vision 的用户。
 
 ```toml
 [[outbound]]

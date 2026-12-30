@@ -6,15 +6,15 @@
 
 [Lab](#运行双设备实验节点) · [Authentication](#端口身份与认证) · [Client validation](#原生客户端验收)
 
-M9 目前在 `tau_vpn` 中提供报文编解码、IKEv2 握手、IKE 和 Child SA 换钥、双向 ESP 收发。完整节点可显式启用响应方，支持 PSK、固定叶证书、EAP-TLS 1.3 和显式启用的 EAP-MSCHAPv2。
+M9 目前在 `tau_vpn` 中提供报文编解码、IKEv2 握手、IKE 和 Child SA 换钥、双向 ESP 收发。响应方由独立的 [tauWAVE](https://github.com/tauCloud/tauWAVE) 节点显式启用，支持 PSK、固定叶证书、EAP-TLS 1.3 和显式启用的 EAP-MSCHAPv2。
 
 ## 运行双设备实验节点
 
-完整版可单独启用 `vpn` 和 `vnet`。先在仓库根目录检查[双设备配置](../examples/ikev2.toml)，再启动回环监听。
+在 WAVE 配置里启用 `vpn` 和 `vnet`。`tauedge` 网关不含这两项服务，会拒绝这份配置。将 `tauwave` 加入 PATH，先在仓库根目录检查[双设备配置](../examples/ikev2.toml)，再启动回环监听。
 
 ```sh
-tauedge check -c examples/ikev2.toml
-tauedge run -c examples/ikev2.toml
+tauwave check -c examples/ikev2.toml
+tauwave run -c examples/ikev2.toml
 ```
 
 **示例 PSK 已公开，只供本机回环测试。** 实际使用时，在私有目录复制 TOML，将两个 `psk_file` 分别改为 `alice.psk` 和 `bob.psk`。在新 TOML 所在目录执行以下命令，为每台设备生成独立密钥。已有同名文件时命令会失败。
@@ -68,19 +68,19 @@ certificate_path = "keys/phone.pem"
 - `init_port` 只接受无零标记的 `IKE_SA_INIT`，要求两项 NAT 检测通知。节点仅支持 UDP 封装，通过不匹配的源地址摘要请求对端切换到 NAT-T。切换时要求来源 IP 和本地地址不变，在第一条通过 SK 校验、匹配设备身份的 IKE_AUTH 中确定新来源端口。之后仅通过已协商的 MOBIKE 验证路径变更。详见 [RFC 7296 §2.23](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.23) 和 [strongSwan 的 UDP 封装说明](https://docs.strongswan.org/docs/latest/features/natTraversal.html)。
 - `id_type` 默认为 `"key_id"`。选择 `"fqdn"` 时双方都用 `ID_FQDN`，配置和报文使用完全相同的小写 ASCII 域名，证书必须有对应的 DNS SAN。拒绝通配符和仅有 CN 的证书。
 - `auth` 默认为 `"psk"`。选择 `"certificate"` 后，双方发送 X.509 CERT，使用 [RFC 7427](https://datatracker.ietf.org/doc/html/rfc7427#appendix-A.3.2) 方法 14、ECDSA P-256 和 SHA-256。在 INIT 声明签名哈希算法时必须包含 SHA-256。省略该通知的对端使用 [RFC 4754](https://www.rfc-editor.org/rfc/rfc4754.html) 方法 9，签名为两个 32 字节大端整数，仍使用相同的 P-256、SHA-256 和叶证书校验。每个文件只放一张有效的 PEM 叶证书，DER 上限 4096 字节。服务端使用匹配的未加密 PEM 私钥。每台设备必须使用不同的密钥，不能与服务端共用。固定整张设备叶证书，不接受其他 CA 签发的替代证书。更换证书需重启，原路径证书发生变化时在线重载会被拒绝。
-- 改为 `auth = "eap-tls"` 时，服务端仍用签名证明身份。客户端在 EAP-TLS 内提交固定的设备证书。支持 TLS 1.3、分片、受保护成功指示和[密钥导出](https://www.rfc-editor.org/rfc/rfc9190.html#section-2.3)，禁用会话恢复。每个 TLS 片段组最多 64 KiB，一次认证最多 128 个 IKE_AUTH 请求。按 [RFC 7296 §2.16](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.16) 验证 MSK 生成的最后一次 AUTH 后才安装 ESP。此模式不接受账号口令。TLS 导出适配器在完整版 VPN 服务内使用 PACE 依赖的 OpenSSL 3。
+- 改为 `auth = "eap-tls"` 时，服务端仍用签名证明身份。客户端在 EAP-TLS 内提交固定的设备证书。支持 TLS 1.3、分片、受保护成功指示和[密钥导出](https://www.rfc-editor.org/rfc/rfc9190.html#section-2.3)，禁用会话恢复。每个 TLS 片段组最多 64 KiB，一次认证最多 128 个 IKE_AUTH 请求。按 [RFC 7296 §2.16](https://www.rfc-editor.org/rfc/rfc7296.html#section-2.16) 验证 MSK 生成的最后一次 AUTH 后才安装 ESP。此模式不接受账号口令。TLS 导出适配器在 WAVE 的 VPN 服务内使用 PACE 依赖的 OpenSSL 3。
 - 为兼容密码型客户端，可选 `auth = "eap-mschapv2"`。保留服务端证书、私钥和 `id_type = "fqdn"`，设备改用独立的 `password_file`，不要同时设置设备证书或 PSK。EAP 用户名须与设备的 `key_id` 完全相同。密码文件只含一行 32 至 256 字节可打印 ASCII（不含空格），建议使用独立随机值，变更后重启。客户端必须校验网关证书和域名。该兼容模式使用 [RFC 2759](https://www.rfc-editor.org/rfc/rfc2759.html) 和 [RFC 3079](https://www.rfc-editor.org/rfc/rfc3079.html) 的旧算法，仅在独立 OpenSSL 上下文加载 legacy 模块。模块不可用时配置检查失败。新部署优先选用双向证书或 EAP-TLS。
 - 可在首个 IKE_AUTH 的 SA 前或 TSr 后发送 [CFG_REQUEST](https://www.rfc-editor.org/rfc/rfc7296.html#section-3.15)。请求包含设备对应的地址族时，CFG_REPLY 返回预配置的唯一 IPv4 地址或 IPv6 地址和 /128 前缀。地址提示不能覆盖授权。支持从包含这对主机、覆盖全部端口和协议的候选范围中缩小选择器。仅在明确设置 `partner_dns` 后返回伙伴地址作为 DNS，不分配额外子网。
 
 ## 原生客户端验收
 
-[测试配置生成器](../scripts/ikev2_native_lab.py) 在 POSIX 主机上使用 OpenSSL 3 和已构建的完整节点。以下示例中的 `192.0.2.10` 为文档地址，请换为隔离测试网关的实际 IPv4 地址。新目录须在仓库外。脚本生成文件并执行 `tauedge check`，不会启动服务、安装证书或改动系统 VPN。
+[测试配置生成器](../scripts/ikev2_native_lab.py) 在 POSIX 主机上使用 OpenSSL 3 和已构建的 `tauwave`。macOS 自带的 `openssl` 是 LibreSSL，需用 `--openssl` 指定 OpenSSL 3 的路径。以下示例中的 `192.0.2.10` 为文档地址，请换为隔离测试网关的实际 IPv4 地址。新目录须在仓库外。脚本生成文件并执行 `tauwave check`，不会启动服务、安装证书或改动系统 VPN。
 
 ```sh
-python3 -I scripts/ikev2_native_lab.py /path/to/tauedge /private/tmp/ike-lab --address 192.0.2.10
+python3 -I scripts/ikev2_native_lab.py /path/to/tauwave /private/tmp/ike-lab --address 192.0.2.10
 ```
 
-- 仅把 `node/` 放到隔离网关，在该目录用 `tauedge run -c node.toml` 运行。需要 UDP 500、4500 和相应绑定权限。证书有效期两天。测试 CA 的私钥在生成结束时随临时目录清除。
+- 仅把 `node/` 放到隔离网关，在该目录用 `tauwave run -c node.toml` 运行。需要 UDP 500、4500 和相应绑定权限。证书有效期两天。测试 CA 的私钥在生成结束时随临时目录清除。
 - 两台设备各用一份身份。Alice 的本地标识为 `alice.lab.test`、地址为 `10.23.0.1`，Bob 为 `bob.lab.test`、`10.23.0.2`。服务端身份默认为 `vpn.lab.test`。将设备对应的密码文件与加密身份分开保管。
 - iOS 和 macOS 使用各自目录的 `lab.mobileconfig`。文件按 [Apple VPN 配置规范](https://github.com/apple/device-management/blob/release/mdm/profiles/com.apple.vpn.managed.yaml) 生成，未签名，包含测试根证书和加密的客户端身份。只在测试设备上使用，核对来源和内容，测试结束移除配置及信任。
 - Windows 和 Android 可用根证书 `ca.cer` 和设备的 `device.p12` 测试证书接入。比对系统实际发送的 IKE 标识、证书和提案。目标参数为 AES-256-CBC、SHA-256、DH 19、ESP HMAC-SHA-256-128，Child 不额外协商 DH。Windows 参数名见 [Microsoft VPNClient 文档](https://learn.microsoft.com/en-us/powershell/module/vpnclient/set-vpnconnectionipsecconfiguration)。若系统强制其他标识或套件，请登记差异，不能绕过身份校验。
@@ -176,10 +176,10 @@ psk_responder server(aes_gcm_16::aes_256, ike_spi_r, peer, policy);
 
 [握手测试](https://github.com/tauCloud/tauTIDE/blob/main/tau_vpn/tests/ike_responder_tests.cpp) 采用 [RFC 5903 §8.1](https://www.rfc-editor.org/rfc/rfc5903.html#section-8.1) 的 ECP-256 公钥和共享 X 坐标，对照 Python HMAC 与 Apple CryptoKit AES-GCM 独立生成的双向 AUTH 及 SK 字节。另以临时密钥验证两种 AES 位数下的完整初始交换、错误身份、损坏和重复投递，以及 IPv4、IPv6 的双向 ESP 收发、越权地址和重传时序号与回放窗的连续性。
 
-在仓库根目录运行以下命令测试实际节点，参数指向完整构建的可执行文件。
+在仓库根目录运行以下命令测试实际节点，参数指向 `tauwave` 可执行文件。
 
 ```sh
-go run scripts/ikev2-interop/main.go /path/to/tauedge
+go run scripts/ikev2-interop/main.go /path/to/tauwave
 ```
 
 [联调脚本](../scripts/ikev2-interop/main.go) 使用 Go 标准库的 P-256、HMAC 和 AES-GCM 独立实现两个测试发起方，仅绑定回环地址和临时 UDP 端口，自动清理进程及临时配置。一台设备发送单个提案，另一台提供多组 IKE 和 ESP 参数，检验节点选择第二个提案并用对应 SPI 收发流量。覆盖 NAT 检测、错误 PSK、双向 ESP 转发、伪造源、重传、重放、DPD、在线 Child 换钥和两类删除。IPv4 另检查 2 秒空闲过期、换钥后丢失删除请求时的 30 秒退役、删除 Child SA 后的硬期限、同一 UDP 套接字重新握手，以及同路径 PSK 轮换和失败回退。需要 IPv4、IPv6 回环。证书和 EAP-TLS 场景使用临时 P-256 密钥，检查独立签名、分片、MSK 证明、端口切换、虚拟地址、双栈跨族 ESP 和拒绝更换证书时的原会话保留。Linux 和 macOS 无需 TUN 或管理员权限。Windows 运行同一 Go 对端，跳过仅限 POSIX 的 SIGHUP 测试。该测试不调用 Windows 原生 VPN 客户端。

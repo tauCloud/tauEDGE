@@ -1,60 +1,97 @@
-# 首页能打开，为什么查不到订单？
+# 1. 发布网站并接入 API
 
-[教程目录](README.zh-CN.md)  /  01  ·  [English](01-site.md)  ·  [文档索引](../README.md)
+[English](01-site.md) · [教程目录](README.zh-CN.md) · [准备环境](build.zh-CN.md) · [网站字段参考](../reference/web.zh-CN.md)
 
-仓库同事收藏了一个查订单的网址。打开页面时，浏览器只需要拿到查询框。点下**查询**，它才会去问订单 1042 有没有发货。地址栏一直没变，浏览器却发出了两次不同的请求。
+完成后，浏览器通过 `http://127.0.0.1:18080/` 打开一个订单查询页。页面由网关直接提供，查询请求由网关转给订单服务，浏览器始终只访问一个地址。
 
-![打开首页时 EDGE 返回 HTML。查询订单时，EDGE 把请求交给 8080，收到结果后再回复浏览器。](../diagrams/orders.svg)
+![打开页面时，网关直接返回本机文件。查询订单时，网关匹配 /api 路由，把请求转给 8080。](../diagrams/orders.zh-CN.svg)
 
-## 同一个端口，网关怎么知道该找谁？
+需要三个终端，都从仓库根目录开始。A 运行网关，B 运行订单服务，C 用来编辑文件和发请求。
 
-看 [shop.toml](../../examples/tutorial/shop.toml) 里的这一段。两次请求都到了 `18080`，只看端口分不出它们。选择 `reverse_proxy`，让 EDGE 读到 HTTP 请求里的路径。
+## 1. 发布页面
 
-```toml
-[[inbound]]
-tag = "orders"
-type = "reverse_proxy"
-listen = "127.0.0.1:18080"
-files = { root = "www", index = "index.html" }
-routes = [{ path = "/api", target = "127.0.0.1:8080" }]
-```
-
-**打开页面。** 浏览器连到 `listen` 指定的地址，请求 `/`。这条路径没有匹配到 `/api`，于是网关按 `files` 找首页。`www` 从配置文件所在的目录算起。EDGE 读出 [www/index.html](../../examples/tutorial/www/index.html) 就可以回复，全程用不到订单服务。
-
-**查询 1042。** 页面把相对路径 `/api/orders/1042` 交给 `fetch`，浏览器仍然访问原来的地址。这次匹配到了 `/api`。EDGE 连到 `target`，把完整路径交给订单服务，再把结果带回浏览器。这样，网页里就不用写后端的端口号。
-
-## 先让订单服务保持离线
-
-在终端 A 使用[准备好的网关](build.zh-CN.md)。确认本机 8080 端口空闲，从仓库根目录运行。
+在终端 C 建立练习目录，复制示例网页。`build/` 已被 Git 忽略，可以随意修改。
 
 ```sh
-"$EDGE" run -c examples/tutorial/shop.toml
+mkdir -p build/lab
+cp -R examples/tutorial/www build/lab/
 ```
 
-打开[本机查询页](http://127.0.0.1:18080/)，点**查询**。页面下方的请求记录会显示 `502`。网关已经选中了订单路由，但连不上后端。这时改首页文件解决不了问题。
+新建 `build/lab/shop.toml`，写入以下内容。
 
-## 只补上缺的那一段
+```toml
+[node]
+id = "shop"
+services = ["gateway"]
 
-保持 A 运行。在终端 B 进入同一仓库根目录，启动[示例订单服务](../../examples/tutorial/origin.py)。
+[[inbound]]
+tag = "shop"
+type = "reverse_proxy"
+listen = "127.0.0.1:18080"
+files = { root = "www" }
+```
+
+- `[[inbound]]` 定义一个监听器，一份文件里可以有多个。
+- `type = "reverse_proxy"` 表示网关会读取 HTTP 请求，因此能按路径选择去处。
+- `files.root` 是公开目录，从配置文件所在的目录算起。
+
+在终端 A 检查并启动。
+
+```sh
+"$EDGE" check -c build/lab/shop.toml
+"$EDGE" run -c build/lab/shop.toml
+```
+
+打开 <http://127.0.0.1:18080/>，能看到查询页。点**查询**，请求记录显示 `HTTP 404`，因为网关还不知道 `/api` 该交给谁。
+
+## 2. 接入订单服务
+
+在 `shop.toml` 末尾追加一条路由并保存。
+
+```toml
+
+[[inbound.routes]]
+path = "/api"
+target = "127.0.0.1:8080"
+```
+
+网关会自动重载，终端 A 出现 `configuration applied`。再点**查询**，结果变成 `502`：路由已经匹配，但 8080 上还没有服务。
+
+在终端 B 启动订单服务，再查询一次。
 
 ```sh
 python3 -I -B examples/tutorial/origin.py orders
 ```
 
-不用重启 EDGE，再点一次查询。换两个订单号，观察 B 里多了什么。
+也可以在终端 C 用 curl 验证。
 
-| 订单号 | 页面结果 | 终端 B 的请求记录 |
-|---|---|---|
-| 1042 | 已打包 | `GET /api/orders/1042` → 200 |
-| 1043 | 已发货 | `GET /api/orders/1043` → 200 |
-| 9999 | 未找到订单 | `GET /api/orders/9999` → 404 |
+```sh
+curl --noproxy '*' -sS http://127.0.0.1:18080/api/orders/1042
+```
 
-**这次的 404 是谁返回的？** B 里有这条记录，说明请求已经到了订单服务。连接通了，只是查不到这笔订单。再刷新页面，先别点查询。B 里不会多出 `GET /`，因为首页仍然由 EDGE 直接读取。
+```json
+{"order": "1042", "status": "packed"}
+```
 
-在 A 按 Ctrl+C 停掉网关。继续下一课就留着 B，否则一起停掉。示例用回环地址，假设网关和订单服务运行在同一台机器上。
+终端 B 记录的路径是完整的 `/api/orders/1042`。网关不会去掉匹配到的前缀。
 
-[字段与限制](../reference/web.zh-CN.md)
+## 3. 故意改错
 
----
+把 `shop.toml` 里的 `path = "/api"` 改成 `path = "/app"`，保存后再查询 1042。然后改回 `/api`，查询一个不存在的订单 9999。
 
-← [教程目录](README.zh-CN.md)  ·  [订单服务只懂 HTTP，网站怎么用 HTTPS？](02-api.zh-CN.md) →
+| 操作 | 结果 | 终端 B 有新记录吗 | 问题在哪里 |
+|---|---|---|---|
+| 路由写成 `/app` | 404 | 没有 | 网关没有匹配的路由 |
+| 查询 9999 | 404 | 有 | 订单服务找不到这笔订单 |
+| 停掉终端 B | 502 | 没有 | 网关连不上订单服务 |
+
+同样是 404，看后端有没有收到请求，就能分清该改网关还是改应用。
+
+## 小结
+
+- 没有匹配的路由时使用 `files`，匹配后转给 `target`。
+- 保存配置即可重载，以日志中的 `configuration applied` 为准。
+
+确认 `path` 已改回 `/api`，下一课继续使用这份文件。在终端 A 按 Ctrl+C 停止网关，保留订单服务。
+
+[教程目录](README.zh-CN.md) · [下一课：启用 HTTPS 和 HTTP/3 →](02-api.zh-CN.md)

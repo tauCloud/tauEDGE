@@ -1,54 +1,50 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="768" height="352" viewBox="0 0 960 440" role="img" aria-labelledby="title desc">
-<title id="title">Order lookup / 订单查询</title>
-<desc id="desc">The gateway serves HTML locally and sends only the lookup to the order service. / 首页由网关直接返回，只有查询才会发到订单服务。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="396" viewBox="0 0 860 396" role="img" aria-labelledby="t d">
+<title id="t">One address, two requests</title>
+<desc id="d">EDGE answers the page request from disk. Only the lookup reaches the order service.</desc>
 <style>
+  text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
+  .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
+  .bg { fill: #ffffff } .zone { fill: #f6f8fa; stroke: #d1d9e0 } .box { fill: #ffffff; stroke: #818b98 } .new { fill: #fff1ec; stroke: #c4320a; stroke-width: 1.8 }
+  .opt { stroke-dasharray: 5 4 } .halo { paint-order: stroke; stroke: #ffffff; stroke-width: 6px; stroke-linejoin: round } .zh { stroke: #f6f8fa }
+  path { fill: none; stroke: #59636e; stroke-width: 1.8 } path.r { fill: none; stroke: #c4320a } .life { stroke: #d1d9e0; stroke-width: 1.4 } .reply { stroke-dasharray: 6 4 }
+  .ai { fill: #59636e; stroke: none } .ar { fill: #c4320a; stroke: none } circle { fill: #59636e } circle.r { fill: #c4320a }
   @media (prefers-color-scheme: dark) {
-    [fill="#1b1b19"] { fill: #f0f3f6 }
-    [fill="#45443f"] { fill: #c7cdd4 }
-    [fill="#ae3018"] { fill: #ff8065 }
-    [fill="#fff"] { fill: #0d1117 }
-    [stroke="#1b1b19"] { stroke: #f0f3f6 }
-    [stroke="#45443f"] { stroke: #c7cdd4 }
-    [stroke="#898883"] { stroke: #87919c }
-    [stroke="#ae3018"] { stroke: #ff8065 }
-    [stroke="#fff"] { stroke: #0d1117 }
+    text { fill: #f0f6fc } .s { fill: #9198a1 } .r { fill: #ff8a6b } .bg { fill: #0d1117 } .zone { fill: #161b22; stroke: #3d444d }
+    .box { fill: #0d1117; stroke: #6e7681 } .new { fill: #2b1712; stroke: #ff8a6b } .halo { stroke: #0d1117 } .zh { stroke: #161b22 }
+    path { stroke: #9198a1 } path.r { stroke: #ff8a6b } .life { stroke: #3d444d } .ai { fill: #9198a1 } .ar { fill: #ff8a6b } circle { fill: #9198a1 } circle.r { fill: #ff8a6b }
   }
 </style>
 <defs>
-<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#45443f"/></marker>
-<marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+<marker id="i" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ai"/></marker>
+<marker id="r" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ar"/></marker>
 </defs>
-<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
-<rect x="0" y="0" width="960" height="440" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
-<text x="28" y="42" text-anchor="start" fill="#ae3018" font-size="16" font-weight="700">FIG. 01a</text>
-<text x="118" y="43" text-anchor="start" fill="#1b1b19" font-size="22" font-weight="700">Two requests   /   打开页面，查询订单</text>
-<text x="930" y="43" text-anchor="end" fill="#1b1b19" font-size="17" font-weight="700">tauEDGE</text>
-<path d="M28 57H930" fill="none" stroke="#1b1b19" stroke-width="1.5"/>
-<rect x="28" y="80" width="208" height="72" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
-<text x="132" y="113" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Browser</text>
-<text x="132" y="138" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">浏览器</text>
-<rect x="370" y="80" width="220" height="72" rx="0" fill="#fff" stroke="#1b1b19" stroke-width="1.2"/>
-<rect x="370" y="80" width="4" height="72" fill="#ae3018"/>
-<text x="480" y="113" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">EDGE · 18080</text>
-<text x="480" y="138" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">网关</text>
-<rect x="724" y="80" width="208" height="72" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
-<text x="828" y="113" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Orders · 8080</text>
-<text x="828" y="138" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">订单服务</text>
-<path d="M132 152V414" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
-<path d="M480 152V414" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
-<path d="M828 152V414" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
-<path d="M132 199H480" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#ink)"/>
-<text x="306" y="189" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">1   GET /</text>
-<text x="510" y="222" text-anchor="start" fill="#45443f" font-size="19" font-weight="500">files → www/index.html</text>
-<path d="M480 250H132" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
-<text x="306" y="240" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">HTML</text>
-<path d="M132 311H480" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
-<text x="306" y="301" text-anchor="middle" fill="#ae3018" font-size="19" font-weight="600">2   GET /api/orders/1042</text>
-<path d="M480 343H828" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
-<text x="654" y="333" text-anchor="middle" fill="#ae3018" font-size="19" font-weight="600">GET /api/orders/1042</text>
-<path d="M828 378H480" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
-<text x="654" y="368" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">JSON  ·  "packed"</text>
-<path d="M480 408H132" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
-<text x="306" y="398" text-anchor="middle" fill="#1b1b19" font-size="19" font-weight="600">Packed / 已打包</text>
-</g>
+<rect width="860" height="396" class="bg"/>
+<rect x="20" y="16" width="170" height="56" rx="6" class="box"/>
+<text x="105.0" y="49.0" class="b m">Browser</text>
+<rect x="330" y="16" width="200" height="56" rx="6" class="box"/>
+<text x="430.0" y="39.0" class="b m">tauedge</text>
+<text x="430.0" y="59.0" class="s m">127.0.0.1:18080</text>
+<rect x="660" y="16" width="180" height="56" rx="6" class="new"/>
+<text x="750.0" y="39.0" class="b m">Order service</text>
+<text x="750.0" y="59.0" class="s m">127.0.0.1:8080</text>
+<path d="M105 72V384" class="life"/>
+<path d="M430 72V384" class="life"/>
+<path d="M750 72V384" class="life"/>
+<text x="20" y="102" class="halo b">1  Open the page</text>
+<path d="M105 128H423" class="" marker-end="url(#i)"/>
+<text x="264" y="120" class="halo m">GET /</text>
+<text x="446" y="132" class="halo s">No route matches</text>
+<text x="446" y="152" class="halo s">files → reads www/index.html</text>
+<path d="M430 172H112" class="reply" marker-end="url(#i)"/>
+<text x="264" y="164" class="halo m">Page</text>
+<text x="20" y="222" class="halo b">2  Look up an order</text>
+<path d="M105 248H423" class="r" marker-end="url(#r)"/>
+<text x="264" y="240" class="halo m r">GET /api/orders/1042</text>
+<text x="446" y="240" class="halo s">Route /api matches</text>
+<path d="M430 276H743" class="r" marker-end="url(#r)"/>
+<text x="590" y="268" class="halo m r">GET /api/orders/1042</text>
+<path d="M750 316H437" class="reply r" marker-end="url(#r)"/>
+<text x="590" y="308" class="halo m r">&quot;packed&quot;</text>
+<path d="M430 352H112" class="reply r" marker-end="url(#r)"/>
+<text x="264" y="344" class="halo m r">&quot;packed&quot;</text>
 </svg>

@@ -97,7 +97,7 @@ Proxy、VPN、VNet、Tunnel 和客户端 TUN 均可在本仓库开发。服务�
 - [PACE 1.4.1](https://github.com/TabNahida/PACE/releases/tag/v1.4.1) 可读取已经验证的 TLS 客户端证书并计算 SPKI SHA-256。EDGE 用它执行站点读取授权。直接 HTTP/1.1 反代增加响应头编辑与完成统计，受应用选路约束的动态路由仍需单独校验，不能为了加速绕过逐请求授权。
 - TCP 和 UDP 已可使用 `socket_options.interface_index`。EDGE 与 WAVE 已去掉 Darwin、Windows 双栈 UDP 的额外网卡选项，双地址族绑定和重置交给 PACE，见 [#83](https://github.com/TabNahida/PACE/issues/83)。
 - 网关用 `pace::net::ip_address`、`ip_prefix` 和 `host_port` 解析文本、保留 CIDR 主机位和处理映射地址，见 [#84](https://github.com/TabNahida/PACE/issues/84)。DNS 与可选协议的二进制地址使用 PACE 的 `ip_address::from_bytes()`，见 [#86](https://github.com/TabNahida/PACE/issues/86)。
-- 本机服务可用 [PACE Unix 套接字与双向 UID 校验](MESH.md#本机-unix-套接字)，见 [#85](https://github.com/TabNahida/PACE/issues/85)。站点权限、服务目录和配置分发协议由 EDGE 维护。
+- 本机服务可用 [PACE Unix 套接字与双向 UID 校验](MESH.zh-CN.md#改用-unix-套接字)，见 [#85](https://github.com/TabNahida/PACE/issues/85)。站点权限、服务目录和配置分发协议由 EDGE 维护。
 
 - [#67](https://github.com/TabNahida/PACE/issues/67) 的 `http_connect` 处理附加请求头、Basic、最终状态与预读数据。节点选择出站、建立 TLS，并转换拒绝原因。
 - [#68](https://github.com/TabNahida/PACE/issues/68) 的 `udp_association` 管理控制连接、分片与中继。节点通过指定路径发送，域名中继由该路径验证完整来源，禁止仅凭端口接收。无法核验来源的链式出站需使用数字中继地址。入站保留控制对端限制。
@@ -399,7 +399,7 @@ iOS Network Extension 的内存上限约 50MB：缓冲池、连接数、协议�
 
 1. 一个监听器对应一个固定目标。TCP 每连接独立转发，UDP 按客户端端点维护有界会话。目标从配置读取，嗅探只能用于规则匹配。TCP 共用 `tcp_inbound` 的连接上限和任务组。UDP 每个监听器最多 1,024 个映射，每个客户端的常规队列上限为 32 包或 64 KiB，默认空闲一分钟回收。首次读取前最多 32 个客户端可临时缓存 64 包或 96 KiB，额外载荷合计最多 1 MiB。更新目标时，已有连接和 UDP 映射继续使用原目标。`edge_node::udp_status(tag)` 可读取当前映射数、收包数、总丢包数、队列和客户端上限分别造成的丢包数。
 2. [上游组](../examples/gateway-pool.toml)由 `[[upstream]]` 声明。TCP/UDP 以 `upstream` 引用组，可选轮询或优先顺序。TCP 在拨号失败且尚未中继数据时最多再选两个健康目标，每次重做路由。策略拒绝不会重试。UDP 只在新映射时选一次。健康检查按连续失败和成功次数摘除或恢复，全部不可用时关闭新连接。主动 TCP 探测为显式启用的直连，仅允许未使用代理出站和 TUN 的 TCP 服务。组定义不变时保留轮询和探测状态。
-3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，按请求匹配站点）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。[静态站点和多协议反代](WEB.md)支持 HTTP/1.1、HTTP/2、HTTP/3 独立接入和回源，支持流式上传和下载。回源连接池按客户端连接、Host、目标、协议、信任根和路由代际隔离。完整版可在 Hysteria 2 监听器上发布 HTTP/3。HTTP/1.1 支持 WebSocket Upgrade，HTTP/2 支持原生 gRPC 双向流和尾部元数据，提供 TLS 或显式 h2c。
+3. [服务发布](../examples/gateway-web.toml)支持 `tls_passthrough`（5 秒内读取 ClientHello，精确 SNI，原样回放）及 `reverse_proxy`（可终结 TLS，按请求匹配站点）。先匹配精确 Host，再按路径段取最长前缀。未配置兜底目标时未命中返回 HTTP 404 或关闭 TLS。[静态站点和多协议反代](WEB.zh-CN.md)支持 HTTP/1.1、HTTP/2、HTTP/3 独立接入和回源，支持流式上传和下载。回源连接池按客户端连接、Host、目标、协议、信任根和路由代际隔离。完整版可在 Hysteria 2 监听器上发布 HTTP/3。HTTP/1.1 支持 WebSocket Upgrade，HTTP/2 支持原生 gRPC 双向流和尾部元数据，提供 TLS 或显式 h2c。
    - 反代协议处理归 PACE，tauEDGE 负责路由、准入、计量和复用边界。已通过 [PACE #66](https://github.com/TabNahida/PACE/issues/66) 的路由回调接入 `gateway::reverse_proxy`，由 PACE 管理流式转发、协议升级和连接池。验收覆盖选路拒绝、配置代际切换、计量、正文限制及 WebSocket 和 gRPC 互通。
 4. 需要代理握手、隧道控制或 VPN 认证时，由对应服务拥有协议处理。普通网关监听器不试探这些协议，也不自动启用其他服务。
 
@@ -710,18 +710,18 @@ WAVE ─┘                                  └─ WAVE
 开发分支验收范围（[锁定的 Git 提交](../deps/components.lock)）
 
 - M28 的[默认网关运行时](../gateway/README.md)已独立维护。无 deps 目录也能构建。可选 TIDE 出站使用同一网关运行时，移动 SDK 单独构建。
-- M29、M30 结合[站点 mTLS 读者](NODE_ACCESS.md#只让-east-获取商品目录)与[节点配对](MESH.md)验收。站点绑定已验证的公钥，分发进程固定完整叶证书。修改分发策略需递增版本、重启并重新登记租约。
+- M29、M30 结合[站点 mTLS 读者](NODE_ACCESS.md#只让-east-获取商品目录)与[节点配对](MESH.zh-CN.md)验收。站点绑定已验证的公钥，分发进程固定完整叶证书。修改分发策略需递增版本、重启并重新登记租约。
 - M31 的独立适配器通过专用凭据申请租约、报告健康、获取增量状态，允许请求接收端预先批准的本地配置版本。交付回执只确认校验和写入，应用重载归服务管理器。
 - M32、M33 的[三节点联测](../scripts/e2e_mesh.py)覆盖受控转授、对象缓存、备用来源、撤销、PORT 工作连接、WAVE 代理出口与 VNet。分发进程独立启动，运行时已迁至 C++。站点按单个对象授权，流式服务限定单跳 TCP。保留旧协议独立部署。
-- 复测入口见[分发说明](MESH.md#验证)。macOS 本机跑独立进程，Linux CI 同步执行。跨主机部署前仍需按实际拓扑验证网络隔离、证书运维和容量。
+- 复测入口见[分发说明](reference/mesh.zh-CN.md#恢复与排错)。macOS 本机跑独立进程，Linux CI 同步执行。跨主机部署前仍需按实际拓扑验证网络隔离、证书运维和容量。
 
 ### 原生分发与中心管理
 
 | 阶段 | 范围 | 验收 |
 | --- | --- | --- |
-| M34 [x] | [原生网关配置中心](CLUSTER.md)，单中心和固定成员多中心，按节点公钥分发版本化快照 | [独立进程测试](../scripts/e2e_cluster.py)覆盖接管、原主恢复、少数派停更、跨节点拒绝、回滚保护和运行中切换回源。支持手动预置或 M37 自动复制 |
+| M34 [x] | [原生网关配置中心](CLUSTER.zh-CN.md)，单中心和固定成员多中心，按节点公钥分发版本化快照 | [独立进程测试](../scripts/e2e_cluster.py)覆盖接管、原主恢复、少数派停更、跨节点拒绝、回滚保护和运行中切换回源。支持手动预置或 M37 自动复制 |
 | M35 [x] | 网关和集群出站复用可选 TIDE AnyTLS、VLESS（TLS、Vision、REALITY）、Hysteria 2 客户端。集群默认用 PACE mTLS，也可绑定 Linux WireGuard 和 XFRM 接口 | [回环测试与性能基线](benchmarks/gateway-139.md)覆盖独立 WAVE、TCP 与 UDP、错误证书及中继失联。系统 VPN 路径交给 Linux CI 验证 |
-| M36 [x] | 将原 Python mesh 的服务注册、租约、授权、对象分发和跨节点流逐项迁入 C++ | [原生 mesh](MESH.md) 复用三节点撤销、隔离、失联与缓存联测，独立 PORT、WAVE 校验交付。旧状态可离线迁移 |
+| M36 [x] | 将原 Python mesh 的服务注册、租约、授权、对象分发和跨节点流逐项迁入 C++ | [原生 mesh](MESH.zh-CN.md) 复用三节点撤销、隔离、失联与缓存联测，独立 PORT、WAVE 校验交付。旧状态可离线迁移 |
 | M37 [x] | 中心间快照复制与分批发布，收集安装和运行时应用回执 | [中心联测](../scripts/e2e_cluster.py)覆盖断点恢复、版本冲突、少数派隔离、证书轮换和重启门槛。各服务保留配置校验权 |
 
 [M37 性能复测](benchmarks/gateway-m37.md)记录并发回环、高延迟、限速和 UDP 丢包结果。PACE 1.3.11 已包含 [BBRv1 修复](https://github.com/TabNahida/PACE/issues/90) 和 [QUIC 分级等待接口](https://github.com/TabNahida/PACE/issues/91)，继续复测高延迟多流上传。此前问题见 [PACE #89](https://github.com/TabNahida/PACE/issues/89)。
@@ -731,7 +731,7 @@ WAVE ─┘                                  └─ WAVE
 | 里程碑 | 范围 | 验收 |
 | --- | --- | --- |
 | M38 [x] | [广域网性能与回归](benchmarks/gateway-m38-linux.md) | Linux 独立网络命名空间，双向限速、延迟、抖动、乱序与丢包。校验混合长短流、UDP 和资源占用，保存对照样本，区分 Release 基线与 CI 冒烟测试 |
-| M39 [x] | [多中心可靠性](CLUSTER.md#中心滚动换钥) | 验证三中心轮换密钥、进程骤停、写满与重新入群，连续 24 小时跟踪发布延迟、重连、描述符和常驻内存。跨主机和断电演练与进程测试分别记录 |
+| M39 [x] | [多中心可靠性](CLUSTER.zh-CN.md#滚动换钥) | 验证三中心轮换密钥、进程骤停、写满与重新入群，连续 24 小时跟踪发布延迟、重连、描述符和常驻内存。跨主机和断电演练与进程测试分别记录 |
 | M40 [x] | [Linux 与 macOS 独立网关部署与升级](DEPLOY.md) | 独立安装最小网关，验证配置迁移、升级前检查、异常中断、回退和状态查询。切换可执行文件时保留用户配置与历史版本记录 |
 
 M38 已归档[短测](benchmarks/gateway-m38.md)和[同一次 Linux Release 构建的 75 组基线与原始样本](benchmarks/gateway-m38-linux.md)。[后续 UDP 修复验证](QUALIFICATION.md#udp-冷启动与乱序)单独记录，保留首次基线供对照。

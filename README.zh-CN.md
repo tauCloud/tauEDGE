@@ -10,9 +10,9 @@
 
 ## 一个端口号，网站和两种代理协议怎么共存？
 
-![TCP 上 EDGE 按 SNI 分开 HTTPS 和 AnyTLS，UDP 上 WAVE 区分 HTTP/3 与 Hysteria 2。](docs/diagrams/shared.svg)
+![TCP 上 EDGE 按 SNI 分开 HTTPS 和 AnyTLS，UDP 上 WAVE 区分 HTTP/3 与 Hysteria 2。](docs/diagrams/shared.zh-CN.svg)
 
-**TCP 18443** 上，EDGE 先看 TLS 握手里的服务器名称。网站连接交给自己的 HTTPS 入口，AnyTLS 连接原样交给 tauWAVE 认证。**UDP 18443** 上，EDGE 把数据报转给 WAVE。WAVE 处理 QUIC，接收 Hysteria 2，把普通网站请求交回 EDGE。[沿五条实际请求走一遍](docs/tutorial/shared.zh-CN.md)。
+**TCP 18443** 上，EDGE 先看 TLS 握手里的服务器名称。网站连接交给自己的 HTTPS 入口，AnyTLS 连接原样交给 tauWAVE 认证。**UDP 18443** 上，EDGE 把数据报转给 WAVE。WAVE 处理 QUIC，接收 Hysteria 2，把普通网站请求交回 EDGE。[按步骤搭建一遍](docs/tutorial/04-shared.zh-CN.md)。
 
 单独发布 HTTP/3 网站时，EDGE 自己就可以处理 QUIC。图中用到 WAVE，是因为这个 UDP 端口还要接收 Hysteria 2。
 

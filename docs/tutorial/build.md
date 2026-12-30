@@ -4,14 +4,16 @@
 
 ## Prepare a terminal
 
-Use Linux or macOS with a POSIX shell, Git, curl and Python 3.10 or newer. The shared-port and cluster labs use OpenSSL. The shared-port lab also requires a separate WAVE binary. Python runs the lab tools only. Start every terminal at the root of the same checkout.
+Use Linux or macOS with a POSIX shell, Git, curl and Python 3.10 or newer. Lessons 4 and 5 also use the OpenSSL command line, and lesson 4 needs tauWAVE. Python only runs the sample applications. Start every terminal at the root of the same checkout.
 
 ```sh
 git clone https://github.com/tauCloud/tauEDGE.git
 cd tauEDGE
 ```
 
-**Already have a gateway?** In terminal A, run `EDGE=$(command -v tauedge)` or set `EDGE` to the absolute path of your executable. Check `"$EDGE" --features` for `tauedge gateway` and skip to [lesson 1](01-site.md).
+The lessons use `EDGE` for the path to the gateway. It only applies to the current terminal, so set it in each terminal that runs `"$EDGE"`.
+
+**Already have a gateway?** Run `EDGE=$(command -v tauedge)` or set `EDGE` to the absolute path of your executable. Check `"$EDGE" --features` for `tauedge gateway` and skip to [lesson 1](01-site.md).
 
 ## Build a gateway from source
 

@@ -181,7 +181,8 @@ outbound = "local"
 **TCP 和 UDP 共用出站时**
 
 - [AnyTLS](../../gateway/runtime/edge/core/outbound/anytls.cpp) 的两种流量共享空闲 TLS 会话。`idle_session_timeout` 控制池中的空闲连接，活跃 UDP 映射另有空闲计时器。
-- [Hysteria 2](../../gateway/runtime/edge/core/outbound/hysteria2.cpp) 有多条 QUIC 连接可用时，会为活跃的 UDP 映射保留第一条。新来的 TCP 流从剩下的连接里挑负载最低的，已有流保持原样。
+- [Hysteria 2](../../gateway/runtime/edge/core/outbound/hysteria2.cpp) 有多条 QUIC 连接可用时，会为活跃的 UDP 映射保留第一条。新来的 TCP 流从剩下的连接里挑负载最低的，已有流保持原样。`quic_connections` 按每个 I/O 上下文计算。受限链路先设为 1，再用[链路压测](../benchmarks/gateway-m37.md)比较。
+- Hysteria 2 的 `congestion_control` 只决定未协商固定上传速率时的算法。显式带宽协商成功后使用 Brutal，对端明确回复 `auto` 时使用 BBR。
 - [VLESS](../../gateway/runtime/edge/core/outbound/vless.cpp) 的 Vision 和 REALITY 使用 TLS 1.3。排查 REALITY 的 TCP 拨号问题时，在 `reality_dial` 日志里对照 `phase`（`tcp`、`tls`、`request`、`ready`）和 `result`。`reset` 能定位在哪个阶段观察到重置，仅凭这项无法断定是哪一端造成的。
 
 **出站组示例。** 把 [gateway-vless.toml](../../examples/gateway-vless.toml) 末尾的 `[route]` 替换成以下片段，初始选择代理，同时保留本地选项。两条路径要能到达预期的应用。特别要注意示例里的 `127.0.0.1` 始终指向最后发起连接的那台主机。

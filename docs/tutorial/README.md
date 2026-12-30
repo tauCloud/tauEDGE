@@ -1,60 +1,46 @@
 # Hands-on tauEDGE
 
-[简体中文](README.zh-CN.md)  ·  [Documentation](../README.md)
+[简体中文](README.zh-CN.md) · [Documentation](../README.md) · [Technical reference](../reference/README.md)
 
-## What can tauEDGE do?
+Five lessons take you from an empty configuration file to a website, port forwarding, a shared port and central publishing. Everything runs on your own machine. Each lesson works the same way: write the configuration, run it, compare the output, then break one thing on purpose to learn where to look.
 
-Imagine you run a shop in two cities. Customers open a website. Warehouse staff use an internal application through a proxy. Scanners send UDP messages. When the order service moves, you want to update both sites without editing each gateway by hand.
+## Lessons
 
-tauEDGE gives you a place to make three decisions. **Where does a request enter? How does it reach the service? How do other sites learn about a change?** You can start with one process and add the others as those questions arise.
+[Set up your environment](build.md) first.
 
-![A gateway can serve files or talk to an origin. Configuration, discovery, authenticated proxies and tunnels run separately.](../diagrams/architecture.svg)
-
-## 1. What can the gateway see?
-
-If you know NGINX, start with the jobs you already do. A web server can select a site by host and route `/api` to an application. A stream forwarder can move an entire TCP connection without understanding application messages. EDGE uses a different listener type for each decision.
-
-| Decision | Input EDGE needs | Use |
+| Lesson | What you build | Also needed |
 |---|---|---|
-| Serve a homepage here but send `/api` elsewhere | HTTP host and path. For HTTPS, EDGE needs the site key. | `reverse_proxy` |
-| Let a backend keep the certificate | The server name visible in the TLS ClientHello. Paths are still encrypted. | `tls_passthrough` |
-| Reach an existing TCP service | The port the client used. The backend owns the application protocol. | `tcp` |
-| Carry scanner messages or an existing QUIC service | UDP datagrams and a client mapping for the reply. | `udp` |
+| [1. Publish a site and connect an API](01-site.md) | A web page and a backend API at one address | |
+| [2. Enable HTTPS and HTTP/3](02-api.md) | A certificate and a UDP listener for the site from lesson 1 | curl with HTTP/3 (optional) |
+| [3. Forward TCP and UDP](03-forwarding.md) | Ports passed unchanged to an existing application | |
+| [4. Share a port with proxies](04-shared.md) | A website, AnyTLS and Hysteria 2 on 18443 | tauWAVE, OpenSSL |
+| [5. Publish and roll back configuration](05-cluster.md) | A release, a rejected bad release and a rollback | OpenSSL |
 
-One TOML can contain several `[[inbound]]` entries. Each one owns an address and transport. Sharing the number 18443 between TCP and UDP works because they are separate sockets.
+Lesson 2 continues with the file from lesson 1. You can take lessons 3 to 5 on their own.
 
-## 2. Who speaks the proxy protocol?
+## Choose a listener type
 
-Take AnyTLS. The right configuration depends on **who starts the AnyTLS session**.
+What the gateway can read decides how it can choose a destination.
 
-- **The client already speaks AnyTLS.** EDGE can pass its TCP stream to an existing server. With multiple TLS services on a port, use distinct visible server names. The server authenticates the user. [Try the shared entrance](shared.md).
-- **The application sends ordinary TCP.** To carry the connection through a remote AnyTLS peer, build EDGE with TIDE. In [gateway-anytls.toml](../../examples/gateway-anytls.toml), `server` is the proxy peer, `target` is the application reached from that peer, and `route.final` selects the outbound.
-- **You also run the proxy service.** Use [tauWAVE](https://github.com/tauCloud/tauWAVE) to accept users and enforce account policy. EDGE can forward to that process regardless of which host runs it.
+| You need to | `type` | The gateway reads | Certificate held by |
+|---|---|---|---|
+| Serve pages or route an API by host and path | `reverse_proxy` | HTTP requests | The gateway |
+| Route by host name and let the backend decrypt | `tls_passthrough` | The host name in the TLS handshake (SNI) | The backend |
+| Hand a whole connection to one TCP service | `tcp` | Nothing | Up to the backend |
+| Forward UDP messages | `udp` | Nothing | Up to the backend |
 
-If the warehouse only allows outbound connections, a [PORT tunnel](../TUNNEL.md) lets the warehouse initiate the connection. EDGE can then use a local tunnel endpoint as its target.
+## Choose the processes you need
 
-## 3. What needs to change at the other site?
+With one gateway and backends it can reach directly, `tauedge run` is enough. Add the others when you need them.
 
-| Problem | Mechanism |
+![The gateway reaches files and services directly, or other places through mesh, PORT or WAVE. A cluster watcher writes its configuration.](../diagrams/architecture.svg)
+
+| You need to | Add |
 |---|---|
-| One of two servers stops answering. | The gateway selects a healthy member of a [local pool](../reference/forwarding.md). |
-| Both stores need a new target. | Native [configuration centers](../reference/cluster.md) publish a versioned snapshot for each node. A watcher installs it and reports when the gateway applies it. |
-| A site needs to discover a service and lose access when a lease expires. | [Mesh](../reference/mesh.md) tracks grants and leases independently of configuration rollout. |
+| Distribute configuration to several gateways | [`tauedge cluster`](../CLUSTER.md) |
+| Reach a service on another node under a grant | [`tauedge mesh`](../MESH.md) |
+| Reach an origin that can only dial out | [A tauPORT reverse tunnel](../TUNNEL.md) |
+| Authenticate proxy users or offer VPN access | [tauWAVE](https://github.com/tauCloud/tauWAVE) |
+| Make the gateway itself a proxy client | [A build with TIDE](../COMPONENTS.md#部署组合) |
 
-Configuration centers do not sit on the path of every customer request. If one gateway host fails, the network still needs a way to direct clients to another gateway.
-
-## Choose a lab
-
-Start with [setup](build.md) if you need a binary. Each lab runs on loopback.
-
-1. [Serve a page and look up an order](01-site.md). Distinguish a missing order from an unreachable service.
-2. [Add HTTPS](02-api.md). Find where TLS ends.
-3. [Forward TCP and UDP](03-forwarding.md). Compare forwarding bytes with routing by path.
-4. [Share one port number](shared.md). Trace HTTP/1.1, HTTP/2, HTTP/3, AnyTLS and Hysteria 2 with EDGE and WAVE.
-5. [Move a service](04-cluster.md). Follow a snapshot from a center to a live gateway.
-
-Looking up a field? Use the [technical reference](../reference/README.md).
-
----
-
-[Why does the page load but the order lookup fail?](01-site.md) →
+[Set up your environment →](build.md)

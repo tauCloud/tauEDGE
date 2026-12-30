@@ -35,16 +35,16 @@ xmake run tauedge --features
 | 根项目参数 | 网关之外的功能 |
 |---|---|
 | 无 | 仅网关。支持静态站点、反代、TCP/UDP 转发和节点间 TLS |
-| `--tide=y` | [AnyTLS](../examples/gateway-anytls.toml)、[VLESS](../examples/gateway-vless.toml)（可选 Vision 和 REALITY）与 [Hysteria 2](../examples/gateway-hysteria2.toml) 出站。网关和[配置中心](CLUSTER.md)验证对端证书或 REALITY 公钥 |
+| `--tide=y` | [AnyTLS](../examples/gateway-anytls.toml)、[VLESS](../examples/gateway-vless.toml)（可选 Vision 和 REALITY）与 [Hysteria 2](../examples/gateway-hysteria2.toml) 出站。网关和[配置中心](CLUSTER.zh-CN.md)验证对端证书或 REALITY 公钥 |
 | `--gateway=n` | 单独构建 WAVE 客户端 SDK，兼容原 `libtauedge` C ABI。不会生成网关 CLI |
 
-Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 EDGE，代理、设备和 VPN 交给 WAVE，隧道两端分别交给 PORT。参见[独立站点和代理](WEB.md#网站与独立代理)与[独立源站分发](DISTRIBUTION.md)。旧的 `--gateway_only=n` 和 `--tunnels=enabled` 不再用于组装 EDGE。从 Alpha 5 起，可在 WAVE Alpha 3 配置 `http3_gateway` 共享 UDP 入口，或由 PORT Alpha 3 的 `export_file` 向 EDGE 的 `origins` 传递授权范围内的站点状态。回退前先恢复分端口和固定目标的配置。
+Alpha 3 的合并配置需要按进程拆分。将网站与转发入口交给 EDGE，代理、设备和 VPN 交给 WAVE，隧道两端分别交给 PORT。参见[独立站点和代理](WEB.zh-CN.md#与代理共用一个端口)与[独立源站分发](DISTRIBUTION.md)。旧的 `--gateway_only=n` 和 `--tunnels=enabled` 不再用于组装 EDGE。从 Alpha 5 起，可在 WAVE Alpha 3 配置 `http3_gateway` 共享 UDP 入口，或由 PORT Alpha 3 的 `export_file` 向 EDGE 的 `origins` 传递授权范围内的站点状态。回退前先恢复分端口和固定目标的配置。
 
 准备全部组件后，`python3 -I scripts/build_services.py release` 分别执行各项目的独立构建，得到 `build-services/bin/` 下的 `tauedge`、`tauwave`、`tauport-server` 和 `tauport-client`。网站分发和多进程测试使用各自的配置，不能把它们拼接成一份配置。
 
 默认网关的 [gateway/](../gateway/README.md) 包含专用运行时、地址和 CIDR 解析、抽象传输接口及其原始许可。构建不再下载 FIN、TIDE、PORT 或 WAVE。IP、CIDR 和端点解析以及双栈 UDP 的网卡绑定交给 PACE 1.4.1。仅保留裸主机路由、可选端口与监听协议后缀等网关配置规则。Linux 可以使用系统已有的 VPN 接口。网关不创建 TUN 设备。
 
-[节点分发进程](MESH.md) 独立启动，不影响 C++ 网关依赖。它与服务通过有独立身份的本机适配器协作。默认部署不启动该进程。
+[节点分发进程](MESH.zh-CN.md) 独立启动，不影响 C++ 网关依赖。它与服务通过有独立身份的本机适配器协作。默认部署不启动该进程。
 
 独立运行的 WAVE 默认关闭 PORT，独立 PORT 默认关闭 TIDE。两者分别通过 `--tunnels=enabled` 和 `--tide=y` 选择附加能力。网关可把 TCP 或 UDP 转发给同机或其他主机的这些进程。
 

@@ -12,7 +12,7 @@ Imagine running a public website and a proxy service at several locations. You n
 
 ![EDGE uses SNI for HTTPS and AnyTLS on TCP. WAVE separates HTTP/3 from Hysteria 2 on UDP.](docs/diagrams/shared.svg)
 
-On **TCP 18443**, EDGE reads the name in the TLS handshake. Website connections go to its HTTPS listener. AnyTLS connections pass through to tauWAVE for authentication. On **UDP 18443**, EDGE forwards datagrams to WAVE. WAVE handles QUIC, accepts Hysteria 2 and sends ordinary web requests back to EDGE. [Follow all five paths](docs/tutorial/shared.md).
+On **TCP 18443**, EDGE reads the name in the TLS handshake. Website connections go to its HTTPS listener. AnyTLS connections pass through to tauWAVE for authentication. On **UDP 18443**, EDGE forwards datagrams to WAVE. WAVE handles QUIC, accepts Hysteria 2 and sends ordinary web requests back to EDGE. [Build it step by step](docs/tutorial/04-shared.md).
 
 A standalone site can terminate HTTP/3 on EDGE itself. You only need WAVE here because the UDP port also serves Hysteria 2.
 

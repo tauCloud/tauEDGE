@@ -1,16 +1,16 @@
 # Native configuration cluster
 
-[Reference](README.md) · [简体中文](cluster.zh-CN.md) · [Run the local lab](../tutorial/04-cluster.md)
+[Reference](README.md) · [简体中文](cluster.zh-CN.md) · [Run the local lab](../tutorial/05-cluster.md)
 
-A warehouse has a gateway named `west`. Clients connect to port 18080. You want the next connection to go to a new local service on 8081 and need to know when it is safe to update the next warehouse.
+This page lists the commands, fields, status output and decision rules of `tauedge cluster`. For setting up centers, publishing, staged rollouts and key rotation, follow the [deployment and operations guide](../CLUSTER.md).
 
-[Commands](#commands) · [Example](#three-files-for-one-branch) · [Fields](#cluster-toml-fields) · [Receipts](#reading-status) · [Batches](#replication-and-staged-rollout) · [Election](#election-and-pull-timing) · [Troubleshooting](#troubleshooting)
+[Commands](#commands) · [Fields](#cluster-toml-fields) · [Snapshots and receipts](#snapshots-and-receipts) · [Batches](#replication-and-batch-rules) · [Election](#election-and-pull-timing) · [Identity](#identity-and-trust) · [Troubleshooting](#troubleshooting)
 
 | Process | What crosses the network |
 |---|---|
 | `tauedge cluster serve` | Centers exchange votes and optional snapshot replicas. The leader supplies each branch's configuration. |
 | `tauedge cluster sync` or `watch` | The branch contacts all centers, verifies the offer, writes a file and reports receipts. Only control traffic uses these connections. |
-| `tauedge run` | The branch gateway accepts client connections on 18080 and forwards them to the selected service. The centers are outside this path. |
+| `tauedge run` | The branch gateway accepts client connections and forwards them to the selected service. The centers are outside this path. |
 | [`tauedge mesh serve`](mesh.md) | A separate process handles service leases, authorized objects and cross-node streams. A configuration rollout needs no mesh process. |
 
 ![The watcher checks a majority and reports the gateway's acknowledgement to the centers.](../diagrams/cluster.svg)
@@ -29,76 +29,6 @@ Use `tauedge cluster <action> -c <file>`. The file is the local cluster TOML. Ea
 | `watch` | Branch | Pull repeatedly, log installs and retry failures. Routine unchanged polls are silent. |
 
 [Command dispatch](../../apps/tauedge/cluster.cpp#L731) returns 0 on success, 2 for incorrect argument structure and 1 on a caught error. `watch` logs `sync failed: …` and continues after a failed poll.
-
-## Three files for one branch
-
-These loopback files use the [integration test's certificate layout](../../scripts/mesh_cert.py). Put `ca.pem`, `a.pem` and `west.pem` beside each cluster file. Keep each private key with its owner. Use a distinct key per identity. Issue `a.pem` for DNS name `localhost` with server and client authentication, and `west.pem` for client authentication.
-
-In **`center.toml`**, `node = "a"` matches a center ID. The center listens on `bind` and its own center port. A client authenticated as `west` can fetch only `west.snapshot`.
-
-```toml
-cluster = "demo"
-node = "a"
-ca = "ca.pem"
-certificate = "a.pem"
-key = "a.key"
-bind = "127.0.0.1"
-
-[[centers]]
-id = "a"
-host = "127.0.0.1"
-port = 9443
-server_name = "localhost"
-certificate = "a.pem"
-
-[[publish]]
-node = "west"
-certificate = "west.pem"
-source = "west.snapshot"
-```
-
-In **`branch.toml`**, `west` is absent from the center list. The branch dials `host:port` and checks the TLS name `localhost`. Create a private, writable `managed/` directory beside this file with no `conf.d` fragments.
-
-```toml
-cluster = "demo"
-node = "west"
-ca = "ca.pem"
-certificate = "west.pem"
-key = "west.key"
-output = "managed/west.managed.toml"
-
-[[centers]]
-id = "a"
-host = "127.0.0.1"
-port = 9443
-server_name = "localhost"
-certificate = "a.pem"
-```
-
-The center stores a complete gateway TOML in **`west.snapshot`**. The loopback addresses below refer to the branch machine. Start with the old service on 8080.
-
-```toml
-# tauedge demo west 1
-[node]
-id = "west"
-services = ["gateway"]
-
-[[inbound]]
-tag = "web"
-type = "tcp"
-listen = "127.0.0.1:18080"
-target = "127.0.0.1:8080"
-```
-
-From each file's directory, run `tauedge cluster check -c center.toml` and `tauedge cluster check -c branch.toml` on their respective hosts. Keep `tauedge cluster serve -c center.toml` running on the center. On the branch run `tauedge cluster sync -c branch.toml` once to create the file. Then run these two services independently.
-
-```sh
-tauedge cluster watch -c branch.toml
-```
-
-```sh
-tauedge run -c managed/west.managed.toml
-```
 
 ## Cluster TOML fields
 
@@ -159,18 +89,11 @@ Optional, one table per process. Omit for direct TCP. A configured transport car
 | `public_key` | string, empty | VLESS REALITY only. Nonzero 32-byte X25519 public key in Base64URL. |
 | `short_id` | string, empty | Requires `public_key`. Zero to eight bytes encoded as pairs of hex digits. |
 
-[Transport examples](../CLUSTER.md#跨节点传输) use these flat fields. Gateway `[[outbound]]` options such as `quic_connections` do not belong here.
+`hysteria2` uses a fixed UDP port without port hopping, Realm or obfuscation. [Transport examples](../CLUSTER.md#reach-centers-through-a-vpn-or-relay) use these flat fields. Gateway `[[outbound]]` options such as `quic_connections` do not belong here.
 
-## Publish and verify revision 2
+## Snapshots and receipts
 
-1. Confirm the new service answers directly on the branch. Copy the full snapshot to a temporary file in its source directory. Change the first line to `# tauedge demo west 2` and `target` to `"127.0.0.1:8081"`. Keep `listen` unchanged. Rename the completed file over `west.snapshot`.
-2. The next pull compares local and remote hashes. The leader sends the full file if needed. Before replacing `output`, the branch checks the revision under `<output>.lock`, validates the new file and publishes the header and body in one rename.
-3. Read both views below. Wait for revision 2 with the same hash and `applied = true`. Open a **new** connection to 18080 and verify the reply comes from 8081. An existing session may still reach 8080.
-
-```sh
-tauedge cluster status -c branch.toml
-tauedge cluster status -c center.toml
-```
+A pull compares local and remote hashes. The leader sends the full file if they differ. Before replacing `output`, the branch checks the revision under `<output>.lock`, validates the new file and publishes the header and body in one rename.
 
 ### Snapshot contract
 
@@ -182,7 +105,7 @@ A new or changed file must pass the branch build's gateway parser and platform c
 
 Each row contains `node` (string), `hash` (hex string), `revision` (uint64), `installed` and `applied` (booleans). A missing branch output or missing replica in replicated mode gives an empty hash, revision 0 and two false flags. A missing source in manual mode is an error.
 
-This is the branch after the first install and before gateway startup. The example snapshot uses LF line endings and a final newline.
+This is the branch after installing the [guide's example snapshot](../CLUSTER.md#set-up-one-center) and before gateway startup. The example snapshot uses LF line endings and a final newline.
 
 ```json
 {"node":"west","hash":"ad0e05619d409b53352c48b3322fcd5ad3a6f050032727abe3a3cf80355824a7","revision":1,"installed":true,"applied":false}
@@ -198,27 +121,11 @@ On startup and successful reload the [gateway](../../gateway/runtime/edge/node/n
 
 [Offline status](../../apps/tauedge/cluster_files.cpp#L36) retries the whole read up to ten times on transient replacement or lock contention, with 319 ms total backoff. A persistent lock, hard links or non-regular files can still fail.
 
-## Replication and staged rollout
+## Replication and batch rules
 
 **Manual delivery** is the default. Place byte-identical copies of each branch's snapshot on all centers. A change visible only to one leader in a three-center group stalls until at least one other center agrees.
 
-**Replication** is per publication. For example, replace the original `[[publish]]` section on every center with the following. Register a separate `east` identity and use its own snapshot header, node ID and gateway settings.
-
-```toml
-[[publish]]
-node = "west"
-certificate = "west.pem"
-source = "west.snapshot"
-replicate = true
-batch = 0
-
-[[publish]]
-node = "east"
-certificate = "east.pem"
-source = "east.snapshot"
-replicate = true
-batch = 1
-```
+**Replication** is per publication. The rules below refer to the [two-batch example](../CLUSTER.md#replicate-and-stage-a-rollout), with `west` in batch 0 and `east` in batch 1.
 
 - Put approved input on the **current leader**. When a snapshot is requested, the leader incorporates a higher revision into `.replica`, ignores older input and rejects equal revisions with different hashes. Never stage unapproved higher revisions on a standby. It can read them after promotion.
 - [Followers](../../apps/tauedge/cluster.cpp#L199) pull only from the leader they voted for. Chunks are at most 64 KiB. The loop waits 100 ms when more chunks are due, otherwise 350 ms. A matching `.partial` prefix allows resumption. A changed prefix restarts the transfer. [Completion](../../apps/tauedge/cluster_files.cpp#L276) verifies scope, digest and revision before replacing `.replica`. Remote copies never overwrite `source`.
@@ -236,17 +143,13 @@ The client deadline is 1400 ms per exchange. The listener handles at most 64 con
 
 [Watch timing](../../apps/tauedge/cluster.cpp#L676) is separate from voting. After installation the watcher checks for a matching marker every 100 ms until the next idle poll. A match triggers an early pull that rechecks the file. After a healthy run, the first failure waits 500 ms and subsequent failures within 6 seconds wait 1 second. Longer outages and failures before the first success use the larger of 3 seconds and the configured interval. After recovery from a previously healthy state, an unchanged poll gets one extra check within 500 ms.
 
-## Membership, key rotation and recovery
+## Identity and trust
 
-[Peer identity](../../apps/tauedge/cluster.cpp#L116) comes from the verified leaf public key. Cluster fingerprints use **SPKI SHA-256**. [Mesh certificate fingerprints](../../apps/tauedge/mesh.cpp#L120) use the whole certificate. Each registered primary and alternate key must be unique. The [membership digest](../../apps/tauedge/cluster.cpp#L470) covers the cluster name followed by ordered center IDs and their `membership_pin` values. Addresses and branch publications are outside that digest.
+[Peer identity](../../apps/tauedge/cluster.cpp#L116) comes from the verified leaf public key. Cluster fingerprints use **SPKI SHA-256**. [Mesh certificate fingerprints](../../apps/tauedge/mesh.cpp#L120) use the whole certificate. Each registered primary and alternate key must be unique. The [membership digest](../../apps/tauedge/cluster.cpp#L470) covers the cluster name followed by ordered center IDs and their `membership_pin` values. Addresses and branch publications are outside that digest. An explicit `membership_pin` only keeps the digest stable. It grants no access to a retired key.
 
-1. Save the original `membership_pin` from `tauedge cluster members -c center.toml`. Compare it with each branch's local `members` output.
-2. Register the new public leaf as `alternate_certificate` under that center on every participant. Restart one center at a time, then watchers. Verify each has rejoined before proceeding.
-3. Change the rotating center's root `certificate` and `key`, restart it and verify a branch pull. Promote the new public leaf to `centers.certificate` everywhere, remove the alternate and set `membership_pin` explicitly to the saved original value. Roll restarts again. Keep this pin for future rotations. It grants no access to a retired key.
+A center selects the snapshot from the authenticated identity. A client authenticated as `west` can fetch only the file for `west` and cannot submit a path or claim another branch. Replication between centers checks only the publication's primary key. The [rotation steps](../CLUSTER.md#rotate-keys) overlap old and new keys before switching the identity.
 
-For a branch key change, overlap keys in `[[publish]]` on all centers, switch the branch identity, then promote the new primary everywhere. Align primary keys promptly because replica requests check them. There is no branch `membership_pin`.
-
-Plan for a brief interruption while restarting a single center in a one-center setup. Use one running instance per voting identity and stable monotonic clocks. Changing the voter set or order requires a coordinated stop and redeploy. Recovery assumes trusted centers and excludes VM state rollback or prolonged clock suspension.
+Use one running instance per voting identity and stable monotonic clocks. Recovery assumes trusted centers and excludes VM state rollback or prolonged clock suspension.
 
 ## Troubleshooting
 
@@ -259,4 +162,4 @@ Plan for a brief interruption while restarting a single center in a one-center s
 | `installed` stays true while `applied` stays false | Compare branch and center hashes, verify `run -c` uses the exact output path, check write permission for the marker and read gateway logs. A change such as `node.dual_stack` can require a planned gateway restart. Pull again after application. |
 | Lost majority | Keep the gateway running with its current configuration. Recover enough original voters, wait for leadership and replica convergence, then verify a fresh pull and an actual new client connection. |
 
-For executable checks see [election, replication, staged rollout and live traffic](../../scripts/e2e_cluster.py) and the [operations guide in Chinese](../CLUSTER.md).
+For executable checks see [election, replication, staged rollout and live traffic](../../scripts/e2e_cluster.py) and the [deployment and operations guide](../CLUSTER.md).

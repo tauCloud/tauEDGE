@@ -1,23 +1,10 @@
 # 网站与反向代理
 
-[参考手册](README.zh-CN.md) · [English](web.md) · [建站教程](../tutorial/01-site.zh-CN.md) · [TCP、UDP 与 TLS 透传](forwarding.zh-CN.md)
+[参考手册](README.zh-CN.md) · [English](web.md) · [操作指南](../WEB.zh-CN.md) · [建站教程](../tutorial/01-site.zh-CN.md) · [TCP、UDP 与 TLS 透传](forwarding.zh-CN.md)
 
-`reverse_proxy` 按每个 HTTP 请求的 **Host 和路径** 选择本地文件或源站。客户端和源站可以使用不同版本的 HTTP。例如，浏览器用 HTTPS 打开首页时，网关可以直接读取本地文件，再把页面发起的 `/api` 请求通过 HTTP/1.1 交给本机服务。
+`reverse_proxy` 按每个 HTTP 请求的 **Host 和路径** 选择本地文件或源站。客户端和源站可以使用不同版本的 HTTP。例如，浏览器用 HTTPS 打开首页时，网关可以直接读取本地文件，再把页面发起的 `/api` 请求通过 HTTP/1.1 交给本机服务。发布站点、启用 HTTPS 和 HTTP/3、开启缓存等步骤见[操作指南](../WEB.zh-CN.md)。
 
 [监听器](#监听器) · [TLS](#tls) · [匹配顺序](#匹配顺序) · [本地文件](#本地文件) · [回源](#回源) · [缓存](#缓存) · [连接复用与限制](#连接复用与限制) · [WebSocket](#websocket) · [gRPC](#grpc) · [错误](#错误)
-
-**可运行示例。** 在仓库根目录使用包含 `gateway` 的构建。[gateway-site.toml](../../examples/gateway-site.toml) 在回环地址同时监听 TCP 和 UDP。查看首页无需启动源站，示例证书与密钥仅供本机测试。
-
-```sh
-tauedge check -c examples/gateway-site.toml
-tauedge run -c examples/gateway-site.toml
-```
-
-另开终端，响应应包含 [www/index.html](../../examples/www/index.html) 中的 `Your site is live.`。如果 curl 支持 HTTP/3，将 `--http1.1` 换成 `--http3-only` 可单独验证 UDP。
-
-```sh
-curl --noproxy '*' -4fsS --http1.1 --cacert examples/tls/example-ca.pem https://localhost:18443/
-```
 
 ## 监听器
 
@@ -106,7 +93,7 @@ routes = [
 
 ## 回源
 
-固定 `target` 是字符串，必须显式写入主机和 1–65535 的端口。IPv6 地址用方括号包围。不带凭据、路径、查询串或片段。回源协议由目标前缀决定，与入口协议相互独立。
+固定 `target` 是字符串，必须显式写入主机和 1–65535 的端口。IPv6 地址用方括号包围。不带凭据、路径、查询串或片段。回源协议由目标前缀决定，与入口协议相互独立。TLS、ALPN 或选路失败时，网关不会降级到明文或绕过选路直连。
 
 | `target` 示例 | 回源连接 |
 | --- | --- |
@@ -127,18 +114,11 @@ routes = [
 
 ## 缓存
 
-**路由片段。** 仅对所有读者收到相同内容的公开资源开启内存缓存。缓存默认关闭。`files.cache_control` 单独控制客户端缓存。
-
-```toml
-[[inbound.routes]]
-path = "/images"
-target = "127.0.0.1:9000"
-cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
-```
+仅对所有读者收到相同内容的公开资源开启内存缓存。在回源路由上设置 `cache` 表，默认关闭。[配置示例](../WEB.zh-CN.md#缓存公开资源)。`files.cache_control` 单独控制客户端缓存。
 
 | `cache` 字段 | 整数默认值 | 范围（含端点） |
 | --- | --- | --- |
-| `max_bytes` | 必填 | 1–268435456 字节，每个工作线程的每条路由独立计算，最多 1024 项。并发写入时最多另预留一份 `max_bytes` |
+| `max_bytes` | 必填 | 1–268435456 字节，每个工作线程的每条路由独立计算，最多 1024 项。并发写入时最多另预留一份 `max_bytes`。这只是正文预算，不是进程内存上限 |
 | `max_object_bytes` | 262144 | 1–4194304 字节，不超过 `max_bytes` |
 | `ttl_seconds` | 60 | 1–86400 秒 |
 
@@ -150,7 +130,7 @@ cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
 
 ## 连接复用与限制
 
-每个工作线程按回源服务维护连接。只有**客户端连接**、规范化 Host、源站协议与地址、信任配置、站点版本和路由代际都相同时才复用。只要配置中存在 `selector` 或 `urltest` 出站、启用了路由阶段 DNS 解析，或当前会话受相关限制，就跳过复用和缓存查询。共享的 `[[upstream]]` 池用于 [TCP 与 UDP 转发](forwarding.zh-CN.md)。`reverse_proxy` 不接受 `upstream`。
+每个工作线程按回源服务维护连接。只有**客户端连接**、规范化 Host、源站协议与地址、信任配置、站点版本和路由代际都相同时才复用。只要配置中存在 `selector` 或 `urltest` 出站、启用了路由阶段 DNS 解析，或当前会话受相关限制，就跳过复用和缓存查询。共享的 `[[upstream]]` 池用于 [TCP 与 UDP 转发](forwarding.zh-CN.md)。`reverse_proxy` 不接受 `upstream`。一条回源会话可以承载多个请求，会话统计不等于请求数。
 
 | 适用范围 | 运行时限制 |
 | --- | --- |
@@ -164,19 +144,7 @@ cache = { max_bytes = 8388608, max_object_bytes = 262144, ttl_seconds = 20 }
 
 ## WebSocket
 
-以下**路由片段**取自 [gateway-web.toml](../../examples/gateway-web.toml)，改用表形式展示。`/ws` 需要入口支持 HTTP/1.1，`/example.Echo` 需要 HTTP/2。示例在 TLS 监听器中同时提供两种 ALPN。
-
-```toml
-[[inbound.routes]]
-host = "localhost"
-path = "/ws"
-target = "http://127.0.0.1:8082"
-
-[[inbound.routes]]
-host = "localhost"
-path = "/example.Echo"
-target = "h2c://127.0.0.1:50051"
-```
+监听器须提供 HTTP/1.1。[路由示例](../WEB.zh-CN.md#代理-websocket-和-grpc)。
 
 - **握手。** 客户端发送无正文的 HTTP/1.1 GET，带 `Connection: Upgrade`、`Upgrade: websocket`、版本 13 和合法的 WebSocket 密钥。源站也须使用 HTTP/1.1，可加 TLS。拒绝 CONNECT 与扩展 CONNECT。
 - **转发。** 每次握手单独建立回源连接。保留 Origin、Cookie、Authorization 与候选子协议列表，移除扩展协商请求头。网关会验证源站的 101 响应、挑战应答与选定的子协议。
@@ -184,9 +152,9 @@ target = "h2c://127.0.0.1:50051"
 
 ## gRPC
 
-携带 `application/grpc` 或 `application/grpc+…` 的 POST 要求两端均为 HTTP/2。入口使用 TLS 协商 `h2` 或直接发送明文 HTTP/2 前言，回源使用 `h2://` 或 `h2c://`。上例会匹配 `/example.Echo/Send` 并转发完整方法路径。若仅为这一方法选路，将 `path` 写成完整方法路径即可。
+携带 `application/grpc` 或 `application/grpc+…` 的 POST 要求两端均为 HTTP/2。入口使用 TLS 协商 `h2` 或直接发送明文 HTTP/2 前言，回源使用 `h2://` 或 `h2c://`。路由 `/example.Echo` 会匹配 `/example.Echo/Send` 并转发完整方法路径。若仅为这一方法选路，将 `path` 写成完整方法路径即可。
 
-一元和流式调用转发元数据、超时和尾部字段，包括仅带状态的错误响应。正文上限按整个流计算。网关不提供 gRPC-Web 转换。高频连续小消息出现重置时，可对照 [PACE 1.4.1 流控问题](https://github.com/TabNahida/PACE/issues/114)。
+一元和流式调用转发元数据、超时和尾部字段，包括仅带状态的错误响应。正文上限按整个流计算。网关不提供 gRPC-Web 转换。高频连续小消息出现重置时，可对照 [PACE 1.4.1 流控问题](https://github.com/TabNahida/PACE/issues/114)和[持续回显测试](../QUALIFICATION.md#grpc-持续回显)。
 
 ## 错误
 

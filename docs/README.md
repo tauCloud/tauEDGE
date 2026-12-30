@@ -4,17 +4,17 @@
 
 第一次接触，先读 [EDGE 能做什么](tutorial/README.zh-CN.md)。要查字段、默认值或报错，打开[技术参考](reference/README.zh-CN.md)。下方的部署专题提供完整配置与操作步骤。
 
-Start with [what EDGE can do](tutorial/README.md), or use the [technical reference](reference/README.md) for fields, defaults and failure behavior. Detailed deployment guides below include English summaries and Chinese instructions.
+Start with [what EDGE can do](tutorial/README.md), or use the [technical reference](reference/README.md) for fields, defaults and failure behavior. The web, cluster and mesh guides are available in both languages. The other deployment guides below include English summaries and Chinese instructions.
 
 ## 第一次运行 / First run
 
 | 目标 | English | 简体中文 | 文件 / Files |
 |---|---|---|---|
-| 01 | [Follow an order lookup](tutorial/01-site.md) | [跟着一次订单查询走](tutorial/01-site.zh-CN.md) | [shop.toml](../examples/tutorial/shop.toml) |
-| 02 | [Add HTTPS to an HTTP API](tutorial/02-api.md) | [给订单服务加 HTTPS](tutorial/02-api.zh-CN.md) | [gateway-site.toml](../examples/gateway-site.toml) |
-| 03 | [Forward TCP and UDP](tutorial/03-forwarding.md) | [TCP 和 UDP 转发](tutorial/03-forwarding.zh-CN.md) | [gateway.toml](../examples/gateway.toml) |
-| 04 | [Share a port](tutorial/shared.md) | [网站和代理共用入口](tutorial/shared.zh-CN.md) | [EDGE](../examples/site-and-gateway.toml) · [WAVE](../examples/site-wave.toml) |
-| 05 | [Trace a rollout](tutorial/04-cluster.md) | [跟踪配置发布](tutorial/04-cluster.zh-CN.md) | [e2e_cluster.py](../scripts/e2e_cluster.py) |
+| 01 | [Publish a site and connect an API](tutorial/01-site.md) | [发布网站并接入 API](tutorial/01-site.zh-CN.md) | [shop.toml](../examples/tutorial/shop.toml) |
+| 02 | [Enable HTTPS and HTTP/3](tutorial/02-api.md) | [启用 HTTPS 和 HTTP/3](tutorial/02-api.zh-CN.md) | [gateway-site.toml](../examples/gateway-site.toml) |
+| 03 | [Forward TCP and UDP](tutorial/03-forwarding.md) | [转发 TCP 和 UDP](tutorial/03-forwarding.zh-CN.md) | [gateway.toml](../examples/gateway.toml) |
+| 04 | [Share a port with proxies](tutorial/04-shared.md) | [网站与代理共用端口](tutorial/04-shared.zh-CN.md) | [EDGE](../examples/site-and-gateway.toml) · [WAVE](../examples/site-wave.toml) |
+| 05 | [Publish and roll back configuration](tutorial/05-cluster.md) | [集中发布和回滚配置](tutorial/05-cluster.zh-CN.md) | [e2e_cluster.py](../scripts/e2e_cluster.py) |
 
 ## 技术参考 / Technical reference
 
@@ -36,7 +36,7 @@ Start with [what EDGE can do](tutorial/README.md), or use the [technical referen
 |---|---|---|
 | 确认构建能力 · Choose a build | [组件 / Components](COMPONENTS.md) | [Pinned versions](../deps/components.lock) |
 | 安装、升级、回退 · Manage versions | [部署 / Deployment](DEPLOY.md) | [deploy_gateway.sh](../scripts/deploy_gateway.sh) |
-| 静态文件、反代和连接复用 · Serve HTTP | [网站 / Web](WEB.md) | [WebSocket, gRPC and SNI](../examples/gateway-web.toml) |
+| 静态文件、反代和连接复用 · Serve HTTP | [网站](WEB.zh-CN.md) / [Web](WEB.md) | [WebSocket, gRPC and SNI](../examples/gateway-web.toml) |
 | 多站点回源和故障切换 · Route to origins | [分发 / Distribution](DISTRIBUTION.md) | [Three sites](../examples/distribution/) |
 | 限定节点可读路径 · Restrict route access | [节点授权 / Node access](NODE_ACCESS.md) | [Route grants](NODE_ACCESS.md#只让-east-获取商品目录) |
 
@@ -44,8 +44,8 @@ Start with [what EDGE can do](tutorial/README.md), or use the [technical referen
 
 | 任务 / Task | 参考 / Guide | 使用边界 / Scope |
 |---|---|---|
-| 复制配置、分批上线 · Roll out snapshots | [配置中心 / Cluster](CLUSTER.md) | `cluster serve` + `cluster watch` |
-| 注册、发现与撤销服务 · Discover services | [节点分发 / Mesh](MESH.md) | `mesh serve` |
+| 复制配置、分批上线 · Roll out snapshots | [配置中心](CLUSTER.zh-CN.md) / [Cluster](CLUSTER.md) | `cluster serve` + `cluster watch` |
+| 注册、发现与撤销服务 · Discover services | [节点分发](MESH.zh-CN.md) / [Mesh](MESH.md) | `mesh serve` |
 | 查询节点、重载配置 · Inspect and reload | [管理接口 / Management](MANAGEMENT.md) | [Loopback API](../api/management.yaml) |
 | 同步策略与用量 · Synchronize policy and usage | [控制后端 / Control](CONTROL.md) | [Backend API](../api/openapi.yaml) |
 
@@ -67,9 +67,9 @@ Start with [what EDGE can do](tutorial/README.md), or use the [technical referen
 |---|---|
 | `check` 通过但启动失败 · Startup fails after validation | [端口是否已占用，TCP 和 UDP 分别检查 / Check both transports](tutorial/02-api.md) |
 | 首页正常但 API 失败 · Only the API fails | [直连源站后对照路径 / Compare the origin and gateway](tutorial/02-api.md) |
-| HTTP/2 正常但 HTTP/3 失败 · Only HTTP/3 fails | [客户端能力和 UDP 入口 / Check curl and the UDP listener](WEB.md#试用-httpshttp2-和-http3) |
-| 配置已安装但未生效 · Installed without application | [核对托管文件和回执 / Check the file and receipt](CLUSTER.md#复制分批与回执) |
-| 原生 gRPC 断流 · A gRPC stream resets | [检查流控与负载 / Check the window and message profile](WEB.md#grpc-持续回显) |
+| HTTP/2 正常但 HTTP/3 失败 · Only HTTP/3 fails | [客户端能力和 UDP 入口](WEB.zh-CN.md#启用-httpshttp2-和-http3) / [Check curl and the UDP listener](WEB.md#enable-https-http2-and-http3) |
+| 配置已安装但未生效 · Installed without application | [核对托管文件和回执](reference/cluster.zh-CN.md#如何读-status) / [Check the file and receipt](reference/cluster.md#reading-status) |
+| 原生 gRPC 断流 · A gRPC stream resets | [检查流控与负载](reference/web.zh-CN.md#grpc) / [Check flow control and message size](reference/web.md#grpc) |
 
 ## 开发与发布 / Development and releases
 

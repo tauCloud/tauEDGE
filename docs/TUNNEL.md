@@ -8,7 +8,7 @@
 
 内网设备运行 `tauport-client`，主动连接边缘节点的 `tauport-server`。两端事先约定服务标签、令牌、协议和目标。默认的 `tauedge` 网关在服务端所在主机上独立运行，将 TCP 或 UDP 流量发到服务端的回环地址。客户端无需公网监听端口或 TUN 设备。本文说明默认的 `protocol = "tauedge"`。和官方 frpc 或 frps 对接时，请使用[frp 兼容模式](FRP.md)。
 
-![内网客户端主动建立 TLS 连接，业务请求沿隧道到达内网应用。](diagrams/tunnel.svg)
+![内网客户端主动建立 TLS 连接，业务请求沿隧道到达内网应用。](diagrams/tunnel.zh-CN.svg)
 
 ## 本机演示 TCP
 

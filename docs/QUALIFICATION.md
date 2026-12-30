@@ -4,7 +4,7 @@
 
 **Release qualification**　Compare the commit, binary digest, profile and duration before combining samples. Five hosted segments use fresh processes. Only a continuous run can track a single gateway and watcher for 24 hours.
 
-[Cluster load](#三中心并发负载) · [Link matrix](#linux-release-链路) · [Recovery](#跨内核恢复) · [Repeat a suite](#单组重跑) · [Failure analysis](#复核失败的测试) · [Hysteria 2](#hysteria-2-大批量写入回归) · [REALITY](#reality-短连接诊断) · [AnyTLS](#anytls-弱网回显) · [Cold UDP](#udp-冷启动与乱序) · [Apply latency](#配置生效延迟)
+[Cluster load](#三中心并发负载) · [Link matrix](#linux-release-链路) · [Recovery](#跨内核恢复) · [Repeat a suite](#单组重跑) · [Failure analysis](#复核失败的测试) · [gRPC](#grpc-持续回显) · [Hysteria 2](#hysteria-2-大批量写入回归) · [REALITY](#reality-短连接诊断) · [AnyTLS](#anytls-弱网回显) · [Cold UDP](#udp-冷启动与乱序) · [Apply latency](#配置生效延迟)
 
 [Linux Release 工作流](../.github/workflows/qualification.yml)在 main 或原开发分支推送修改工作流的 `qualify:` 提交时启动。也可手动触发。推送包含工作流文件或受监测测试脚本变更的 `benchmark:` 提交时，仅重建协议测试程序并重跑五种链路测试。单项工况出错后继续收集独立工况样本，最后统一判失败。普通 CI 不取消长测，不推送标签或发布包。下载的测试二进制均核对同一构建生成的 SHA-256。
 
@@ -49,7 +49,7 @@ gh workflow run candidate-soak.yml --ref main -f ci="$CI_RUN" -f links="$LINK_RU
 
 - 版本 2 采样按 A、B、C 记录各副本首次匹配本次发布的毫秒数。全体一致后再检查一次，防止中途回退。主中心终止到独立同步探针成功和到 watch 首次报告新主分别计时。watch 时间取其标准输出到达观察进程的时刻，包含调度开销。旧主追平从新版本发布计时。首版、次版、常规版分列确认 P95，排除进程启动。使用 `--watch-ms` 对照空闲轮询，正式验收沿用 3000 ms。
 - Linux 按实际窗口分别计算网关与驱动进程的平均 CPU 核数。1.0 表示一个逻辑核。驱动包含本地回源和采样开销。每次校验所有持久流均有进展，直方图统计操作延迟，保留精确最大值。PID 不变时，比较预热 30 分钟后首个 10 分钟和最后 10 分钟的 RSS 与 FD 中位数。报告列出 KiB/h 和末次 FD，短于 50 分钟不外推。不同压力模式和轮询周期不能拼接。
-- HTTP 持续 2 小时。一个网关处理八个并发 HTTP/1.1 客户端，源站会关闭空闲连接，客户端交替复用及轮换。该负载下 Linux 网关 FD 超过 64 时判失败。h2c 上反复建立 2 分钟的 gRPC 双向流，校验每个响应、取消同连接旁路流、检查最终状态，每分钟记录进程资源。普通 CI 用原生动态流控混合消息和固定窗口小消息各跑一次短测。单独设置 `TAU_GRPC_PROFILE=small` 可复测默认动态流控的小消息兼容性，见 [Web 说明](WEB.md#grpc-持续回显)。
+- HTTP 持续 2 小时。一个网关处理八个并发 HTTP/1.1 客户端，源站会关闭空闲连接，客户端交替复用及轮换。该负载下 Linux 网关 FD 超过 64 时判失败。h2c 上反复建立 2 分钟的 gRPC 双向流，校验每个响应、取消同连接旁路流、检查最终状态，每分钟记录进程资源。普通 CI 用原生动态流控混合消息和固定窗口小消息各跑一次短测。单独设置 `TAU_GRPC_PROFILE=small` 可复测默认动态流控的小消息兼容性，见 [gRPC 持续回显](#grpc-持续回显)。
 - [协议专项](../scripts/soak_protocols.py) 交替执行 REALITY 单流双向各 2% 丢包和 AnyTLS 32 并发弱网。每轮各方向传输 16 MiB，在独立网络命名空间重建两端，运行至少 4 小时并完成当前轮。逐轮保存 JSONL 和摘要，遇到失败直接退出。重建进程的协议轮次用于重复验证建连、并发和回显，不能代替单进程连续运行。
 - Debian 归档预检和 24 小时运行都使用 `--sustained`。结束后按配置分别检查服务退出状态及 report.md。中途停止时保留样本，不补写 complete 事件。
 
@@ -116,6 +116,17 @@ python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hy
 gh run download "$run" -p 'release-netem-*' -D samples
 python3 -I -B scripts/netem_report.py samples/release-netem-*/samples.jsonl
 ```
+
+## gRPC 持续回显
+
+使用独立的 grpc-go v1.86.0 客户端和源站，入口及回源均用 h2c。默认混合短消息和 16 KiB 消息，持续复用连接，同时验证 HTTP/1.1 空闲回源重连。可单独选择 `small`（动态窗口小消息）或 `small-fixed`（两端固定窗口小消息）。
+
+```sh
+TAUEDGE_BIN="$PWD/bin/tauedge" TAU_HTTP_SOAK=2h TAU_GRPC_PROFILE=mixed \
+  go test -C scripts/h3check -mod=readonly -count=1 -timeout 130m -v -run '^TestGatewayEndurance$' .
+```
+
+PACE 1.4.1 在 macOS arm64 和 Debian x86_64 上使用默认流控以约 10 ms 间隔发送连续小消息时，观察到第 32 条附近出现 INTERNAL_ERROR。两端均使用固定窗口时短测通过。单流复现中观察到第 33 个 PING 之后出现 GOAWAY 11，已报告 [PACE #114](https://github.com/TabNahida/PACE/issues/114)。保留默认限额，固定窗口组独立记账。
 
 ## Hysteria 2 大批量写入回归
 

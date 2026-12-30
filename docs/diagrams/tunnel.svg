@@ -1,56 +1,48 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="768" height="323.2" viewBox="0 0 960 404" role="img" aria-labelledby="title desc">
-<title id="title">Two directions through PORT / PORT 隧道的两个方向</title>
-<desc id="desc">The private client dials the public server. User traffic flows from the gateway toward the private application. / 客户端从内网拨号，业务请求由网关转向内网应用。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" width="860" height="250" viewBox="0 0 860 250" role="img" aria-labelledby="t d">
+<title id="t">Reverse tunnel</title>
+<desc id="d">The private host opens the connection to the edge host. Visitor requests then travel back through it.</desc>
 <style>
+  text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
+  .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
+  .bg { fill: #ffffff } .zone { fill: #f6f8fa; stroke: #d1d9e0 } .box { fill: #ffffff; stroke: #818b98 } .new { fill: #fff1ec; stroke: #c4320a; stroke-width: 1.8 }
+  .opt { stroke-dasharray: 5 4 } .halo { paint-order: stroke; stroke: #ffffff; stroke-width: 6px; stroke-linejoin: round } .zh { stroke: #f6f8fa }
+  path { fill: none; stroke: #59636e; stroke-width: 1.8 } path.r { fill: none; stroke: #c4320a } .life { stroke: #d1d9e0; stroke-width: 1.4 } .reply { stroke-dasharray: 6 4 }
+  .ai { fill: #59636e; stroke: none } .ar { fill: #c4320a; stroke: none } circle { fill: #59636e } circle.r { fill: #c4320a }
   @media (prefers-color-scheme: dark) {
-    [fill="#1b1b19"] { fill: #f0f3f6 }
-    [fill="#45443f"] { fill: #c7cdd4 }
-    [fill="#ae3018"] { fill: #ff8065 }
-    [fill="#fff"] { fill: #0d1117 }
-    [stroke="#1b1b19"] { stroke: #f0f3f6 }
-    [stroke="#45443f"] { stroke: #c7cdd4 }
-    [stroke="#898883"] { stroke: #87919c }
-    [stroke="#ae3018"] { stroke: #ff8065 }
-    [stroke="#fff"] { stroke: #0d1117 }
+    text { fill: #f0f6fc } .s { fill: #9198a1 } .r { fill: #ff8a6b } .bg { fill: #0d1117 } .zone { fill: #161b22; stroke: #3d444d }
+    .box { fill: #0d1117; stroke: #6e7681 } .new { fill: #2b1712; stroke: #ff8a6b } .halo { stroke: #0d1117 } .zh { stroke: #161b22 }
+    path { stroke: #9198a1 } path.r { stroke: #ff8a6b } .life { stroke: #3d444d } .ai { fill: #9198a1 } .ar { fill: #ff8a6b } circle { fill: #9198a1 } circle.r { fill: #ff8a6b }
   }
 </style>
 <defs>
-<marker id="ink" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#45443f"/></marker>
-<marker id="accent" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0 0L8 4L0 8Z" fill="#ae3018"/></marker>
+<marker id="i" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ai"/></marker>
+<marker id="r" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ar"/></marker>
 </defs>
-<g font-family="Arial, PingFang SC, Microsoft YaHei, sans-serif">
-<rect x="0" y="0" width="960" height="404" rx="0" fill="#fff" stroke="#fff" stroke-width="1.2"/>
-<text x="28" y="42" text-anchor="start" fill="#ae3018" font-size="16" font-weight="700">FIG. 04</text>
-<text x="118" y="43" text-anchor="start" fill="#1b1b19" font-size="22" font-weight="700">Reverse tunnel   /   反向隧道</text>
-<text x="930" y="43" text-anchor="end" fill="#1b1b19" font-size="17" font-weight="700">tauEDGE</text>
-<path d="M28 57H930" fill="none" stroke="#1b1b19" stroke-width="1.5"/>
-<text x="28" y="95" text-anchor="start" fill="#1b1b19" font-size="18" font-weight="700">Edge host   /   边缘主机</text>
-<text x="925" y="95" text-anchor="end" fill="#1b1b19" font-size="18" font-weight="700">Private host   /   内网主机</text>
-<path d="M480 78V350" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6"/>
-<rect x="28" y="117" width="258" height="76" rx="0" fill="#fff" stroke="#1b1b19" stroke-width="1.2"/>
-<rect x="28" y="117" width="4" height="76" fill="#ae3018"/>
-<text x="157" y="152" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauedge</text>
-<text x="157" y="177" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">TCP  ·  18080</text>
-<rect x="28" y="257" width="258" height="76" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
-<text x="157" y="292" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauport-server</text>
-<text x="157" y="317" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">Local  /  本机  ·  18081</text>
-<rect x="674" y="117" width="258" height="76" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
-<text x="803" y="152" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">Application</text>
-<text x="803" y="177" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">HTTP  ·  8080</text>
-<rect x="674" y="257" width="258" height="76" rx="0" fill="#fff" stroke="#898883" stroke-width="1.2"/>
-<text x="803" y="292" text-anchor="middle" fill="#1b1b19" font-size="20" font-weight="700">tauport-client</text>
-<text x="803" y="317" text-anchor="middle" fill="#45443f" font-size="16" font-weight="400">Private  /  内网</text>
-<path d="M674 279H290" stroke="#45443f" stroke-width="1.8" stroke-linejoin="round" fill="none" stroke-dasharray="6 6" marker-end="url(#ink)"/>
-<path d="M286 316H670" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
-<path d="M157 193V253" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
-<path d="M803 257V197" stroke="#ae3018" stroke-width="1.8" stroke-linejoin="round" fill="none" marker-end="url(#accent)"/>
-<rect x="306" y="115" width="348" height="83" fill="#fff"/>
-<text x="480" y="145" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">1    Connect to server  /  主动拨入</text>
-<text x="480" y="178" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="600">2    Forward request  /  转发请求</text>
-<rect x="354" y="230" width="252" height="40" fill="#fff"/>
-<text x="480" y="258" text-anchor="middle" fill="#1b1b19" font-size="17" font-weight="600">1   ·   TLS   /   18443</text>
-<rect x="339" y="324" width="282" height="32" fill="#fff"/>
-<text x="480" y="345" text-anchor="middle" fill="#ae3018" font-size="17" font-weight="600">2   ·   Request   /   业务请求</text>
-<text x="480" y="386" text-anchor="middle" fill="#45443f" font-size="16" font-weight="500">Arrows show initiation and request direction.   /   箭头分别表示建连方向与请求方向。</text>
-</g>
+<rect width="860" height="250" class="bg"/>
+<rect x="8" y="102" width="84" height="56" rx="6" class="box"/>
+<text x="50.0" y="135.0" class="b m">Visitor</text>
+<rect x="124" y="40" width="282" height="160" rx="10" class="zone"/>
+<text x="138" y="64" class="b">Edge host</text>
+<rect x="546" y="40" width="306" height="160" rx="10" class="zone"/>
+<text x="560" y="64" class="b">Private host</text>
+<rect x="136" y="98" width="104" height="64" rx="6" class="box"/>
+<text x="188.0" y="125.0" class="b m">tauedge</text>
+<text x="188.0" y="145.0" class="s m">TCP 18080</text>
+<rect x="270" y="90" width="126" height="80" rx="6" class="new"/>
+<text x="333.0" y="115.0" class="b m">tauport-server</text>
+<text x="333.0" y="135.0" class="s m">local 18081</text>
+<text x="333.0" y="155.0" class="s m">tunnel 18443</text>
+<rect x="556" y="98" width="126" height="64" rx="6" class="new"/>
+<text x="619.0" y="135.0" class="b m">tauport-client</text>
+<rect x="716" y="98" width="126" height="64" rx="6" class="box"/>
+<text x="779.0" y="125.0" class="b m">Application</text>
+<text x="779.0" y="145.0" class="s m">HTTP 8080</text>
+<path d="M92 130H129" class="" marker-end="url(#i)"/>
+<path d="M240 130H263" class="" marker-end="url(#i)"/>
+<path d="M682 130H709" class="" marker-end="url(#i)"/>
+<path d="M556 112H403" class="r" marker-end="url(#r)"/>
+<text x="476" y="100" class="halo m r">1  Connect (TLS)</text>
+<path d="M396 148H549" class="" marker-end="url(#i)"/>
+<text x="476" y="172" class="halo m">2  Request</text>
+<text x="430" y="232" class="m s">The private host needs no open inbound port.</text>
 </svg>
