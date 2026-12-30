@@ -1,8 +1,13 @@
 name: Candidate endurance
-run-name: Endurance on CI ${{ inputs.ci }} and links ${{ inputs.links }}
+run-name: ${{ inputs.scope }} endurance on CI ${{ inputs.ci }} and links ${{ inputs.links }}
 on:
   workflow_dispatch:
     inputs:
+      scope:
+        description: Recheck protocols independently or run every suite
+        type: choice
+        options: [full, protocols]
+        default: full
       ci:
         description: Successful main CI run with the Linux gateway archive
         type: string
@@ -15,7 +20,7 @@ permissions:
   contents: read
   actions: read
 concurrency:
-  group: candidate-endurance-${{ github.sha }}
+  group: candidate-endurance-${{ github.sha }}-${{ inputs.scope }}
   cancel-in-progress: false
 
 jobs:
@@ -58,6 +63,7 @@ jobs:
           retention-days: 7
 
   endurance:
+    if: inputs.scope == 'full'
     needs: stage
     strategy:
       fail-fast: false
@@ -68,6 +74,7 @@ jobs:
       profile: ${{ matrix.profile }}
 
   http:
+    if: inputs.scope == 'full'
     needs: stage
     runs-on: ubuntu-24.04
     timeout-minutes: 155
@@ -125,7 +132,7 @@ jobs:
 
   verify:
     needs: [stage, endurance]
-    if: ${{ !cancelled() && needs.stage.result == 'success' }}
+    if: ${{ !cancelled() && inputs.scope == 'full' && needs.stage.result == 'success' }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false

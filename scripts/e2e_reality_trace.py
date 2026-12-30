@@ -6,7 +6,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_gateway import HOST, emit, gateway, origin, peer, ping, ports, run
+from bench_gateway import HOST, emit, gateway, listeners, origin, peer, ping, run
 from reality_trace import ProbeTrace
 sys.path.pop(0)
 
@@ -28,8 +28,9 @@ def check(args, root, targets):
     # An unused loopback port refuses TCP. A listening socket with no responder
     # accepts the TCP handshake and stalls TLS. The two probes can see the same reset.
     with socket.socket() as stub:
-        tcp, peer_port = ports(2)
-        with peer(args.wave, root, "reality", peer_port) as relay:
+        binds = listeners("reality")
+        tcp, peer_port = binds.tcp, binds.proxy
+        with peer(args.wave, root, "reality", peer_port, site_port=binds.site) as relay:
             config = f'''[node]
 id = "diagnostics"
 services = ["gateway"]

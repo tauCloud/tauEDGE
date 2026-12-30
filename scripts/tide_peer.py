@@ -11,7 +11,7 @@ FLOW = 'flow = "xtls-rprx-vision"'
 
 
 @contextmanager
-def peer(wave, root, profile, port):
+def peer(wave, root, profile, port, *, site_port=None):
     """REALITY uses an ephemeral key and a loopback TLS 1.3 site."""
     protocol = "vless" if profile in ("vision", "reality") else profile
     field, secret = (("uuid", "b831381d-6324-4d53-ad4f-8cda48b30811")
@@ -30,7 +30,8 @@ key_path = "{TLS / 'example.key'}"'''
                 raise RuntimeError(f"missing loopback TLS fixture: {name}")
         keys = dict(row.split(": ", 1) for row in subprocess.check_output(
             [wave, "generate", "reality-keypair"], text=True, timeout=10).splitlines())
-        site_port, = ports(1)
+        if site_port is None:
+            site_port, = ports(1)
         server_tls = f'''[inbound.reality]
 dest = "{HOST}:{site_port}"
 server_names = ["localhost"]

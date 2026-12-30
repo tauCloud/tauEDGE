@@ -49,6 +49,25 @@ def free_port(udp=False):
         return sock.getsockname()[1]
 
 
+class StartupError(RuntimeError):
+    def __init__(self, binary, code, log):
+        # Never include raw debug lines or configuration values in evidence.
+        log.seek(0)
+        output = log.read(65536).lower()
+        reason = "unknown"
+        if b"address already in use" in output:
+            reason = "address_in_use"
+        elif b"bind failed" in output or b"failed to bind" in output:
+            reason = "bind_failed"
+        elif b"permission denied" in output:
+            reason = "permission_denied"
+        elif b"invalid configuration" in output or b"configuration error" in output:
+            reason = "configuration"
+        name = Path(binary).name
+        self.details = dict(program=name, exit_code=code, reason=reason)
+        super().__init__(f"{name} stopped during startup (exit={code}, reason={reason})")
+
+
 @contextmanager
 def run(binary, config, *, diagnostic_log=None):
     with tempfile.TemporaryDirectory(prefix="edge-download-") as directory:
@@ -59,8 +78,10 @@ def run(binary, config, *, diagnostic_log=None):
             try:
                 time.sleep(0.4)
                 if proc.poll() is not None:
-                    raise RuntimeError(f"{binary} stopped during startup")
+                    raise StartupError(binary, proc.returncode, log)
                 yield proc
+            except StartupError:
+                raise
             except Exception:
                 if diagnostic_log is None:
                     log.seek(0)

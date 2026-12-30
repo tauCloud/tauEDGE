@@ -17,10 +17,10 @@ import threading
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from bench_gateway import HOST, PROFILES, bulk, emit, gateway, metrics, origin, ping
+from bench_gateway import HOST, PROFILES, bulk, emit, gateway, listeners, metrics, origin, ping
+from bench_download import StartupError
 from soak_cluster import sample
 from reality_trace import ProbeTrace
-from e2e_components import ports
 from e2e_management import Management, TOKEN, READ_ONLY_TOKEN
 sys.path.pop(0)
 
@@ -176,9 +176,10 @@ def measure(args, root, profile, endpoints, case, trace):
             selectors[:] = [("udp" if profile == "hysteria2" else "tcp", proxy)]
 
     emit(profile=profile, case=case, queue_limit_packets=queue_limit(case))
-    api = config = None
+    api = config = binds = None
     if profile != "raw":
-        port, = ports(1)
+        binds = listeners(profile)
+        port = binds.management
         api = Management(port, READ_ONLY_TOKEN)
         admin, reader = root / "admin.token", root / "reader.token"
         admin.write_bytes(TOKEN)
@@ -198,7 +199,7 @@ def measure(args, root, profile, endpoints, case, trace):
             raise
         return elapsed, trace.result() if trace and capture else None
 
-    with gateway(args, root, profile, endpoints, observe, config, logs) as (tcp, udp), link(case, selectors):
+    with gateway(args, root, profile, endpoints, observe, config, logs, binds=binds) as (tcp, udp), link(case, selectors):
         first, _ = probe(8, dict(mode="warmup"))
         for clients in args.clients:
             short, up, down, loads = [], [], [], []
@@ -285,9 +286,12 @@ def main():
                 try:
                     measure(args, Path(tmp), profile, endpoints, case, trace)
                 except (RuntimeError, OSError) as exc:
+                    if isinstance(exc, StartupError):
+                        emit(profile=profile, case=case, error=str(exc), startup=exc.details)
+                    elif args.keep_going:
+                        emit(profile=profile, case=case, error=str(exc))
                     if not args.keep_going:
                         raise
-                    emit(profile=profile, case=case, error=str(exc))
                     failures.append(f"{profile}/{case}: {exc}")
     if failures:
         raise RuntimeError("failed cases: " + ", ".join(failures))

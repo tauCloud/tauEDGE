@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import zlib
+from typing import NamedTuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from bench_download import BLOCK, HOST, exact, run
@@ -187,13 +188,42 @@ def metrics(values):
             "samples": [round(x, 3) for x in values]}
 
 
+class Listeners(NamedTuple):
+    tcp: int
+    udp: int
+    proxy: int
+    management: int
+    site: int
+
+
+def listeners(profile):
+    # Hold all reservations together until the full fixture has been assigned.
+    # The management API and the REALITY TLS site also listen on loopback.
+    with ExitStack() as stack:
+        selected = set()
+
+        def reserve(kind):
+            while True:
+                sock = stack.enter_context(socket.socket(type=kind))
+                sock.bind((HOST, 0))
+                port = sock.getsockname()[1]
+                if port not in selected:
+                    selected.add(port)
+                    return port
+
+        return Listeners(reserve(socket.SOCK_STREAM), reserve(socket.SOCK_DGRAM),
+                         reserve(socket.SOCK_DGRAM if profile == "hysteria2" else socket.SOCK_STREAM),
+                         reserve(socket.SOCK_STREAM), reserve(socket.SOCK_STREAM))
+
+
 @contextmanager
-def gateway(args, root, profile, endpoints, observe=None, management=None, logs=None):
+def gateway(args, root, profile, endpoints, observe=None, management=None, logs=None, *, binds=None):
     if profile == "raw":
         yield endpoints
         return
     with ExitStack() as stack:
-        tcp, udp, proxy = ports(3)
+        binds = binds or listeners(profile)
+        tcp, udp, proxy = binds.tcp, binds.udp, binds.proxy
         conf = '[node]\nid = "bench"\nservices = ["gateway"]\n[log]\nlevel = "error"\n'
         if logs:
             conf = conf.replace('level = "error"', 'level = "debug"')
@@ -207,7 +237,7 @@ listen = "{HOST}:{bind}"
 target = "{HOST}:{dest}"
 '''
         if profile != "direct":
-            relay = stack.enter_context(peer(args.wave, root, profile, proxy))
+            relay = stack.enter_context(peer(args.wave, root, profile, proxy, site_port=binds.site))
             server = relay.server.read_text()
             if logs:
                 server += '\n[log]\nlevel = "debug"\n'

@@ -1,5 +1,8 @@
 """Regression coverage for Release and endurance evidence checks."""
 import json
+import io
+import socket
+from contextlib import ExitStack
 from pathlib import Path
 import sys
 import tempfile
@@ -36,6 +39,24 @@ class Evidence(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
+
+    def test_listener_reservations(self):
+        for profile in netem.PROFILES:
+            binds = netem.listeners(profile)
+            self.assertEqual(len(set(binds)), len(binds))
+            with ExitStack() as held:
+                for name, port in binds._asdict().items():
+                    udp = name == "udp" or (name == "proxy" and profile == "hysteria2")
+                    sock = held.enter_context(socket.socket(type=socket.SOCK_DGRAM if udp else socket.SOCK_STREAM))
+                    sock.bind((netem.HOST, port))
+
+    def test_startup_diagnostics(self):
+        for message, reason in [(b"bind: Address already in use", "address_in_use"), (b"other", "unknown")]:
+            log = io.BytesIO(b"private fixture\n" + message)
+            log.seek(0, 2)
+            error = netem.StartupError("/tmp/tauedge", 1, log)
+            self.assertEqual(error.details, dict(program="tauedge", exit_code=1, reason=reason))
+            self.assertNotIn("private", str(error))
 
     def test_load(self):
         path = write(self.root / "sample.jsonl", fixture())
