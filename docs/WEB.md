@@ -1,6 +1,6 @@
 # Publish websites and reverse proxies
 
-[简体中文](WEB.zh-CN.md) · [Documentation](README.md) · [Tutorial](tutorial/01-site.md) · [Fields, limits and status codes](reference/web.md)
+[简体中文](WEB.zh-CN.md) · [Documentation](README.md) · [Try it locally](tutorial/site.md) · [Fields, limits and status codes](reference/web.md)
 
 This guide covers publishing a site, connecting origins, caching, and proxying WebSocket and gRPC. Defaults, matching rules, runtime limits and status codes live in the [technical reference](reference/web.md).
 
@@ -52,7 +52,7 @@ curl --noproxy '*' -4fsS --http2 --cacert examples/tls/example-ca.pem https://lo
 curl --noproxy '*' -4fsS --http3-only --cacert examples/tls/example-ca.pem https://localhost:18443/
 ```
 
-Each should return the home page containing `Your site is live.` The `/api` route also needs an application on 8080. Start one with the [tutorial](tutorial/02-api.md).
+Each should return the home page containing `Your site is live.` The `/api` route also needs an application on 8080. You can use the [sample order service](tutorial/site.md#connect-the-order-service).
 
 ![TCP and UDP requests for one host use separate listeners, then select files or an HTTP origin by path](diagrams/request.svg)
 
@@ -88,7 +88,7 @@ The gateway verifies the origin's certificate and the host in `target` against t
 upstream_ca_file = "origin-ca.pem"
 ```
 
-If the origin must also verify the gateway, or each route should admit only certain nodes, see [direct node connections](DISTRIBUTION.md#节点直连). To choose among several PORT origins automatically, use a [signed directory](DISTRIBUTION.md#签名目录与自动选源).
+If the origin must also verify the gateway, or each route should admit only certain nodes, see [direct node connections](DISTRIBUTION.md#节点直连). To choose among several tauPORT origins automatically, use a [signed directory](DISTRIBUTION.md#签名目录与自动选源).
 
 ## Cache public assets
 
@@ -141,9 +141,9 @@ max_response_bytes = 8388608
 
 ## Share a port with proxies
 
-A website can share one port number with AnyTLS and Hysteria 2. On TCP, EDGE routes by SNI. On UDP, [tauWAVE](https://github.com/tauCloud/tauWAVE) handles QUIC and hands website requests back to EDGE. The [tutorial](tutorial/04-shared.md) explains each path. These are the deployment steps. They need WAVE 0.1.0-alpha.3 or later.
+A website can share one port number with AnyTLS and Hysteria 2. On TCP, tauEDGE routes by SNI. On UDP, [tauWAVE](https://github.com/tauCloud/tauWAVE) handles QUIC and hands website requests back to tauEDGE. [Share a port with proxies](tutorial/shared-port.md) explains each path. These are the deployment steps. They need tauWAVE 0.1.0-alpha.3 or later.
 
-1. Stop the two-listener example above. From the repository root, start the origin, [WAVE](../examples/site-wave.toml) and [EDGE](../examples/site-and-gateway.toml) in three terminals.
+1. Stop the two-listener example above. From the repository root, start the origin, [tauWAVE](../examples/site-wave.toml) and [tauEDGE](../examples/site-and-gateway.toml) in three terminals.
 
    ```sh
    python3 -m http.server 8080 --bind 127.0.0.1 --directory examples/www
@@ -159,6 +159,6 @@ A website can share one port number with AnyTLS and Hysteria 2. On TCP, EDGE rou
 
 2. Verify the site with the three curl commands above. `--http3-only` keeps the client from falling back to TCP.
 3. Give the proxy domain its own certificate. The example certificate covers `localhost` but not `proxy.example.org`. Do not turn off certificate verification.
-4. For deployment, replace every example credential, certificate and domain. Update the Host routes on both EDGE website listeners.
+4. For deployment, replace every example credential, certificate and domain. Update the Host routes on both tauEDGE website listeners.
 
-If WAVE stops, the TCP website stays up while HTTP/3 and the proxies are interrupted. Use separate listeners for HTTP/3 and Hysteria 2 if the site itself handles `POST /auth` or Hysteria 2 needs `obfs`, `realm` or `masquerade`. WAVE sees website plaintext. Read the [security boundaries of the shared QUIC entry point](NODE_ACCESS.md#共享-quic-入口) before deploying.
+If tauWAVE stops, the TCP website stays up while HTTP/3 and the proxies are interrupted. Use separate listeners for HTTP/3 and Hysteria 2 if the site itself handles `POST /auth` or Hysteria 2 needs `obfs`, `realm` or `masquerade`. tauWAVE sees website plaintext. Read the [security boundaries of the shared QUIC entry point](NODE_ACCESS.md#共享-quic-入口) before deploying.

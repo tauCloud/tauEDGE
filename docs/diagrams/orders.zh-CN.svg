@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="396" viewBox="0 0 860 396" role="img" aria-labelledby="t d">
 <title id="t">同一个地址，两次请求</title>
-<desc id="d">首页由 EDGE 从磁盘返回，只有查询会到达订单服务。</desc>
+<desc id="d">首页由 tauEDGE 从磁盘返回，只有查询会到达订单服务。</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
   .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
@@ -22,7 +22,7 @@
 <rect x="20" y="16" width="170" height="56" rx="6" class="box"/>
 <text x="105.0" y="49.0" class="b m">浏览器</text>
 <rect x="330" y="16" width="200" height="56" rx="6" class="box"/>
-<text x="430.0" y="39.0" class="b m">tauedge</text>
+<text x="430.0" y="39.0" class="b m">tauEDGE</text>
 <text x="430.0" y="59.0" class="s m">127.0.0.1:18080</text>
 <rect x="660" y="16" width="180" height="56" rx="6" class="new"/>
 <text x="750.0" y="39.0" class="b m">订单服务</text>

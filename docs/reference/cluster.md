@@ -1,6 +1,6 @@
 # Native configuration cluster
 
-[Reference](README.md) · [简体中文](cluster.zh-CN.md) · [Run the local lab](../tutorial/05-cluster.md)
+[Reference](README.md) · [简体中文](cluster.zh-CN.md) · [Try it locally](../tutorial/cluster.md)
 
 This page lists the commands, fields, status output and decision rules of `tauedge cluster`. For setting up centers, publishing, staged rollouts and key rotation, follow the [deployment and operations guide](../CLUSTER.md).
 
@@ -81,7 +81,7 @@ Optional, one table per process. Omit for direct TCP. A configured transport car
 |---|---|---|
 | `type` | string, required | `wireguard`, `ipsec`, `anytls`, `vless` or `hysteria2`. |
 | `bind_interface` | string, empty | Required for Linux system VPNs. Besides `type` this is their only field. Use numeric center `host` addresses and an existing WireGuard or XFRM interface. Interface checks happen when dialing. |
-| `host`, `server_name` | strings, empty | Required relay address and outer TLS name for the three TIDE transports. These builds need `--tide=y`. Omit `bind_interface`. |
+| `host`, `server_name` | strings, empty | Required relay address and outer TLS name for the three tauTIDE transports. These builds need `--tide=y`. Omit `bind_interface`. |
 | `port` | uint16, `0` | Required on relays, 1–65535. |
 | `secret_file` | path, empty | Required on relays. Password for AnyTLS or Hysteria 2, UUID for VLESS. After removing trailing CR/LF the file must contain 1–1024 bytes. |
 | `ca` | path, empty | Required outer CA for ordinary TLS relays. Omit for REALITY. The root-level `ca` remains required. |

@@ -2,7 +2,7 @@
 
 [English](README.md) · [技术参考](../docs/reference/README.zh-CN.md) · [架构导读](../docs/ARCHITECTURE.zh-CN.md)
 
-默认 `tauedge` 从本仓库构建。这个目录包含网关校验、各类监听器、节点适配代码和测试。其余宿主代码位于 [gateway/](../gateway/README.md)。网关运行时从 WAVE 拆出后在这里独立维护。修改另一个 WAVE 工作副本不会改变当前网关。
+默认 `tauedge` 从本仓库构建。这个目录包含网关校验、各类监听器、节点适配代码和测试。其余宿主代码位于 [gateway/](../gateway/README.md)。网关运行时从 tauWAVE 拆出后在这里独立维护。修改另一个 tauWAVE 工作副本不会改变当前网关。
 
 ## 跟着一次请求找代码
 
@@ -19,4 +19,4 @@
 
 [构建定义](xmake.lua)列出了 `tauedge_core_tests` 实际编入的用例。从[构建能力](tests/gateway_profile_tests.cpp)、[站点重载](tests/publishing_reload_tests.cpp)和[容量限制](tests/gateway_capacity_tests.cpp)看起。涉及多个进程时，运行[端口共享](../scripts/e2e_site_gateway.py)、[配置集群](../scripts/e2e_cluster.py)和[节点分发](../scripts/e2e_mesh.py)测试。
 
-[旧合并版资料](legacy.md)仅供查阅历史实现。当前 WAVE 代理和 VPN、PORT 隧道分别独立运行，见[组件说明](../docs/COMPONENTS.md)。
+[旧合并版资料](legacy.md)仅供查阅历史实现。当前 tauWAVE 代理和 VPN、tauPORT 隧道分别独立运行，见[组件说明](../docs/COMPONENTS.md)。

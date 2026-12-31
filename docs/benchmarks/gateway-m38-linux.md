@@ -1,8 +1,8 @@
 # M38 Linux Release 基线
 
-2026-12-28。[同一轮构建与链路测试](https://github.com/tauCloud/tauEDGE/actions/runs/52208679353)使用 EDGE `0e6d0a6`、开发配方 `0.1.0-dev.9` 和 PACE 1.3.10。[独立校验](https://github.com/tauCloud/tauEDGE/actions/runs/52213204373)通过。下表保留首次完整基线，未混入后续 UDP 修复的结果。
+2026-12-28。[同一轮构建与链路测试](https://github.com/tauCloud/tauEDGE/actions/runs/52208679353)使用 tauEDGE `0e6d0a6`、开发配方 `0.1.0-dev.9` 和 PACE 1.3.10。[独立校验](https://github.com/tauCloud/tauEDGE/actions/runs/52213204373)通过。下表保留首次完整基线，未混入后续 UDP 修复的结果。
 
-GitHub 托管 Ubuntu 24.04，VLESS 和 Hysteria 2 乱序任务使用 7.0.0-1018-aws，其余使用 7.0.0-1020-azure。EDGE 与 WAVE 独立运行。每个方向单独限速，关闭分段和聚合卸载。共享主机的峰值仅供定位问题。运行参数和[原始样本](m38-dev9/)可复核。
+GitHub 托管 Ubuntu 24.04，VLESS 和 Hysteria 2 乱序任务使用 7.0.0-1018-aws，其余使用 7.0.0-1020-azure。tauEDGE 与 tauWAVE 独立运行。每个方向单独限速，关闭分段和聚合卸载。共享主机的峰值仅供定位问题。运行参数和[原始样本](m38-dev9/)可复核。
 
 | 链路 | RTT | 双向各自限速 | 每向抖动 | 每向注入 |
 | --- | ---: | ---: | ---: | --- |
@@ -12,11 +12,11 @@ GitHub 托管 Ubuntu 24.04，VLESS 和 Hysteria 2 乱序任务使用 7.0.0-1018-
 | loss | 60 ms | 30 Mbit/s | 3 ms | 2% 丢包 |
 | reorder | 60 ms | 30 Mbit/s | 无 | 5% 乱序 |
 
-每行记录 3 轮上传与下载的总吞吐中位数，单位 MiB/s。每轮每个方向共 16 MiB，另发 64 个 1200 字节 UDP 报文。短连接探针与长流同时运行。RSS 和描述符为 EDGE 的采样峰值。UDP missing 包括在规定时间内未收到的回显，不能直接归因于网络丢包。RcvbufErrors 为内核 UDP 接收缓冲区错误增量。
+每行记录 3 轮上传与下载的总吞吐中位数，单位 MiB/s。每轮每个方向共 16 MiB，另发 64 个 1200 字节 UDP 报文。短连接探针与长流同时运行。RSS 和描述符为 tauEDGE 的采样峰值。UDP missing 包括在规定时间内未收到的回显，不能直接归因于网络丢包。RcvbufErrors 为内核 UDP 接收缓冲区错误增量。
 
 75 组共完成 450 次长流传输，21,733 次短请求均在 8 秒内完成。回环收到 5,760/5,760 个 UDP 回显。其余场景有 3,194 个回显未收到，其中高延迟 1,820 个，弱网 631 个，丢包 344 个，乱序 399 个。所有组 RcvbufErrors 均为 0。尤其要跟踪高延迟下新会话队列满，以及 Hysteria 2 乱序时的分片丢失。
 
-[修复后同参数复测](https://github.com/tauCloud/tauEDGE/actions/runs/52215231277)使用 EDGE `c2db9ba` 和开发配方 `0.1.0-dev.11`，[75 组样本校验通过](https://github.com/tauCloud/tauEDGE/actions/runs/52219305691)。21,235 次短请求全部在 8 秒内完成。未主动注入丢包的四种链路共收到 23,040/23,040 个 UDP 回显。主动注入丢包的工况收到 5,710/5,760 个，缺少的 50 个来自 Hysteria 2。两轮均无内核接收缓冲区溢出。下表仍为首次基线。
+[修复后同参数复测](https://github.com/tauCloud/tauEDGE/actions/runs/52215231277)使用 tauEDGE `c2db9ba` 和开发配方 `0.1.0-dev.11`，[75 组样本校验通过](https://github.com/tauCloud/tauEDGE/actions/runs/52219305691)。21,235 次短请求全部在 8 秒内完成。未主动注入丢包的四种链路共收到 23,040/23,040 个 UDP 回显。主动注入丢包的工况收到 5,710/5,760 个，缺少的 50 个来自 Hysteria 2。两轮均无内核接收缓冲区溢出。下表仍为首次基线。
 
 从仓库根目录复核表格可执行以下命令。
 
@@ -26,7 +26,7 @@ python3 -I -B scripts/netem_report.py docs/benchmarks/m38-dev9/*.jsonl
 
 ### Linux Release — 3 × 16 MiB per direction, 384 UDP datagrams per row
 
-| Protocol | Link | Streams | Down MiB/s | Up MiB/s | Probe p95 ms | >8s | UDP missing | RcvbufErrors | EDGE RSS KiB | FDs |
+| Protocol | Link | Streams | Down MiB/s | Up MiB/s | Probe p95 ms | >8s | UDP missing | RcvbufErrors | tauEDGE RSS KiB | FDs |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
 | anytls | clean | 1 | 634.361 | 622.362 | 43.34 | 0 | 0 | 0 | 17828 | 21 |
 | anytls | clean | 8 | 500.145 | 519.026 | 49.87 | 0 | 0 | 0 | 21224 | 40 |

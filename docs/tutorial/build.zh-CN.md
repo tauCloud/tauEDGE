@@ -1,23 +1,30 @@
-# 准备本机环境
+# 准备程序
 
-[English](build.md) · [教程](README.zh-CN.md)
+[English](build.md) · [文档目录](../README.zh-CN.md)
 
-## 准备终端
-
-使用 Linux 或 macOS，准备 POSIX shell、Git、curl 和 Python 3.10 以上版本。第 4、5 课还需要 OpenSSL 命令行工具，第 4 课另需 tauWAVE。Python 只用来运行示例应用。每个终端都从同一个仓库根目录开始。
+示例适用于 Linux 和 macOS，需要 Git、curl 和 Python 3.10 以上版本。Python 只用来运行示例后端。先取得仓库：
 
 ```sh
 git clone https://github.com/tauCloud/tauEDGE.git
 cd tauEDGE
 ```
 
-教程用 `EDGE` 表示网关程序的路径。它只在当前终端有效，每个要运行 `"$EDGE"` 的终端都要设置一次。
+文档里用 `EDGE` 表示网关程序的路径，每个要运行 `"$EDGE"` 的终端都要设置。
 
-**已有网关程序？** 运行 `EDGE=$(command -v tauedge)`，也可以将 `EDGE` 设为可执行文件的绝对路径。运行 `"$EDGE" --features`，确认输出包含 `tauedge gateway`，然后进入[第一课](01-site.zh-CN.md)。
+## 使用现成的程序
 
-## 从源码构建网关
+从 [Releases](https://github.com/tauCloud/tauEDGE/releases) 下载并[校验安装](../DEPLOY.md)，然后：
 
-安装 Xmake 3 或更高版本和支持 C++23 的编译工具链。下面的命令与 CI 一样，使用[组件锁文件](../../deps/components.lock)指定的配方仓库提交。在全新检出的仓库中运行一次，确保当前终端未设置 `TAUCLOUD_LOCAL`。
+```sh
+EDGE=$(command -v tauedge)
+"$EDGE" --features
+```
+
+输出包含 `tauedge gateway` 就可以开始[发布网站](site.zh-CN.md)了。
+
+## 从源码构建
+
+需要 Xmake 3 或更高版本，以及支持 C++23 的编译器。下面的命令和 CI 一样，使用[锁文件](../../deps/components.lock)指定的依赖版本。在新检出的仓库里运行一次即可。
 
 ```sh
 registry=$(python3 -c 'import json; print(json.load(open("deps/components.lock"))["tauRepo"])')
@@ -30,8 +37,8 @@ EDGE=$(find "$PWD/build-gateway" -type f -name tauedge -print -quit)
 "$EDGE" --features
 ```
 
-在其他终端里，只需执行最后两行。更换项目版本时，先切换配方仓库到对应提交，再重新配置构建。已有 `build/registry` 时跳过克隆该目录的命令。
+换了终端，重新执行最后两行。切换到别的提交后，要先让 `build/registry` 也切换到对应版本，再重新配置。
 
-如果构建时提示找不到 PACE 分支，先用 `git -C build/registry rev-parse HEAD` 对照锁文件，再确认当前终端已导出 `TAUCLOUD_REGISTRY`。可选出站协议见[组件构建](../COMPONENTS.md)。
+提示找不到 PACE 时，检查两件事：`git -C build/registry rev-parse HEAD` 是否和锁文件一致，当前终端是否导出了 `TAUCLOUD_REGISTRY`、并且没有设置 `TAUCLOUD_LOCAL`。
 
-[第 1 课：发布网站并接入 API →](01-site.zh-CN.md)
+需要 AnyTLS、VLESS 或 Hysteria 2 出站时，见[构建组合](../COMPONENTS.md)。

@@ -1,6 +1,6 @@
 # 本机管理接口
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/operations.zh-CN.md) / [Reference](reference/operations.md)
+[文档目录](README.zh-CN.md) · [字段参考](reference/operations.zh-CN.md)
 
 **Local management**　Management is off by default. Enable the loopback listener and provision a separate read-only key for monitoring. The [API contract](../api/management.yaml) includes signing examples.
 
@@ -33,7 +33,7 @@ require_operation_id = true
 - 相对路径以声明该字段的配置文件所在目录为基准。每个密钥文件最多 4096 字节，去除末尾所有 CR 和 LF 后至少 32 字节，内部不允许 CR、LF 或 NUL。签名直接使用剩下的字节，示例生成的十六进制文本无需解码。两种角色必须使用不同路径和独立密钥，相同或等效的 HMAC 密钥会被拒绝。请与[后端同步](CONTROL.md)密钥及流量账本分别存放。
 - 启停管理监听、切换操作 ID 要求、变更地址、增删只读角色或变更密钥文件路径均须重启。同路径替换密钥文件后，在本机发出 `SIGHUP`，或用**当前仍生效的管理员密钥**签名调用 `POST /api/v1/config/reload`。后台策略同步不会触发管理密钥轮换。
 - 一次本地重载会同时核对两个角色的密钥。新密钥不能与另一角色当前使用的密钥等效，也不能直接互换角色。任一文件无效或配置应用失败，两个角色都继续用原密钥。成功后旧密钥失效，本进程保留已用 nonce。重载响应 202 只表示配置源已发布，须核对实际应用结果，再用新密钥请求状态。
-- HTTP 在本机明文传输。HMAC 认证请求，响应未签名，双方流量都未加密。请限制主机及网络命名空间访问，不要用 Gateway、反向隧道或端口映射对外发布此监听。账号、用户、设备和会话标识属于敏感运维数据，避免记录完整响应、签名头及密钥。
+- HTTP 在本机明文传输。HMAC 认证请求，响应未签名，双方流量都未加密。请限制主机及网络命名空间访问，不要用网关、反向隧道或端口映射对外发布此监听。账号、用户、设备和会话标识属于敏感运维数据，避免记录完整响应、签名头及密钥。
 
 ## 请求签名
 
@@ -128,7 +128,7 @@ finally:
 | `tauedge_origin_` | `live`、`revision`、`site_version`、`cooldown` | 按 `tunnel` 标签报告租约有效性、最新快照、站点版本和失败冷却状态 |
 | `tauedge_origin_` | `pending`、`latency_seconds`、`load_percent`、`bandwidth_mbps` | 在途请求数、完整回源耗时的移动平均值、通告负载和配置带宽 |
 
-租约有效时仍可能没有空闲工作连接。VNet 由独立进程运行，链路和设备状态见[目录日志](NETWORKS.md#按在线设备更新路由)。
+租约有效时仍可能没有空闲工作连接。VNet 由独立进程运行，链路和设备状态见[目录日志](https://github.com/tauCloud/tauWAVE/blob/main/docs/NETWORKS.zh-CN.md#按在线设备更新路由)。
 
 `status.totals` 和指标统计当前进程纳入会话表的流量，重启会重置。上行指从用户到服务的有效载荷，下行方向相反。`stats/users` 只包含已映射账号，按计费周期、账号、设备、入口和用户区分。未指定周期时省略 `period`。若启用了流量账本，结果还包括恢复的历史记录和之前的计费周期。它是累计快照，不能将多次查询的结果相加。账户统计与进程总计的范围不同。
 
@@ -165,4 +165,4 @@ management audit operation=users.kick role=read_only status=403
 
 操作名限定为 `connections.delete`、`users.kick`、`config.reload` 或 `unknown`。角色为 `admin` 或 `read_only`。审计消息只包含操作名、角色及 HTTP 状态码，省略原始路径、身份、请求内容、签名和凭据。202 仅表示重载请求已接受。认证失败及 GET 请求不产生这类记录。
 
-每个监听最多并发处理 16 个连接，每连接一次请求。请求头上限 8 KiB，请求体上限 4 KiB。读取头部、处理请求和发送响应的超时设置均为 5 秒。响应带 `Cache-Control: no-store`。通过认证及授权后访问未知路径返回 404。回环验证使用独立 WAVE，运行 `python3 -I scripts/e2e_management.py /path/to/tauwave`。
+每个监听最多并发处理 16 个连接，每连接一次请求。请求头上限 8 KiB，请求体上限 4 KiB。读取头部、处理请求和发送响应的超时设置均为 5 秒。响应带 `Cache-Control: no-store`。通过认证及授权后访问未知路径返回 404。回环验证使用独立 tauWAVE，运行 `python3 -I scripts/e2e_management.py /path/to/tauwave`。

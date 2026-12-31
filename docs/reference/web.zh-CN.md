@@ -1,6 +1,6 @@
 # 网站与反向代理
 
-[参考手册](README.zh-CN.md) · [English](web.md) · [操作指南](../WEB.zh-CN.md) · [建站教程](../tutorial/01-site.zh-CN.md) · [TCP、UDP 与 TLS 透传](forwarding.zh-CN.md)
+[参考手册](README.zh-CN.md) · [English](web.md) · [操作指南](../WEB.zh-CN.md) · [本机试用](../tutorial/site.zh-CN.md) · [TCP、UDP 与 TLS 透传](forwarding.zh-CN.md)
 
 `reverse_proxy` 按每个 HTTP 请求的 **Host 和路径** 选择本地文件或源站。客户端和源站可以使用不同版本的 HTTP。例如，浏览器用 HTTPS 打开首页时，网关可以直接读取本地文件，再把页面发起的 `/api` 请求通过 HTTP/1.1 交给本机服务。发布站点、启用 HTTPS 和 HTTP/3、开启缓存等步骤见[操作指南](../WEB.zh-CN.md)。
 
@@ -109,8 +109,8 @@ routes = [
 
 在单条路由上设置 `origins` 即可读取独立 tauPORT 提供的签名目录。网关通过本机 HTTP/1.1 连接交接请求，出站必须为直连。即使复用客户端连接，网关仍会逐请求选择可用源站。已发出的请求失败后不会重放到另一候选源站。
 
-- `origins` 是包含 1–16 个表的数组。每项必填八个字符串。`tag` 在路由内唯一，`node` 表示 PORT 服务端，`peer` 表示发布端，各项的 `account` 与 `site` 必须一致。`target` 只能是 `127.0.0.1:端口` 或 `[::1]:端口`。各项使用不同的快照路径 `file`，快照和 `key_file` 都放在公开目录之外。可用候选先比较优先级数值（小者优先），再优先选择本地域，最后综合负载、在途请求、延迟和带宽。详见[签名目录配置](../DISTRIBUTION.md#签名目录与自动选源)。
-- **构建边界。** EDGE 默认版和启用 TIDE 的命令行版均未内嵌 tauPORT，都会拒绝旧路由字段 `tunnels`。签名目录使用 `origins`，固定交接地址使用 `target`。见[构建配置](../../xmake.lua)和[服务校验](../../gateway/runtime/edge/config/config.cpp)。
+- `origins` 是包含 1–16 个表的数组。每项必填八个字符串。`tag` 在路由内唯一，`node` 表示 tauPORT 服务端，`peer` 表示发布端，各项的 `account` 与 `site` 必须一致。`target` 只能是 `127.0.0.1:端口` 或 `[::1]:端口`。各项使用不同的快照路径 `file`，快照和 `key_file` 都放在公开目录之外。可用候选先比较优先级数值（小者优先），再优先选择本地域，最后综合负载、在途请求、延迟和带宽。详见[签名目录配置](../DISTRIBUTION.md#签名目录与自动选源)。
+- **构建边界。** tauEDGE 默认版和启用 tauTIDE 的命令行版均未内嵌 tauPORT，都会拒绝旧路由字段 `tunnels`。签名目录使用 `origins`，固定交接地址使用 `target`。见[构建配置](../../xmake.lua)和[服务校验](../../gateway/runtime/edge/config/config.cpp)。
 
 ## 缓存
 

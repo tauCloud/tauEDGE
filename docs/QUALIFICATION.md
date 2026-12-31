@@ -1,6 +1,6 @@
 # 发布前长测和压力测试
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档目录](README.zh-CN.md)
 
 **Release qualification**　Compare the commit, binary digest, profile and duration before combining samples. Five hosted segments use fresh processes. Only a continuous run can track a single gateway and watcher for 24 hours.
 
@@ -39,7 +39,7 @@ python3 -I -B scripts/soak_candidate.py bin build/continuous --profile failover 
 
 ### 同一候选的持续负载
 
-[Candidate endurance](../.github/workflows/candidate-soak.yml) 从同一 main 提交的两次成功 push 工作流取样，`ci` 填 CI 编号，`links` 填 Linux release qualification 编号。推送以 `benchmark: candidate` 开头的候选并完成短测后执行。流程不创建版本标签。三组分段及 HTTP 验收共用 CI 发布格式的默认网关，五段样本必须逐个匹配清单摘要。协议压测使用 Linux 验收的 TIDE 和 WAVE 程序，单独记录摘要。
+[Candidate endurance](../.github/workflows/candidate-soak.yml) 从同一 main 提交的两次成功 push 工作流取样，`ci` 填 CI 编号，`links` 填 Linux release qualification 编号。推送以 `benchmark: candidate` 开头的候选并完成短测后执行。流程不创建版本标签。三组分段及 HTTP 验收共用 CI 发布格式的默认网关，五段样本必须逐个匹配清单摘要。协议压测使用 Linux 验收的 tauTIDE 和 tauWAVE 程序，单独记录摘要。
 
 ```sh
 gh workflow run candidate-soak.yml --ref main -f ci="$CI_RUN" -f links="$LINK_RUN"
@@ -69,7 +69,7 @@ gh workflow run candidate-soak.yml --ref main -f ci="$CI_RUN" -f links="$LINK_RU
 
 [候选提交 a79b6cc 的 Linux 复测](https://github.com/tauCloud/tauEDGE/actions/runs/52382828921)和[独立样本校验](https://github.com/tauCloud/tauEDGE/actions/runs/52389239197)覆盖 75 组工况。450 次长流传输通过，21,401 次短请求均在 8 秒内完成。无主动丢包的四组链路收到 23,040/23,040 个 UDP 回显。双向各注入 2% 丢包时收到 5,719/5,760 个，缺失的 41 个均来自 Hysteria 2。两类工况的 RcvbufErrors 都为 0。此结果只覆盖该次链路测试。三进程 XTCP 退出由独立互通任务检查。
 
-另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.4.1 的 TIDE 网关与独立 WAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
+另起独立任务测 AnyTLS、VLESS、Vision、REALITY 和 Hysteria 2，使用 PACE 1.4.1 的 tauTIDE 网关与独立 tauWAVE。每种协议在干净回环、延迟、弱网、丢包和乱序环境中测试 1、8、32 并发，单方向每轮 16 MiB、3 轮。原始结果见 release-netem-协议-all 产物。Hysteria 2 按工况使用独立任务，产物名以工况结尾。所有任务都在独立网络命名空间中运行，包括单独测试干净回环时。核对各方向内核队列包数以及每个样本的传输校验。共享运行器的吞吐只能用于趋势排查。与[旧基线](benchmarks/gateway-m38.md)比较时要对齐环境、并发、传输大小和预热顺序。
 
 每个方向的 netem 包数上限按链路速率、单程延迟、抖动和额外 250 ms 的满包排队预算计算。原先的 4096 包队列在 8 Mbit/s 下可额外排队 6.14 秒，已观察到多个协议的握手超时。新旧队列结果分开比较。干净回环短探针超时仍为 8 秒。受损链路在 8 秒后继续计时至 60 秒，单列 probes_over_8s，保留实际延迟样本。连接提前断开、无响应、内容错误依然失败。
 
@@ -93,7 +93,7 @@ gh workflow run qualification.yml --ref main -f profile=snapshots
 
 Linux 托管运行器的混合测试将默认接收缓冲上限和默认大小至少设为 64 MiB，结束时恢复。每轮保存缺失序号与网络命名空间内 UDP 错误增量。干净回环任何丢包仍判失败。以前使用 8 MiB 缓冲的 32 并发样本中，内核记录了 91 次接收缓冲区溢出。新的缓冲仅用于临时托管运行器，结果应与系统默认值及旧版区分。
 
-[PACE 1.3.11](https://github.com/TabNahida/PACE/releases/tag/v1.3.11) 修复了 #90 的 BBRv1 带宽估计衰减，提供 #91 的流级 `drain_to`。TIDE 在已有自适应限额的路径上使用半窗口分块，按待确认字节预留下一块空间。无限额路径保持直接写入。此次未变更默认拥塞控制器。
+[PACE 1.3.11](https://github.com/TabNahida/PACE/releases/tag/v1.3.11) 修复了 #90 的 BBRv1 带宽估计衰减，提供 #91 的流级 `drain_to`。tauTIDE 在已有自适应限额的路径上使用半窗口分块，按待确认字节预留下一块空间。无限额路径保持直接写入。此次未变更默认拥塞控制器。
 
 PACE 1.3.10 后，Mac 模拟 160 ms RTT 和 100 Mbit/s、4 条 QUIC 连接、每方向 2 MiB 连跑 5 轮。直接启动 8 并发的上传中位数为 5.979 MiB/s，先跑单流再转 8 并发为 0.918 MiB/s。独立控制器测试复现 probe_bw 下的带宽估计衰减，已提交 [PACE #90](https://github.com/TabNahida/PACE/issues/90)。
 
@@ -106,7 +106,7 @@ python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hy
 
 本机干净回环混合测试使用 1、8、32 并发，每个方向每组 16 MiB、3 轮。1152 个 UDP 数据报全部返回。Linux 内核队列下的长流、短连接和 UDP 混合压力另行验收，不能从此处的短测推断。
 
-开发配方 `0.1.0-dev.8` 将长流分批写入。TIDE 在 RTT 至少 5 ms 且拥塞窗口小于 256 KiB 时，每条流按三倍拥塞窗口分批，最小 16 KiB。下一批开始前等待本流已写入的数据得到确认。客户端和服务端使用相同逻辑。对照时保留 10 秒出站连接超时，测试脚本不会重试已失败的短连接。本地 `bench_links.py --probes` 可并发发送短请求。
+开发配方 `0.1.0-dev.8` 将长流分批写入。tauTIDE 在 RTT 至少 5 ms 且拥塞窗口小于 256 KiB 时，每条流按三倍拥塞窗口分批，最小 16 KiB。下一批开始前等待本流已写入的数据得到确认。客户端和服务端使用相同逻辑。对照时保留 10 秒出站连接超时，测试脚本不会重试已失败的短连接。本地 `bench_links.py --probes` 可并发发送短请求。
 
 [本机对照样本](benchmarks/hysteria2-dev8-macos.jsonl)使用 8 MiB、每方向一轮、8 和 32 并发。两个方向均完成了弱网、2% 丢包和 160 ms RTT 的短请求与长流混合测试。32 并发弱网下载只采集到两次短请求，最长约 8.69 秒。该模拟器未限制等待队列，不能代替 Linux 内核测试。[PACE #91](https://github.com/TabNahida/PACE/issues/91) 跟踪共享连接的发送排队问题。
 
@@ -146,8 +146,8 @@ python3 -I -B scripts/bench_links.py --edge "$tide" --wave "$wave" --profiles hy
 Linux 混合负载在每轮每个方向保留首个成功探针的 `first_probe`。短连接失败时，`release-netem-reality-all/samples.jsonl` 的 `probe_error` 行包含工况、方向、轮次、探针序号和 `diagnostic`。首次预热失败标记为 `mode=warmup`。失败仍会终止该工况，不重试，不更改连接期限。
 
 - `probe` 记录驱动到本机网关的连接、发送、接收或校验阶段，本地端口、耗时和系统错误码。实际耗时用微秒，配置期限用毫秒。
-- `edge` 通过本次探针的端口关联 EDGE 会话，分别记录连接到对端的 TCP、TLS 握手和提交 VLESS 请求的耗时。未进入的阶段用 -1 表示。默认 10 秒出站期限覆盖 TCP 和 TLS。成功提交请求不保证后续转发成功。若驱动先超时，`pending` 只代表最后一次进度，耗时截至该阶段开始。失败时 `tcp_failure` 按会话号区分建连和转发错误。
-- 本机直连时，将 EDGE 的 `local_port` 对应到 WAVE 的 `peer_port`。端口 0 表示未知。WAVE 记录握手结果和请求或转发失败。缺少匹配日志不能证明对端未收到连接。日志只在本次探针的窗口内关联，找不到唯一会话时记录 `join` 状态。
+- `edge` 通过本次探针的端口关联 tauEDGE 会话，分别记录连接到对端的 TCP、TLS 握手和提交 VLESS 请求的耗时。未进入的阶段用 -1 表示。默认 10 秒出站期限覆盖 TCP 和 TLS。成功提交请求不保证后续转发成功。若驱动先超时，`pending` 只代表最后一次进度，耗时截至该阶段开始。失败时 `tcp_failure` 按会话号区分建连和转发错误。
+- 本机直连时，将 tauEDGE 的 `local_port` 对应到 tauWAVE 的 `peer_port`。端口 0 表示未知。tauWAVE 记录握手结果和请求或转发失败。缺少匹配日志不能证明对端未收到连接。日志只在本次探针的窗口内关联，找不到唯一会话时记录 `join` 状态。
 - Linux 的 `namespace_tcp` 是探针期间整个隔离网络内的计数增量，包括并发的长流。仅凭 `TCPAbortOnClose` 或探针收到的连接重置无法确定握手失败原因。
 
 两端的 debug 日志只在 REALITY 诊断时临时采集。样本只提取指定字段，不保留原始日志、密钥、用户标识或负载。可运行 `python3 -I -B scripts/e2e_reality_trace.py --edge /path/to/tauedge --wave /path/to/tauwave` 验证成功握手、TCP 拒连、TLS 超时及探针提前超时。
@@ -162,7 +162,7 @@ AnyTLS 在每个工作线程优先复用空闲的 TLS 连接，正在传输的�
 
 [首轮 Linux 基线](benchmarks/gateway-m38-linux.md)覆盖全部 75 组。高延迟下，VLESS、Vision 和 REALITY 新建 UDP 映射在出站握手完成前常常填满 32 包队列。现在每个监听器最多允许 32 个新会话在首次读取前借用缓冲，单会话临时上限为 64 包或 96 KiB。积压回落到常规上限或会话结束就归还名额。常规上限保持在 32 包或 64 KiB。
 
-Hysteria 2 的 1200 字节 UDP 载荷在部分路径上需要分片。TIDE 允许同一会话交错重组最多 16 个包，窗口保留 5 秒，最多 256 个分片槽和 65,535 字节待组装载荷。同一包内地址与分片数必须一致。已经需要分片的报文按 QUIC 最小路径 MTU 留足封装空间，避免排队期间路径回落使大分片无法发出。完整报文能放入当前帧时仍直接发送。
+Hysteria 2 的 1200 字节 UDP 载荷在部分路径上需要分片。tauTIDE 允许同一会话交错重组最多 16 个包，窗口保留 5 秒，最多 256 个分片槽和 65,535 字节待组装载荷。同一包内地址与分片数必须一致。已经需要分片的报文按 QUIC 最小路径 MTU 留足封装空间，避免排队期间路径回落使大分片无法发出。完整报文能放入当前帧时仍直接发送。
 
 [macOS 回环样本](benchmarks/udp-burst-dev11-macos.jsonl)使用开发配方 `0.1.0-dev.11`。每批用新 UDP 套接字，每 5 ms 发送一个 1200 字节报文，共 64 个。五种协议均测 160 ms RTT，Hysteria 2 额外测 60 ms RTT、30 Mbit/s、每向 5% 概率提前 30 ms 投递。每项四轮，合计收到 1536/1536 个回显。此处没有并行长流，内核混合负载另测。
 
@@ -183,4 +183,4 @@ macOS ARM64 Release 回环对照，基线 `4391c4a`，相同的 3 秒空闲轮�
 
 短测仅用于检查轮询等待，样本量不足以推断长尾或跨机房延迟。M39 长测按二进制摘要分开记录。
 
-以 `benchmark: candidate` 为提交标题前缀并命中 qualification 工作流路径时，CI 重新构建默认网关、可选协议网关与独立 WAVE，复测 75 组链路和虚拟机断电恢复，同时生成 Linux 与 Windows 的[网关归档清单](DEPLOY.md#候选构建核对)。不启动额外长测，不发布版本。
+以 `benchmark: candidate` 为提交标题前缀并命中 qualification 工作流路径时，CI 重新构建默认网关、可选协议网关与独立 tauWAVE，复测 75 组链路和虚拟机断电恢复，同时生成 Linux 与 Windows 的[网关归档清单](DEPLOY.md#候选构建核对)。不启动额外长测，不发布版本。

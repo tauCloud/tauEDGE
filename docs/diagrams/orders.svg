@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="396" viewBox="0 0 860 396" role="img" aria-labelledby="t d">
 <title id="t">One address, two requests</title>
-<desc id="d">EDGE answers the page request from disk. Only the lookup reaches the order service.</desc>
+<desc id="d">tauEDGE answers the page request from disk. Only the lookup reaches the order service.</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
   .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
@@ -22,7 +22,7 @@
 <rect x="20" y="16" width="170" height="56" rx="6" class="box"/>
 <text x="105.0" y="49.0" class="b m">Browser</text>
 <rect x="330" y="16" width="200" height="56" rx="6" class="box"/>
-<text x="430.0" y="39.0" class="b m">tauedge</text>
+<text x="430.0" y="39.0" class="b m">tauEDGE</text>
 <text x="430.0" y="59.0" class="s m">127.0.0.1:18080</text>
 <rect x="660" y="16" width="180" height="56" rx="6" class="new"/>
 <text x="750.0" y="39.0" class="b m">Order service</text>

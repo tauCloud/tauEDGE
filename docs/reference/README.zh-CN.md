@@ -1,8 +1,8 @@
 # tauEDGE 技术参考
 
-[English](README.md) · [教程](../tutorial/README.zh-CN.md) · [架构](../ARCHITECTURE.zh-CN.md) · [文档索引](../README.md)
+[English](README.md) · [架构](../ARCHITECTURE.zh-CN.md) · [文档目录](../README.zh-CN.md)
 
-这份手册对应当前仓库的网关程序。第一次接触时，先读 [EDGE 能做什么](../tutorial/README.zh-CN.md)。要查配置，可以从字段进入，也可以按下面的进程表找到对应的文件。
+这份手册对应当前仓库的网关程序。第一次接触时，先读 [tauEDGE 能做什么](../README.zh-CN.md)。要查配置，可以从字段进入，也可以按下面的进程表找到对应的文件。
 
 | 参考页 | 按字段或概念查找 |
 |---|---|
@@ -29,9 +29,9 @@
 | Program / 程序 | Configuration / 配置 |
 |---|---|
 | `tauedge run` | [shop.toml](../../examples/tutorial/shop.toml) · [gateway-pool.toml](../../examples/gateway-pool.toml) · [site-and-gateway.toml](../../examples/site-and-gateway.toml) |
-| `tauedge run` + TIDE | [AnyTLS](../../examples/gateway-anytls.toml) · [VLESS](../../examples/gateway-vless.toml) · [Hysteria 2](../../examples/gateway-hysteria2.toml) |
+| `tauedge run` + tauTIDE | [AnyTLS](../../examples/gateway-anytls.toml) · [VLESS](../../examples/gateway-vless.toml) · [Hysteria 2](../../examples/gateway-hysteria2.toml) |
 | `tauedge cluster serve / watch` | [center.toml + branch.toml](../CLUSTER.zh-CN.md#搭建单中心) |
-| `tauedge mesh serve / maintain` | [mesh.toml + adapter.toml](../MESH.zh-CN.md#连接一条-port-链路) |
+| `tauedge mesh serve / maintain` | [mesh.toml + adapter.toml](../MESH.zh-CN.md#连接一条-tauport-链路) |
 | `tauwave run` | [site-wave.toml](../../examples/site-wave.toml) · [account-routing.toml](../../examples/account-routing.toml) |
 | `tauport-server / tauport-client` | [Server](../../examples/tunnel-server.toml) · [Client](../../examples/tunnel-client.toml) |
 

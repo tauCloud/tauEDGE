@@ -1,22 +1,22 @@
 # TCP、UDP 与 TLS 透传
 
-[参考目录](README.zh-CN.md) · [English](forwarding.md) · [转发教程](../tutorial/03-forwarding.zh-CN.md) · [HTTP 与站点](web.zh-CN.md)
+[参考目录](README.zh-CN.md) · [English](forwarding.md) · [本机试用](../tutorial/forwarding.zh-CN.md) · [HTTP 与站点](web.zh-CN.md)
 
-[入口](#入口字段) · [后端池](#选择后端与健康检查) · [TLS](#tls-透传) · [路由](#出站路由) · [出站](#代理流量与出站) · [TIDE](#可选的-tide-客户端) · [连接](#连接管理) · [错误](#错误)
+[入口](#入口字段) · [后端池](#选择后端与健康检查) · [TLS](#tls-透传) · [路由](#出站路由) · [出站](#代理流量与出站) · [tauTIDE](#可选的-tautide-客户端) · [连接](#连接管理) · [错误](#错误)
 
 扫码器把数据报发到 `127.0.0.1:51821`，最后是哪个应用收到它？在 [gateway.toml](../../examples/gateway.toml) 里，沿这三步就能找到答案。
 
 | 要确定什么 | 查哪个字段 | 本例的结果 |
 | --- | --- | --- |
-| 客户端往哪里发 | `inbound.listen` | EDGE 在 UDP 51821 接收。 |
+| 客户端往哪里发 | `inbound.listen` | tauEDGE 在 UDP 51821 接收。 |
 | 哪个服务接收 | `inbound.target` 或 `inbound.upstream` | 目标是 `127.0.0.1:51820`。 |
-| 谁负责送达 | `route.rules` → `route.final` | 未声明出站，EDGE 直连本机回环地址。 |
+| 谁负责送达 | `route.rules` → `route.final` | 未声明出站，tauEDGE 直连本机回环地址。 |
 
-如果路由选中了 TIDE 客户端，EDGE 会先连 `outbound.server` 上的代理服务，再由对端访问**对端机器上**的 `127.0.0.1:51820`。排查端口不通时，先确认应用到底运行在哪台机器。
+如果路由选中了 tauTIDE 客户端，tauEDGE 会先连 `outbound.server` 上的代理服务，再由对端访问**对端机器上**的 `127.0.0.1:51820`。排查端口不通时，先确认应用到底运行在哪台机器。
 
 ## 入口字段
 
-下面是可直接运行的[本机转发配置](../../examples/gateway.toml)。需要看到回复时，按[教程](../tutorial/03-forwarding.zh-CN.md)启动测试应用。
+下面是可直接运行的[本机转发配置](../../examples/gateway.toml)。需要看到回复时，按[转发 TCP 和 UDP](../tutorial/forwarding.zh-CN.md)启动测试应用。
 
 ```toml
 [node]
@@ -79,7 +79,7 @@ upstream = "web"
 
 时长用整数加单位表示，例如 `"500ms"`、`"10s"`、`"1m30s"`、`"1h"`。表中最后三项都要求设置 `health_interval`。开启探测的池不能给 UDP 使用。配置中只要存在代理或 VPN 出站，就不能启用直连探测，即使它们走的是其他路由。
 
-成员初始都可用，只有探测会改变健康状态。连接成功仅表明 TCP 端口接受连接，无法判断 HTTP 响应或 TLS 证书是否正常。日志里的 `down` 和 `recovered` 表示状态变化。所有成员都不可用时，EDGE 关闭新来的 TCP 连接。
+成员初始都可用，只有探测会改变健康状态。连接成功仅表明 TCP 端口接受连接，无法判断 HTTP 响应或 TLS 证书是否正常。日志里的 `down` 和 `recovered` 表示状态变化。所有成员都不可用时，tauEDGE 关闭新来的 TCP 连接。
 
 **TCP 重试。** 两种策略都允许在建连被拒绝、被重置、主机或网络不可达、超时时，再试至多两个健康目标。每个候选目标都要重新匹配路由。策略拒绝后立即结束。开始转发数据后不会把这条流重放给其他后端。
 
@@ -100,12 +100,12 @@ routes = [
 ]
 ```
 
-1. EDGE 会在 **5 秒内**尝试读取 ClientHello，用其中可见的服务器名（SNI）查找表数组 `inbound.routes`。选后端的名字由客户端在握手中提供，和公网域名解析到了哪个 IP 无关。
+1. tauEDGE 会在 **5 秒内**尝试读取 ClientHello，用其中可见的服务器名（SNI）查找表数组 `inbound.routes`。选后端的名字由客户端在握手中提供，和公网域名解析到了哪个 IP 无关。
 2. 每条路由必须有 `host`（精确 DNS 名字符串）和 `target`（目标地址字符串）。匹配前把 ASCII 字母转小写，去掉一个结尾的点。每段长 1–63 个字符，只接受字母、数字和位于中间的连字符。全名最长 253 个字符。禁止 IP、端口、通配符和规范化后重复的名字。`path` 保持默认 `"/"`。
 3. ClientHello 合法但没有 SNI 或未命中时，使用入口级 `inbound.target` 兜底。没有兜底就关闭连接。握手格式错误、名字非法或超时都不会走兜底。入口至少提供一个兜底目标或一条路由。
-4. EDGE 把选好的目标、`tls` 协议标识和读到的 SNI 交给出站路由。策略允许后，原始握手记录会一起转发。示例中 18444 负责网站 TLS，18445 由独立的 WAVE 服务接收。
+4. tauEDGE 把选好的目标、`tls` 协议标识和读到的 SNI 交给出站路由。策略允许后，原始握手记录会一起转发。示例中 18444 负责网站 TLS，18445 由独立的 tauWAVE 服务接收。
 
-这里不能配置 `upstream`、`[inbound.tls]`、`handshake_timeout`、`sniff`、`sniff_timeout` 或 `sniff_override_destination`。HTTP 路径和请求头仍然加密。QUIC 走 UDP，需要另开入口。完整示例把 UDP 18443 转到 WAVE 的 18447，由 WAVE 区分 HTTP/3 与 Hysteria 2。
+这里不能配置 `upstream`、`[inbound.tls]`、`handshake_timeout`、`sniff`、`sniff_timeout` 或 `sniff_override_destination`。HTTP 路径和请求头仍然加密。QUIC 走 UDP，需要另开入口。完整示例把 UDP 18443 转到 tauWAVE 的 18447，由 tauWAVE 区分 HTTP/3 与 Hysteria 2。
 
 ## 出站路由
 
@@ -138,13 +138,13 @@ outbound = "local"
 
 ## 代理流量与出站
 
-| 现有需求 | EDGE 怎么配 | 谁认证代理会话 |
+| 现有需求 | tauEDGE 怎么配 | 谁认证代理会话 |
 | --- | --- | --- |
-| 客户端自己会说代理协议 | AnyTLS、VLESS 等 TCP 服务用 `tcp` 转发。Hysteria 2 等 UDP 服务用 `udp` 转发。其他协议也可以透传，前提是所需的各条连接和数据报都送到正确端点。 | 下游服务（例如 WAVE）认证，EDGE 原样转发。 |
+| 客户端自己会说代理协议 | AnyTLS、VLESS 等 TCP 服务用 `tcp` 转发。Hysteria 2 等 UDP 服务用 `udp` 转发。其他协议也可以透传，前提是所需的各条连接和数据报都送到正确端点。 | 下游服务（例如 tauWAVE）认证，tauEDGE 原样转发。 |
 | 多个 TLS 服务共享入口端口 | `tls_passthrough` 按可见的 SNI 精确匹配 | 被选中的 TLS 后端。 |
-| 普通客户端需要 EDGE 通过对端访问应用 | 入口用 `tcp` 或 `udp`，路由选中启用 TIDE 的 `[[outbound]]` | EDGE 作为代理客户端提供配置中的凭据，WAVE 或其他兼容对端负责验证。 |
+| 普通客户端需要 tauEDGE 通过对端访问应用 | 入口用 `tcp` 或 `udp`，路由选中启用 tauTIDE 的 `[[outbound]]` | tauEDGE 作为代理客户端提供配置中的凭据，tauWAVE 或其他兼容对端负责验证。 |
 
-例如转发 SOCKS 服务的 TCP 端口可以传递控制连接。如果协议另行协商了 UDP 中继地址，还需保证客户端能到达那个地址。两种 EDGE 构建都没有原生 SOCKS 或 HTTP 代理出站。`inbound.type` 也不接受 `mixed`、`socks`、`http`、`anytls`、`vless`、`hysteria2` 或 VPN 监听器。代理账号和服务端凭据在 WAVE 上配置。
+例如转发 SOCKS 服务的 TCP 端口可以传递控制连接。如果协议另行协商了 UDP 中继地址，还需保证客户端能到达那个地址。两种 tauEDGE 构建都没有原生 SOCKS 或 HTTP 代理出站。`inbound.type` 也不接受 `mixed`、`socks`、`http`、`anytls`、`vless`、`hysteria2` 或 VPN 监听器。代理账号和服务端凭据在 tauWAVE 上配置。
 
 ### 内置出站类型
 
@@ -162,15 +162,15 @@ outbound = "local"
 
 [URL 测速](../../gateway/runtime/edge/core/outbound/urltest.hpp)从拨号计到收到 HTTP 响应头，包含可选的 TLS 握手。单次探测期限 15 秒。出站组空闲 30 分钟后暂停探测。如果业务连接拨号失败，该成员的测量结果会被清除，影响后续选路。当前会话仍收到错误。
 
-`direct`、VPN 和 TIDE 客户端可设置 `connect_timeout`，正时长，默认 `"10s"`。直连和 VPN 出站还可以指定 `routing_mark`，非零 32 位无符号整数，用于 Linux 套接字标记。
+`direct`、VPN 和 tauTIDE 客户端可设置 `connect_timeout`，正时长，默认 `"10s"`。直连和 VPN 出站还可以指定 `routing_mark`，非零 32 位无符号整数，用于 Linux 套接字标记。
 
-### 可选的 TIDE 客户端
+### 可选的 tauTIDE 客户端
 
 用 `tauedge --features` 查看有无 `anytls-outbound`、`vless-tls-outbound` 或 `hysteria2-outbound`。先[准备可选组件源码](../COMPONENTS.md#部署组合)，再在 [Xmake 配置步骤](../tutorial/build.zh-CN.md)加 `--tide=y` 启用这三种客户端。它们都能承载 TCP 和 UDP。下表链接指向完整的本机示例，实际转发还需运行配置匹配的对端。
 
 | `type` 与完整示例 | 必填凭据 | 专属字段 |
 | --- | --- | --- |
-| [`anytls`](../../examples/gateway-anytls.toml) | 非空字符串 `password` | `idle_session_check_interval` 和 `idle_session_timeout` 默认都是 `"30s"`，配置值不超过 5 秒时 TIDE 也按 30 秒处理。`min_idle_session` 是非负整数，默认 0。它们管理可复用的代理会话。 |
+| [`anytls`](../../examples/gateway-anytls.toml) | 非空字符串 `password` | `idle_session_check_interval` 和 `idle_session_timeout` 默认都是 `"30s"`，配置值不超过 5 秒时 tauTIDE 也按 30 秒处理。`min_idle_session` 是非负整数，默认 0。它们管理可复用的代理会话。 |
 | [`vless`](../../examples/gateway-vless.toml) | `uuid` 字符串，标准格式或 32 位十六进制 | `flow` 默认空字符串，也可填 `"xtls-rprx-vision"`。UDP 的 `packet_encoding` 默认且只接受 `"xudp"`。 |
 | [`hysteria2`](../../examples/gateway-hysteria2.toml) | 非空字符串 `password` | 固定 UDP 端点。`congestion_control` 可选 `"cubic"`（默认）或 `"bbr"`。`up_mbps`、`down_mbps` 为非负整数，默认 0。`quic_connections` 范围 1–4，直连且未限速时默认 4。设置非零带宽或经其他出站转接时只允许 1 条。 |
 
@@ -243,4 +243,4 @@ tauedge check -c examples/gateway-pool.toml
 - [构建支持范围与地址解析](../../gateway/runtime/edge/config/config.cpp) · [转发校验](../../edge/config/gateway.cpp) · [出站字段](../../gateway/runtime/edge/config/routing.cpp)
 - [后端池生命周期](../../edge/node/gateway_upstreams.inc) · [选源和探测](../../edge/services/gateway/upstream.cpp) · [TLS 检查](../../edge/services/gateway/tls_passthrough.cpp) · [UDP 队列](../../edge/services/gateway/udp.cpp)
 - [路由](../../gateway/runtime/edge/route/router.cpp) · [重试条件](../../gateway/runtime/edge/core/relay.cpp) · [转发限制](../../gateway/runtime/edge/core/relay.hpp) · [出站创建](../../gateway/runtime/edge/node/pipeline.cpp) · [客户端与出站组](../../gateway/runtime/edge/core/outbound)
-- [故障切换与重载测试](../../edge/tests/gateway_tests.cpp) · [UDP 容量](../../edge/tests/gateway_capacity_tests.cpp) · [SNI 兜底](../../edge/tests/tls_passthrough_tests.cpp) · [网关功能范围](../../edge/tests/gateway_profile_tests.cpp) · [TIDE 和 WAVE 集成](../../scripts/e2e_gateway_tide.py)
+- [故障切换与重载测试](../../edge/tests/gateway_tests.cpp) · [UDP 容量](../../edge/tests/gateway_capacity_tests.cpp) · [SNI 兜底](../../edge/tests/tls_passthrough_tests.cpp) · [网关功能范围](../../edge/tests/gateway_profile_tests.cpp) · [tauTIDE 和 tauWAVE 集成](../../scripts/e2e_gateway_tide.py)

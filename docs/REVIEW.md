@@ -1,6 +1,6 @@
 # tauEDGE 实现审查 · 2026-12-12
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)
+[文档目录](README.zh-CN.md)
 
 **Implementation review**　This is a historical review of `82d4b99`. Consult [qualification results](QUALIFICATION.md) for later builds and the [release checklist](PLAN.md#发布前剩余检查) for remaining checks.
 
@@ -49,10 +49,10 @@
 - 参考实现的普通 Hysteria 2 UDP 和端口跳跃、普通 TLS Vision 已通过。升级 PACE 1.1.1 后，关闭 Chrome 模拟的官方客户端也能收到 UDP 回包。[PACE #59](https://github.com/TabNahida/PACE/issues/59) 已转为必过回归。
 - 账本只对已持久化的批次提供重试。后端仍需按节点与序号原子去重。进程崩溃可能丢失最近一次成功检查点后的新增用量。账期由启动配置显式推进。第 2 版归档只能恢复至持有对应收据的原账本，一次恢复后收据失效。它无法替代账本备份。迁移和账期限额见[控制面说明](CONTROL.md)。
 - [本机管理](MANAGEMENT.md)默认关闭。管理员密钥可以断开连接和请求重载。只读密钥能查看所有 GET 结果，包括账号、设备和会话标识。已认证的非 GET 操作记录角色、操作和状态码。回环 HTTP 响应是明文，应限制主机访问，避免通过其他监听器转发管理端口。同路径轮换需本地重载。管理员和只读角色不能交换密钥，进程内 nonce 缓存跨轮换保留。
-- [反向 TCP 和 UDP 隧道](TUNNEL.md)的服务端回环入口信任同机进程。隧道令牌认证内网客户端，访客权限需单独配置。UDP 来源端口重用可能使新流量进入尚未过期的映射，应用协议仍需认证会话。
-- [frp 兼容模式](FRP.md)每项服务独占 TLS 端点，固定回环目标。域名只用于核对注册，访客请求须配置 Gateway 的精确 Host 或 SNI 路由。已验证官方 0.71.0 与 0.72.1 的 v1 协议，覆盖独立 TLS 连接和 `tcp_mux = true` 的 yamux 复用。
-- Gateway 可以在不持有密钥的情况下转发加密 UDP。完整版的 [WireGuard 响应端](WIREGUARD.md)单独持有密钥，支持手动或自动分配双栈地址。可选离线租约清单保留现有分配，删除设备并刷新后会释放地址。子网路由要求显式授权。指定出口需双方互相授权，受信出口可从指定网段向该客户端发包。设备间转发不进入代理计量。配置 `egress_tag` 和 `node_routes` 可启用独立的用户态 TCP/UDP 出口，使用会话管理、代理分流与配额。热轮换密钥会清除受影响设备的握手、对端地址和旧会话，其他设备的回放窗保持不变。更改设备表或地址池须重启。
-- [IKEv2 和 ESP](IPSEC.md) 支持单端口 NAT-T 或可选初始握手端口、PSK、固定证书与 EAP-TLS。设备对必须显式互相指定、属于同一账号且内层主机地址同族。新握手成功后替换旧会话。双方均可发起 IKE 和 Child SA 换钥。支持 MOBIKE、主动 DPD 及可选 EAP-MSCHAPv2。更改证书或 EAP 密码需重启。原生系统客户端尚未验收。
+- [反向 TCP 和 UDP 隧道](https://github.com/tauCloud/tauPORT/blob/main/docs/TUNNEL.zh-CN.md)的服务端回环入口信任同机进程。隧道令牌认证内网客户端，访客权限需单独配置。UDP 来源端口重用可能使新流量进入尚未过期的映射，应用协议仍需认证会话。
+- [frp 兼容模式](https://github.com/tauCloud/tauPORT/blob/main/docs/FRP.zh-CN.md)每项服务独占 TLS 端点，固定回环目标。域名只用于核对注册，访客请求须配置网关的精确 Host 或 SNI 路由。已验证官方 0.71.0 与 0.72.1 的 v1 协议，覆盖独立 TLS 连接和 `tcp_mux = true` 的 yamux 复用。
+-网关可以在不持有密钥的情况下转发加密 UDP。完整版的 [WireGuard 响应端](https://github.com/tauCloud/tauWAVE/blob/main/docs/WIREGUARD.zh-CN.md)单独持有密钥，支持手动或自动分配双栈地址。可选离线租约清单保留现有分配，删除设备并刷新后会释放地址。子网路由要求显式授权。指定出口需双方互相授权，受信出口可从指定网段向该客户端发包。设备间转发不进入代理计量。配置 `egress_tag` 和 `node_routes` 可启用独立的用户态 TCP/UDP 出口，使用会话管理、代理分流与配额。热轮换密钥会清除受影响设备的握手、对端地址和旧会话，其他设备的回放窗保持不变。更改设备表或地址池须重启。
+- [IKEv2 和 ESP](https://github.com/tauCloud/tauWAVE/blob/main/docs/IPSEC.zh-CN.md) 支持单端口 NAT-T 或可选初始握手端口、PSK、固定证书与 EAP-TLS。设备对必须显式互相指定、属于同一账号且内层主机地址同族。新握手成功后替换旧会话。双方均可发起 IKE 和 Child SA 换钥。支持 MOBIKE、主动 DPD 及可选 EAP-MSCHAPv2。更改证书或 EAP 密码需重启。原生系统客户端尚未验收。
 
 ## 验证范围
 
@@ -60,7 +60,7 @@
 
 - [Linux 互通任务](https://github.com/tauCloud/tauEDGE/actions/runs/49342845586) 通过 39 项，macOS Release 通过 35 项。新增 REALITY 客户端对接 Xray、sing-box 与错误公钥拒绝。该轮 Linux 内核 WireGuard 双栈 TCP/UDP 出口和未授权设备拒绝通过，同一工作流中的 strongSwan 测试环境首次加载配置失败。改用挂载命名空间内的 `/etc/swanctl` 并安装加密插件后，[Linux Release](https://github.com/tauCloud/tauEDGE/actions/runs/49355462868) 的 strongSwan 发起方通过 PSK、NAT-T、ESP 安装、IKE SA 换钥和删除验证。
 - [Linux 内核 WireGuard 测试](https://github.com/tauCloud/tauEDGE/actions/runs/49352757289) 进一步验证了 IPv4 和 IPv6 下代理离线时不向目标直发 UDP。ASan/UBSan 插桩的 PACE 和本项目通过 VPN 单测 37 项、节点定向测试 31 项及 Go 的 WireGuard、IKEv2 互通。
-- [双栈脚本](../scripts/e2e_dual_stack.py) 通过 10 种 TCP/UDP 绑定策略。完整 Debug 29 组和精简 Gateway 5 组通过。[wireguard-go](../scripts/wireguard-interop/egress_test.go) 两轮竞态检测通过，含代理回程、密钥轮换、用量持久化和配额耗尽。
+- [双栈脚本](../scripts/e2e_dual_stack.py) 通过 10 种 TCP/UDP 绑定策略。完整 Debug 29 组和精简网关 5 组通过。[wireguard-go](../scripts/wireguard-interop/egress_test.go) 两轮竞态检测通过，含代理回程、密钥轮换、用量持久化和配额耗尽。
 - [strongSwan 六组互通](https://github.com/tauCloud/tauEDGE/actions/runs/49381365897)通过 PSK、证书、EAP-TLS 1.3、EAP-MSCHAPv2、ChaCha20-Poly1305 和 AES-CBC-SHA256 的内核 ESP 安装、换钥、重新认证与删除。PSK + AES-GCM 组还验证了节点主动换钥与角色互换。此次 frp 双向互通通过。Ubuntu 单元测试遇到 DNS 用例的同号端口冲突。修复后本地强制制造冲突连续 50 次通过，完整 Debug 29 组通过。
 - [独立 Go 发起方](../scripts/ikev2-interop/main.go) 通过 PSK、双向 ECDSA、EAP-TLS 1.3、端口切换、FQDN、配置载荷、跨地址族 ESP、IKE 和 Child SA 换钥。另验证 EAP-MSCHAPv2、主动换钥的角色反转、主动 DPD、COOKIE2 和 IPv4 到 IPv6 的路径迁移。错误签名、错误 MSK、其他设备的凭据和未经授权的源端口变更均被拒绝。此项不能代替原生 VPN 客户端验证。
 
@@ -79,7 +79,7 @@
 
 | 范围 | 验证方法与边界 |
 |---|---|
-| Gateway 与代理 | [核心测试](../edge/README.md#tests)覆盖 UDP 超限恢复、证书轮换与回滚、上游失败恢复、账号改绑、封禁与过期、跨线程限速及旧代际回收。[互通脚本](../scripts/interop.sh)使用 sing-box、Xray 和官方 Hysteria 对端，执行项必须通过，按本机工具能力记录跳过项 |
+|网关与代理 | [核心测试](../edge/README.md#tests)覆盖 UDP 超限恢复、证书轮换与回滚、上游失败恢复、账号改绑、封禁与过期、跨线程限速及旧代际回收。[互通脚本](../scripts/interop.sh)使用 sing-box、Xray 和官方 Hysteria 对端，执行项必须通过，按本机工具能力记录跳过项 |
 | 后端与账本 | [回环脚本](../scripts/e2e_backend.py)在后端提交但未返回确认时结束临时节点，重启后验证相同序号和内容重发、去重、确认落盘与再次离线启动。[账本单测](../edge/tests/backend_ledger_tests.cpp)覆盖跨账期重试、损坏、锁、容量预警和写入失败。[离线归档](../scripts/e2e_archive.py)另验证文件独占、当前账期保护、只读预检、一次性恢复、篡改拒绝和重启后数据。POSIX 子进程用文件大小上限触发实际短写，确认原账本和收据仍可用。Linux CI 在独立挂载命名空间使用 1 MiB tmpfs，分别在归档前、恢复时和归档已发布但账本未更新时触发 ENOSPC，检查临时文件清理、收据一致性与重试。未模拟断电 |
 | 本机管理 | [管理脚本](../scripts/e2e_management.py)覆盖签名、只读权限、非 GET 审计、同路径密钥轮换与失败回退、跨角色防重放、操作 ID 换签重投、并发删除、重启与撤权后的旧指令拒绝、连接与设备取消、账期筛选、分页、指标和重载。接口定义见[本机管理契约](../api/management.yaml)，与[后端同步契约](../api/openapi.yaml)分开维护 |
 | 隧道 | [多进程回环脚本](../scripts/e2e_tunnel.py)比对并发 TCP 字节流，验证半关闭、UDP 独立来源映射、数据报边界、共享端点注册和跨标签拒绝、frp 令牌轮换与重连。[官方 frp 互通](../scripts/e2e_frp.py)在 0.71.0 和 0.72.1 上各验证 45 项，包括四类代理、复用流取消与重用、慢读背压隔离、共享连接中断后重新注册及负例。两版本另用 Release 构建通过了 95 秒空闲保活 |
@@ -98,7 +98,7 @@
 
 三轮 IPv4 对照每轮重载 20 次，等待 63 秒回收。满载时三次 RSS 采样从优化前的 165–172 MiB 降到 69–74 MiB。每轮占用的文件描述符都从 1,039 个回到启动时的 15 个，随后接受新来源。分配器可能保留空闲页，RSS 不保证立即回到启动值。结果限于 macOS arm64 的小报文负载，不能推算其他系统或大包负载的内存上限。
 
-本次在 macOS 观察到一次 UDP 轮询测试收到正确内容但源端口错误。用独立的系统套接字复现了双栈通配地址自动选中已有 IPv4 回环端口、回包直达客户端的情形。固定 IPv4 目标改用 IPv4 套接字，其他 Darwin 出站先从 IPv4 获取候选端口，再显式绑定双栈套接字并有限重试。新增[回归测试](../edge/tests/direct_outbound_tests.cpp)同时保留 IPv4 和 IPv6 各 64 个客户端端口，核对 1,025 次出站绑定。Gateway 轮询用例连续 100 次通过。另一次 AnyTLS UDP 超时未确认同源，修复后对应节点用例连续 30 次通过。
+本次在 macOS 观察到一次 UDP 轮询测试收到正确内容但源端口错误。用独立的系统套接字复现了双栈通配地址自动选中已有 IPv4 回环端口、回包直达客户端的情形。固定 IPv4 目标改用 IPv4 套接字，其他 Darwin 出站先从 IPv4 获取候选端口，再显式绑定双栈套接字并有限重试。新增[回归测试](../edge/tests/direct_outbound_tests.cpp)同时保留 IPv4 和 IPv6 各 64 个客户端端口，核对 1,025 次出站绑定。网关轮询用例连续 100 次通过。另一次 AnyTLS UDP 超时未确认同源，修复后对应节点用例连续 30 次通过。
 
 在容量测试与互通矩阵同时运行时，Xray 的两个双栈 UDP 端口与容量测试的 IPv4 客户端端口完全重合，VLESS 的两种 UDP 编码均超时。另有一次 Hysteria 客户端连接超时，未确认同源。分开运行后互通 32 项全部通过。容量脚本在 macOS 改用 IPv6 回环客户端与 IPv4 后端，保留来源、内容和容量断言。
 

@@ -1,55 +1,63 @@
-# 一次请求如何经过 tauEDGE
+# 架构
 
-[English](ARCHITECTURE.md) · [动手教程](tutorial/README.zh-CN.md) · [技术参考](reference/README.zh-CN.md) · [文档索引](README.md)
+[English](ARCHITECTURE.md) · [文档目录](README.zh-CN.md) · [配置参考](reference/README.zh-CN.md)
 
-先回答两个问题。客户端连接哪里？这一步由哪个进程持有证书或认证凭据？由此就能判断应该在哪个程序中配置监听、路由和访问策略。
+![tauEDGE 的入口、路由和出站，以及可选的 mesh、tauPORT、tauWAVE 和配置集群](diagrams/architecture.zh-CN.svg)
 
-![默认网关与可选服务的进程关系](diagrams/architecture.zh-CN.svg)
+## 请求经过哪里
 
-## 1. 路由规则需要读取什么信息
+1. **入口**接收连接。每个 `[[inbound]]` 是一个监听器，`type` 决定网关能读到多少内容。
+2. **路由**决定去处。能读到 HTTP 就按域名和路径选，只能读到 TLS 握手就按 SNI 选，其余按监听器的固定目标转发。
+3. **出站**建立到后端的连接：直连、从上游池里选一个健康的，或者经 tauTIDE 走代理协议。
 
-| 入口 | 网关可以使用的信息 | 加密连接在哪一端终止 | 示例 |
+访客到网关、网关到后端是两条独立的连接，协议和证书可以不同。
+
+| 入口 `type` | 网关能读到 | TLS 在哪里解密 | 示例 |
 |---|---|---|---|
-| `tcp` | 固定目标或上游池 | 如果流量已加密，目标服务负责解密 | [轮询选源](../examples/gateway-pool.toml) |
-| `udp` | 数据报与转发状态 | 具体协议的密钥由端点持有 | [UDP 转发](../examples/gateway.toml) |
-| `tls_passthrough` | TLS ClientHello 中可见的主机名 | 被选中的后端 | [19443 上的 SNI 分流](../examples/gateway-web.toml) |
-| `reverse_proxy` | HTTP 主机、路径、请求头和协议 | HTTPS 在 EDGE 终止，回源段另行配置 | [站点与 API](../examples/gateway-site.toml) |
+| `reverse_proxy` | 域名、路径、请求头 | tauEDGE，到后端可以另行加密 | [网站和 API](../examples/gateway-site.toml) |
+| `tls_passthrough` | TLS 握手里的域名 | 后端 | [SNI 分流](../examples/gateway-web.toml) |
+| `tcp` | 不读取 | 后端 | [轮询上游池](../examples/gateway-pool.toml) |
+| `udp` | 不读取 | 后端 | [UDP 转发](../examples/gateway.toml) |
 
-把 `/api` 发往特定后端时，EDGE 需要能读取 HTTP。证书留在后端时，可以按 SNI 共用 TCP 端口，前提是客户端发送匹配的主机名。原生 gRPC 的两段连接都需要 HTTP/2。见 [WebSocket 和 gRPC 示例](../examples/gateway-web.toml)。
+所以要按 `/api` 转发，证书就得放在 tauEDGE 上。证书必须留在后端时，只能按域名分流。
 
-## 2. 区分请求与连接
+![一个网站同时使用 TCP 和 UDP 监听器](diagrams/request.zh-CN.svg)
 
-![一个站点同时使用 TCP 和 UDP 入口](diagrams/request.zh-CN.svg)
+HTTP/3 走 UDP，因此一个完整的网站有两个监听器，各带一份路由。一个 UDP 端口上的 QUIC 只能由一个进程处理：平时是 tauEDGE，和 Hysteria 2 [共用端口](tutorial/shared-port.zh-CN.md)时是 tauWAVE。
 
-[第二课](tutorial/02-api.zh-CN.md)里，访客连接 18443。网关可以直接读文件，也可以另建连接访问 8080。源站无需持有访客侧证书。首页成功只验证了到网关这一段。排查 API 时，先直连源站，再让相同路径经过 EDGE。
+## 怎样到达后端
 
-**与 Hysteria 2 共享 UDP。** [共享站点示例](../examples/site-and-gateway.toml)把 UDP 18443 转给 18447 上的 [WAVE](../examples/site-wave.toml)。WAVE 负责 QUIC，公共网站流量经回环 18446 交回 EDGE。独立站点教程则由 EDGE 直接处理 HTTP/3。一个 UDP 监听地址只交给一个进程。
+| 后端在哪里 | 做法 |
+|---|---|
+| 网关能直接连上 | 写 `target` 或上游池。跨机器时用 [HTTPS 或双向 TLS](DISTRIBUTION.md#节点直连) |
+| 另一个 tauEDGE 节点 | 用 [mesh](MESH.zh-CN.md) 按服务授权 |
+| 内网主机，只能向外连接 | 用 [tauPORT](INTEGRATIONS.zh-CN.md#tauport) 建反向隧道 |
+| 要先通过代理协议 | 启用 [tauTIDE](INTEGRATIONS.zh-CN.md#tautide) 出站 |
 
-## 3. 选择回源方式
+能连上不等于有权限。[节点授权](NODE_ACCESS.md)说明怎样限定一个节点能读哪些路径。
 
-网关能主动访问源站时，先用固定目标。跨机器的 HTTP 回源可使用 [HTTPS 或双向 TLS](DISTRIBUTION.md#节点直连)，并明确[每条路由允许哪些节点读取](NODE_ACCESS.md)。身份和权限都要验证。源站只能主动拨出时，加入 PORT。
+## 配置从哪里来
 
-![隧道客户端主动拨入 18443，访客请求经网关转入内网 8080。](diagrams/tunnel.zh-CN.svg)
+`tauedge run` 只读本机的 TOML 文件，文件变化时自动重载。新配置有问题时，继续使用旧的。
 
-内网客户端主动建立认证连接，后续业务请求沿链路进入内网服务。每个进程读取自己的配置。参见 [TCP 本机演示](TUNNEL.md#本机演示-tcp)和[一个源站两个站点](../examples/distribution/)。对接官方 frpc 或 frps 时使用 [frp 模式](FRP.md)。
-
-## 4. 区分配置发布与服务发现
+管理多台网关时，另外运行配置集群：
 
 ![中心、同步代理和网关之间的发布与回执路径](diagrams/cluster.zh-CN.svg)
 
-`tauedge run` 读取本地 TOML。需要协调发布时，另外启动 `tauedge cluster serve` 和 `tauedge cluster watch`。分节点通过双向 TLS 轮询一个、三个或五个中心，核对主中心与多数派后安装完整快照。网关另行确认已应用。[运行发布演练](tutorial/05-cluster.zh-CN.md)。
+- `tauedge cluster serve` 是配置中心，可以有一个、三个或五个。
+- `tauedge cluster watch` 和网关在同一台机器上，用双向 TLS 询问中心。多数中心答复一致后，才安装完整的配置文件。
+- 网关应用后写下标记，由 watch 报告给中心。所以中心能区分“文件已到”和“已经生效”。
 
-`tauedge mesh serve` 处理租约发现、委托对象读取和授权节点间的流量转发。能拉取自身配置的节点不会自动获得读取其他站点对象的权限。[节点分发授权](MESH.zh-CN.md)需要单独配置。只使用固定目标时可以省去分发进程和配置中心。
+中心全部离线时，网关照常使用手上的配置。集群只管配置，不代表节点之间可以互相访问，后者由 mesh 单独授权。
 
-## 5. 找到负责这项变更的组件
+## 代码在哪里
 
-| 变更 | 负责组件与入口 |
+| 要改的内容 | 位置 |
 |---|---|
-| 监听、路由、网关生命周期 | [网关源码](../edge/services/gateway/) · [运行时](../gateway/README.md) · [命令行](../apps/tauedge/) |
-| 出站客户端协议 | 通过 `--tide=y` 链接 [tauTIDE](https://github.com/tauCloud/tauTIDE)。[示例](COMPONENTS.md#部署组合)包含 AnyTLS、VLESS 和 Hysteria 2。 |
-| 代理认证、VPN 端点、设备注册 | [tauWAVE](https://github.com/tauCloud/tauWAVE) · [账号路由](../examples/account-routing.toml) |
-| 反向隧道注册与客户端 | [tauPORT](https://github.com/tauCloud/tauPORT) · [隧道示例](../examples/tunnel-client.toml) |
-| 移动端 TUN 集成 | [嵌入式接口](../apps/libtauedge/) · [SDK 构建](COMPONENTS.md#部署组合) |
-| 本机管理与后端用量 | [管理 API](../api/management.yaml) · [后端 API](../api/openapi.yaml)。同一条流量跨两个进程时选一个计量位置。 |
+| 监听、路由、重载 | [edge/services/gateway](../edge/services/gateway/) · [gateway](../gateway/README.md) |
+| 命令行、集群、mesh | [apps/tauedge](../apps/tauedge/) |
+| 移动端 SDK | [apps/libtauedge](../apps/libtauedge/) |
+| 管理和后端接口 | [management.yaml](../api/management.yaml) · [openapi.yaml](../api/openapi.yaml) |
+| 代理协议、隧道、用户接入 | [tauTIDE](https://github.com/tauCloud/tauTIDE) · [tauPORT](https://github.com/tauCloud/tauPORT) · [tauWAVE](https://github.com/tauCloud/tauWAVE) |
 
-[组件锁](../deps/components.lock)固定可选源码。修改应提交到所属仓库。`deps/src` 是构建时生成的目录，重新准备组件时会更新。参见[构建和迁移](COMPONENTS.md)。
+`deps/src` 是构建时生成的，不要在里面改代码。各组件的版本由[锁文件](../deps/components.lock)固定，见[构建组合](COMPONENTS.md)。

@@ -1,6 +1,6 @@
 # 原生配置集群
 
-[技术参考](README.zh-CN.md) · [English](cluster.md) · [本机演练](../tutorial/05-cluster.zh-CN.md)
+[技术参考](README.zh-CN.md) · [English](cluster.md) · [本机试用](../tutorial/cluster.zh-CN.md)
 
 本页列出 `tauedge cluster` 的命令、字段、状态和判定规则。搭建中心、发布变更、分批上线和换钥的步骤见[部署与运维指南](../CLUSTER.zh-CN.md)。
 
@@ -81,7 +81,7 @@
 |---|---|---|
 | `type` | 字符串，必填 | `wireguard`、`ipsec`、`anytls`、`vless` 或 `hysteria2`。 |
 | `bind_interface` | 字符串，空 | Linux 系统 VPN 必填，除 `type` 外只填这一项。各中心的 `host` 都填数字 IP，接口为已存在的 WireGuard 或 XFRM 接口。拨号时检查接口。 |
-| `host`、`server_name` | 字符串，空 | 三种 TIDE 中继必填中继地址及外层 TLS 名称。需要以 `--tide=y` 构建，省略 `bind_interface`。 |
+| `host`、`server_name` | 字符串，空 | 三种 tauTIDE 中继必填中继地址及外层 TLS 名称。需要以 `--tide=y` 构建，省略 `bind_interface`。 |
 | `port` | uint16，`0` | 中继必填，1–65535。 |
 | `secret_file` | 路径，空 | 中继必填。AnyTLS 和 Hysteria 2 使用密码，VLESS 使用 UUID。去掉末尾 CR/LF 后须有 1–1024 字节。 |
 | `ca` | 路径，空 | 常规 TLS 中继必填外层 CA。REALITY 省略此项。顶层 `ca` 始终必填。 |

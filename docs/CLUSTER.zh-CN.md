@@ -1,6 +1,6 @@
 # 部署和运维配置集群
 
-[English](CLUSTER.md) · [文档索引](README.md) · [本机演练](tutorial/05-cluster.zh-CN.md) · [字段、状态与排错](reference/cluster.zh-CN.md)
+[English](CLUSTER.md) · [文档目录](README.zh-CN.md) · [本机试用](tutorial/cluster.zh-CN.md) · [字段、状态与排错](reference/cluster.zh-CN.md)
 
 本页按操作顺序介绍怎样搭建配置中心、发布变更、分批上线和换钥。字段默认值、`status` 输出、选举时序和报错含义统一放在[技术参考](reference/cluster.zh-CN.md)。
 
@@ -8,7 +8,7 @@
 
 ![分节点与中心核对版本，网关应用后由同步代理发送回执](diagrams/cluster.zh-CN.svg)
 
-默认构建的 `tauedge` 就能承担全部角色。中心运行 `cluster serve`。分节点运行 `cluster watch` 和 `run` 两个独立进程，只需主动向外连接。这里下发的是 EDGE 网关配置，PORT 和 WAVE 仍各自管理自己的文件。
+默认构建的 `tauedge` 就能承担全部角色。中心运行 `cluster serve`。分节点运行 `cluster watch` 和 `run` 两个独立进程，只需主动向外连接。这里下发的是 tauEDGE 网关配置，tauPORT 和 tauWAVE 仍各自管理自己的文件。
 
 ## 搭建单中心
 

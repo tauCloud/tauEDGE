@@ -1,23 +1,30 @@
-# Set up a local gateway
+# Get the program
 
-[简体中文](build.zh-CN.md) · [Tutorial](README.md)
+[简体中文](build.zh-CN.md) · [Documentation](../README.md)
 
-## Prepare a terminal
-
-Use Linux or macOS with a POSIX shell, Git, curl and Python 3.10 or newer. Lessons 4 and 5 also use the OpenSSL command line, and lesson 4 needs tauWAVE. Python only runs the sample applications. Start every terminal at the root of the same checkout.
+The examples run on Linux and macOS with Git, curl and Python 3.10 or newer. Python is only used for the sample backends. Get the repository first:
 
 ```sh
 git clone https://github.com/tauCloud/tauEDGE.git
 cd tauEDGE
 ```
 
-The lessons use `EDGE` for the path to the gateway. It only applies to the current terminal, so set it in each terminal that runs `"$EDGE"`.
+The documentation uses `EDGE` for the path to the gateway. Set it in every terminal that runs `"$EDGE"`.
 
-**Already have a gateway?** Run `EDGE=$(command -v tauedge)` or set `EDGE` to the absolute path of your executable. Check `"$EDGE" --features` for `tauedge gateway` and skip to [lesson 1](01-site.md).
+## Use a release
 
-## Build a gateway from source
+Download a build from [Releases](https://github.com/tauCloud/tauEDGE/releases), [verify and install it](../DEPLOY.md), then run:
 
-Install Xmake 3 or newer and a C++23 toolchain. The following commands use the registry revision recorded in [the component lock](../../deps/components.lock), as CI does. Run them once in a fresh checkout without a `TAUCLOUD_LOCAL` override.
+```sh
+EDGE=$(command -v tauedge)
+"$EDGE" --features
+```
+
+If the output includes `tauedge gateway`, go ahead and [publish a site](site.md).
+
+## Build from source
+
+You need Xmake 3 or newer and a C++23 compiler. Like CI, these commands use the dependency versions in [the lock file](../../deps/components.lock). Run them once in a fresh checkout.
 
 ```sh
 registry=$(python3 -c 'import json; print(json.load(open("deps/components.lock"))["tauRepo"])')
@@ -30,8 +37,8 @@ EDGE=$(find "$PWD/build-gateway" -type f -name tauedge -print -quit)
 "$EDGE" --features
 ```
 
-Keep terminal A open. The shell variable `EDGE` points to your executable in the gateway examples. If you reopen the shell, repeat the last two lines. When switching commits, check out the corresponding registry revision before reconfiguring. Reuse an existing `build/registry` checkout by skipping the clone line.
+In a new terminal, run the last two lines again. After switching to another commit, move `build/registry` to the matching version before you reconfigure.
 
-If a build tries to clone a missing PACE branch, check `git -C build/registry rev-parse HEAD` against the lock and make sure `TAUCLOUD_REGISTRY` is exported in this shell. See [build profiles](../COMPONENTS.md) for optional outbound protocols.
+If PACE cannot be found, check two things: `git -C build/registry rev-parse HEAD` matches the lock file, and this terminal exports `TAUCLOUD_REGISTRY` and does not set `TAUCLOUD_LOCAL`.
 
-[Serve the order page →](01-site.md)
+For AnyTLS, VLESS or Hysteria 2 outbounds, see [build profiles](../COMPONENTS.md).

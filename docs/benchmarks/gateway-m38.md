@@ -22,7 +22,7 @@
 
 ### macOS 协议混合回环
 
-Apple M6，Release。独立 EDGE 和 WAVE，1 和 8 并发，每方向 8 MiB，一轮，共收到 1152/1152 个 UDP 应答。短探针和小文件会影响吞吐。下面的 8 并发样本仅验证测试路径，不与 [M37 的 128 MiB 基线](gateway-m37.md) 直接比较。
+Apple M6，Release。独立 tauEDGE 和 tauWAVE，1 和 8 并发，每方向 8 MiB，一轮，共收到 1152/1152 个 UDP 应答。短探针和小文件会影响吞吐。下面的 8 并发样本仅验证测试路径，不与 [M37 的 128 MiB 基线](gateway-m37.md) 直接比较。
 
 | 路径 | 下载 MiB/s | 上传 MiB/s |
 | --- | ---: | ---: |

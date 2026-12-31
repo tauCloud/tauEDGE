@@ -1,6 +1,6 @@
 # Deploy and operate a configuration cluster
 
-[简体中文](CLUSTER.zh-CN.md) · [Documentation](README.md) · [Local lab](tutorial/05-cluster.md) · [Fields, status and troubleshooting](reference/cluster.md)
+[简体中文](CLUSTER.zh-CN.md) · [Documentation](README.md) · [Try it locally](tutorial/cluster.md) · [Fields, status and troubleshooting](reference/cluster.md)
 
 This guide covers setting up centers, publishing a change, staging a rollout and rotating keys. Field defaults, `status` output, election timing and error messages live in the [technical reference](reference/cluster.md).
 
@@ -8,7 +8,7 @@ This guide covers setting up centers, publishing a change, staging a rollout and
 
 ![The branch checks versions with the centers. After the gateway applies a file, the watcher reports a receipt.](diagrams/cluster.svg)
 
-The default `tauedge` build covers every role. A center runs `cluster serve`. A branch runs `cluster watch` and `run` as separate processes and only needs outbound connections. The cluster delivers EDGE gateway configuration. PORT and WAVE keep managing their own files.
+The default `tauedge` build covers every role. A center runs `cluster serve`. A branch runs `cluster watch` and `run` as separate processes and only needs outbound connections. The cluster delivers tauEDGE gateway configuration. tauPORT and tauWAVE keep managing their own files.
 
 ## Set up one center
 

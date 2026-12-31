@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="452" viewBox="0 0 860 452" role="img" aria-labelledby="t d">
-<title id="t">网关与其他进程的连接关系</title>
-<desc id="d">网关可直接访问文件和服务。mesh、PORT 和 WAVE 是请求路径上的可选进程，集群同步代理只负责写入配置。</desc>
+<title id="t">tauEDGE 架构</title>
+<desc id="d">客户端通过 HTTP、TLS、TCP 或 UDP 访问网关。网关选择路由后直接连接后端，或经由 mesh、tauPORT、tauWAVE 到达其他位置。集群同步代理可以写入网关配置。</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
   .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
@@ -19,47 +19,73 @@
 <marker id="r" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ar"/></marker>
 </defs>
 <rect width="860" height="452" class="bg"/>
-<rect x="16" y="136" width="112" height="60" rx="6" class="box"/>
-<text x="72.0" y="171.0" class="b m">客户端</text>
-<rect x="196" y="24" width="150" height="290" rx="6" class="box"/>
-<text x="271" y="160" class="b m">tauedge run</text>
-<text x="271" y="182" class="s m">网关</text>
-<path d="M128 166H189" class="" marker-end="url(#i)"/>
-<text x="160" y="156" class="halo m s">TCP</text>
-<text x="160" y="186" class="halo m s">UDP</text>
-<path d="M346 49H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="24" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="54" class="m">本机文件</text>
-<path d="M346 109H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="84" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="114" class="m">网关能直接访问的服务</text>
-<path d="M346 169H407" class="" marker-end="url(#i)"/>
-<rect x="414" y="144" width="136" height="50" rx="6" class="box opt"/>
-<text x="482" y="174" class="b m">tauedge mesh</text>
-<path d="M550 169H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="144" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="174" class="m">另一个节点上的服务</text>
-<path d="M346 229H407" class="" marker-end="url(#i)"/>
-<rect x="414" y="204" width="136" height="50" rx="6" class="box opt"/>
-<text x="482" y="234" class="b m">tauPORT</text>
-<path d="M550 229H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="204" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="234" class="m">只能向外连接的内网主机</text>
-<path d="M346 289H407" class="" marker-end="url(#i)"/>
-<rect x="414" y="264" width="136" height="50" rx="6" class="box opt"/>
-<text x="482" y="294" class="b m">tauWAVE</text>
-<path d="M550 289H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="264" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="294" class="m">代理和 VPN 接入</text>
-<rect x="16" y="372" width="146" height="56" rx="6" class="box opt"/>
-<text x="89.0" y="395.0" class="b m">cluster serve</text>
-<text x="89.0" y="415.0" class="s m">配置中心</text>
-<rect x="196" y="372" width="150" height="56" rx="6" class="box opt"/>
-<text x="271.0" y="395.0" class="b m">cluster watch</text>
-<text x="271.0" y="415.0" class="s m">与网关同机</text>
-<path d="M162 400H189" class="" marker-end="url(#i)"/>
-<path d="M271 372V321" class="" marker-end="url(#i)"/>
-<text x="284" y="350" class="halo s">写入网关 TOML</text>
-<rect x="414" y="386" width="28" height="28" rx="4" class="box opt"/>
-<text x="454" y="405" class="s">按需启动的独立进程</text>
+<rect x="10" y="136" width="88" height="60" rx="6" class="box"/>
+<text x="54.0" y="171.0" class="b m">客户端</text>
+<path d="M98 166H133" class="" marker-end="url(#i)"/>
+<rect x="140" y="16" width="400" height="300" rx="10" class="zone"/>
+<text x="154" y="40" class="b">tauEDGE</text>
+<text x="526" y="40" class="s e">网关进程</text>
+<text x="213.0" y="68" class="b m">入口</text>
+<rect x="154" y="82" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="109" class="m">HTTP/1.1 · 2</text>
+<rect x="154" y="138" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="165" class="m">HTTP/3</text>
+<rect x="154" y="194" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="221" class="m">TLS (SNI)</text>
+<rect x="154" y="250" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="277" class="m">TCP · UDP</text>
+<text x="347.0" y="68" class="b m">路由</text>
+<rect x="286" y="82" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="109" class="m">域名 · 路径</text>
+<rect x="286" y="138" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="165" class="m">静态文件</text>
+<rect x="286" y="194" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="221" class="m">缓存</text>
+<rect x="286" y="250" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="277" class="m">策略 · DNS</text>
+<text x="474.0" y="68" class="b m">出站</text>
+<rect x="422" y="82" width="104" height="44" rx="6" class="box"/>
+<text x="474.0" y="109" class="m">直连</text>
+<rect x="422" y="138" width="104" height="44" rx="6" class="box"/>
+<text x="474.0" y="165" class="m">上游池</text>
+<rect x="422" y="194" width="104" height="44" rx="6" class="box opt"/>
+<text x="474.0" y="221" class="m">tauTIDE</text>
+<text x="279" y="68" class="s m">→</text>
+<text x="415" y="68" class="s m">→</text>
+<path d="M540 44H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="16" width="270" height="56" rx="6" class="box"/>
+<text x="715" y="49" class="m">网站、API、TCP 和 UDP 服务</text>
+<path d="M540 126H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="98" width="104" height="56" rx="6" class="box opt"/>
+<text x="632.0" y="131.0" class="b m">mesh</text>
+<path d="M684 126H709" class="" marker-end="url(#i)"/>
+<rect x="716" y="98" width="134" height="56" rx="6" class="box"/>
+<text x="783.0" y="121.0" class="b m">其他节点</text>
+<text x="783.0" y="141.0" class="s m">按授权访问</text>
+<path d="M540 208H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="180" width="104" height="56" rx="6" class="box opt"/>
+<text x="632.0" y="213.0" class="b m">tauPORT</text>
+<path d="M684 208H709" class="" marker-end="url(#i)"/>
+<rect x="716" y="180" width="134" height="56" rx="6" class="box"/>
+<text x="783.0" y="203.0" class="b m">内网主机</text>
+<text x="783.0" y="223.0" class="s m">只能向外连接</text>
+<path d="M540 290H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="262" width="104" height="56" rx="6" class="box opt"/>
+<text x="632.0" y="295.0" class="b m">tauWAVE</text>
+<path d="M684 290H709" class="" marker-end="url(#i)"/>
+<rect x="716" y="262" width="134" height="56" rx="6" class="box"/>
+<text x="783.0" y="285.0" class="b m">代理和 VPN</text>
+<text x="783.0" y="305.0" class="s m">负责用户认证</text>
+<rect x="580" y="376" width="150" height="56" rx="6" class="box opt"/>
+<text x="655.0" y="399.0" class="b m">配置中心</text>
+<text x="655.0" y="419.0" class="s m">cluster serve</text>
+<rect x="265" y="376" width="150" height="56" rx="6" class="box opt"/>
+<text x="340.0" y="399.0" class="b m">同步代理</text>
+<text x="340.0" y="419.0" class="s m">cluster watch</text>
+<path d="M580 404H422" class="" marker-end="url(#i)"/>
+<text x="500" y="394" class="halo m s">配置快照</text>
+<path d="M340 376V323" class="" marker-end="url(#i)"/>
+<text x="354" y="352" class="halo s">写入 TOML，网关自动重载</text>
+<rect x="16" y="392" width="24" height="24" rx="4" class="box opt"/>
+<text x="50" y="409" class="s">可选</text>
 </svg>

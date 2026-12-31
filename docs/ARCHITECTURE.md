@@ -1,55 +1,63 @@
-# How tauEDGE handles a request
+# Architecture
 
-[简体中文](ARCHITECTURE.zh-CN.md) · [Tutorial](tutorial/README.md) · [Technical reference](reference/README.md) · [Documentation](README.md)
+[简体中文](ARCHITECTURE.zh-CN.md) · [Documentation](README.md) · [Configuration reference](reference/README.md)
 
-Start with two questions. Where does the client connect? Which process owns the certificate or credential at that point? These answers determine where to put the listener, route and access policy.
+![Listeners, routing and outbounds inside tauEDGE, with optional mesh, tauPORT, tauWAVE and config cluster](diagrams/architecture.svg)
 
-![Process map for the default gateway and optional services](diagrams/architecture.svg)
+## Where a request goes
 
-## 1. Pick the layer that can see your routing rule
+1. A **listener** accepts the connection. Each `[[inbound]]` is one listener, and its `type` decides how much the gateway can read.
+2. **Routing** picks a destination. With HTTP it uses the host and path. With only a TLS handshake it uses SNI. Otherwise it uses the listener's fixed target.
+3. An **outbound** connects to the backend: directly, through a pool of healthy upstreams, or over a proxy protocol with tauTIDE.
 
-| Inbound | What EDGE can use | Where TLS ends | Example |
+Visitor to gateway and gateway to backend are two separate connections. They can use different protocols and certificates.
+
+| Listener `type` | The gateway can read | TLS ends at | Example |
 |---|---|---|---|
-| `tcp` | A fixed target or an upstream pool | At the destination if the stream is encrypted | [Round robin](../examples/gateway-pool.toml) |
-| `udp` | Datagrams and their forwarding state | The endpoint owns any protocol keys | [UDP forwarding](../examples/gateway.toml) |
-| `tls_passthrough` | The hostname in a visible TLS ClientHello | At the selected backend | [SNI on 19443](../examples/gateway-web.toml) |
-| `reverse_proxy` | HTTP host, path, headers and protocol | At EDGE for HTTPS. The upstream leg has its own settings. | [Site and API](../examples/gateway-site.toml) |
+| `reverse_proxy` | Host, path, headers | tauEDGE. The backend leg can be encrypted separately | [Site and API](../examples/gateway-site.toml) |
+| `tls_passthrough` | The host name in the TLS handshake | The backend | [SNI routing](../examples/gateway-web.toml) |
+| `tcp` | Nothing | The backend | [Round-robin pool](../examples/gateway-pool.toml) |
+| `udp` | Nothing | The backend | [UDP forwarding](../examples/gateway.toml) |
 
-A site that sends `/api` to a backend must let EDGE read HTTP. A service that keeps its certificate on the backend can share a TCP port by SNI, provided its clients send a matching hostname. For native gRPC, both legs must support HTTP/2. See the [WebSocket and gRPC routes](../examples/gateway-web.toml).
+So to route on `/api`, the certificate has to be on tauEDGE. If it must stay on the backend, you can only route by host name.
 
-## 2. Separate a request from a connection
+![One website with a TCP and a UDP listener](diagrams/request.svg)
 
-![One HTTPS site with separate TCP and UDP listeners](diagrams/request.svg)
+HTTP/3 uses UDP, so a complete website has two listeners, each with its own routes. Only one process can handle QUIC on a UDP port. Normally that is tauEDGE. When you [share the port](tutorial/shared-port.md) with Hysteria 2, it is tauWAVE.
 
-In [lesson 2](tutorial/02-api.md) the visitor connects to port 18443. The gateway can answer from disk or open a separate connection to port 8080. The origin never needs the visitor-facing certificate. A successful static request only proves the path to the gateway. Check the origin directly and then repeat the same path through EDGE.
+## Reaching the backend
 
-**Sharing UDP with Hysteria 2.** In [the shared-site example](../examples/site-and-gateway.toml), EDGE forwards UDP 18443 to [WAVE](../examples/site-wave.toml) on 18447. WAVE owns QUIC and sends public website traffic to EDGE on loopback 18446. In contrast, the standalone tutorial terminates HTTP/3 directly in EDGE. Choose one owner for a given UDP socket.
-
-## 3. Choose how to reach the origin
-
-When the gateway can dial the origin, start with a direct target. For a remote HTTP origin choose [HTTPS or mutual TLS](DISTRIBUTION.md#节点直连) and define [which node may read each route](NODE_ACCESS.md). Verify both identity and authorization. When the origin can only dial out, add PORT.
-
-![The client initiates TLS to 18443. Requests travel from the gateway to the private app on 8080.](diagrams/tunnel.svg)
-
-The private client initiates the authenticated connection. User requests later travel toward the private service. Each process reads its own file. Follow [the TCP walkthrough](TUNNEL.md#本机演示-tcp) or extend it to [one origin and two sites](../examples/distribution/). For compatibility with official frpc or frps, use [frp mode](FRP.md).
-
-## 4. Distribute configuration and discover services
-
-![Publication from centers to a watcher and the return path for a matching receipt](diagrams/cluster.svg)
-
-`tauedge run` reads a local TOML file. `tauedge cluster serve` and `tauedge cluster watch` run as separate processes when you want coordinated updates. A branch polls one, three or five centers over mutual TLS. It installs a complete snapshot only after checking the leader and matching majority. The gateway reports application separately. [Run the exercise](tutorial/05-cluster.md).
-
-`tauedge mesh serve` handles leased discovery, delegated object reads and streams between authorized nodes. A node that can fetch its own configuration has no automatic right to read another site's objects. Configure [mesh grants](MESH.md) separately. A deployment with fixed targets can omit both mesh and the cluster.
-
-## 5. Locate the owner of a change
-
-| Change | Owner and starting point |
+| Where the backend is | What to use |
 |---|---|
-| Listeners, routing and gateway lifecycle | [Gateway sources](../edge/services/gateway/) · [runtime](../gateway/README.md) · [CLI](../apps/tauedge/) |
-| Outbound client protocols | [tauTIDE](https://github.com/tauCloud/tauTIDE) linked with `--tide=y`. [Examples](COMPONENTS.md#部署组合) cover AnyTLS, VLESS and Hysteria 2. |
-| Proxy authentication, VPN endpoints, device enrollment | [tauWAVE](https://github.com/tauCloud/tauWAVE) · [Account routing](../examples/account-routing.toml) |
-| Reverse tunnel registration and clients | [tauPORT](https://github.com/tauCloud/tauPORT) · [Tunnel example](../examples/tunnel-client.toml) |
-| Mobile TUN integration | [Embedded API](../apps/libtauedge/) · [SDK profile](COMPONENTS.md#部署组合) |
-| Local management and backend usage | [Management API](../api/management.yaml) · [Backend API](../api/openapi.yaml). Choose a single metering point for traffic crossing two services. |
+| The gateway can dial it | A `target` or an upstream pool. Across machines, use [HTTPS or mutual TLS](DISTRIBUTION.md#节点直连) |
+| Another tauEDGE node | [Mesh](MESH.md), with a grant per service |
+| A private host that only dials out | A reverse tunnel with [tauPORT](INTEGRATIONS.md#tauport) |
+| Behind a proxy protocol | A [tauTIDE](INTEGRATIONS.md#tautide) outbound |
 
-The [component lock](../deps/components.lock) pins the optional sources. Changes belong in their owning repositories. The `deps/src` directory is regenerated during staging. See [build and migration](COMPONENTS.md).
+Being able to connect is not the same as being allowed to. [Node access](NODE_ACCESS.md) shows how to limit which paths a node may read.
+
+## Where configuration comes from
+
+`tauedge run` reads local TOML files and reloads when they change. If the new configuration is invalid, it keeps using the old one.
+
+To manage several gateways, run the config cluster next to them:
+
+![Publication from centers to a watcher and the return path for a receipt](diagrams/cluster.svg)
+
+- `tauedge cluster serve` is a config center. Run one, three or five.
+- `tauedge cluster watch` runs on the gateway's machine and asks the centers over mutual TLS. It installs the complete file only after a majority agrees.
+- The gateway leaves a marker once it applies the file, and the watcher reports it. That is how a center tells "delivered" from "in effect".
+
+If every center is offline, gateways keep running with the configuration they have. The cluster only handles configuration. It does not let nodes reach each other, which mesh grants separately.
+
+## Where the code is
+
+| To change | Look in |
+|---|---|
+| Listeners, routing, reloads | [edge/services/gateway](../edge/services/gateway/) · [gateway](../gateway/README.md) |
+| CLI, cluster, mesh | [apps/tauedge](../apps/tauedge/) |
+| Mobile SDK | [apps/libtauedge](../apps/libtauedge/) |
+| Management and backend APIs | [management.yaml](../api/management.yaml) · [openapi.yaml](../api/openapi.yaml) |
+| Proxy protocols, tunnels, user access | [tauTIDE](https://github.com/tauCloud/tauTIDE) · [tauPORT](https://github.com/tauCloud/tauPORT) · [tauWAVE](https://github.com/tauCloud/tauWAVE) |
+
+`deps/src` is generated during the build, so do not edit it. [The lock file](../deps/components.lock) pins each component. See [build profiles](COMPONENTS.md).

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="430" viewBox="0 0 860 430" role="img" aria-labelledby="t d">
 <title id="t">网站与代理共用一个端口号</title>
-<desc id="d">共有两个进程。EDGE 按 SNI 分流 TCP，把 UDP 全部转给 WAVE。WAVE 认证代理用户，并把网站请求交回 EDGE。</desc>
+<desc id="d">共有两个进程。tauEDGE 按 SNI 分流 TCP，把 UDP 全部转给 tauWAVE。tauWAVE 认证代理用户，并把网站请求交回 tauEDGE。</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
   .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
@@ -26,9 +26,9 @@
 <rect x="12" y="312" width="142" height="48" rx="6" class="new"/>
 <text x="83.0" y="341.0" class="b m">AnyTLS 客户端</text>
 <rect x="226" y="16" width="330" height="376" rx="10" class="zone"/>
-<text x="240" y="40" class="b">tauedge</text>
+<text x="240" y="40" class="b">tauEDGE</text>
 <rect x="650" y="16" width="196" height="376" rx="10" class="new"/>
-<text x="664" y="40" class="b">tauwave</text>
+<text x="664" y="40" class="b">tauWAVE</text>
 <path d="M154 108H219" class="r" marker-end="url(#r)"/>
 <path d="M154 208H190V128H219" class="" marker-end="url(#i)"/>
 <path d="M154 232H190V324H219" class="" marker-end="url(#i)"/>
@@ -58,5 +58,5 @@
 <text x="748" y="360" class="m r">AnyTLS 认证</text>
 <path d="M748 158V220H509" class="" marker-end="url(#i)"/>
 <text x="603" y="210" class="halo m">网站请求</text>
-<text x="430" y="418" class="m s">灰色：网站流量。红色：代理流量和新增的 tauwave 进程。</text>
+<text x="430" y="418" class="m s">灰色：网站流量。红色：代理流量和新增的 tauWAVE 进程。</text>
 </svg>

@@ -1,6 +1,6 @@
 # Web serving and reverse proxy
 
-[Reference](README.md) · [简体中文](web.zh-CN.md) · [Guide](../WEB.md) · [Site tutorial](../tutorial/01-site.md) · [TCP, UDP and TLS passthrough](forwarding.md)
+[Reference](README.md) · [简体中文](web.zh-CN.md) · [Guide](../WEB.md) · [Try it locally](../tutorial/site.md) · [TCP, UDP and TLS passthrough](forwarding.md)
 
 A `reverse_proxy` listener handles HTTP requests. It matches the **client Host and path** before it opens a file or selects an origin. The client and origin can use different HTTP versions. For example, an HTTPS page can load from disk while its `/api` requests go to a local HTTP/1.1 service. For the steps to publish a site, enable HTTPS and HTTP/3 or turn on caching, follow the [guide](../WEB.md).
 
@@ -109,8 +109,8 @@ A fixed `target` string requires a host and an explicit port from 1 to 65535. Br
 
 Use `origins` on a route to read a standalone tauPORT signed directory. It requires a local HTTP/1.1 handoff and a direct outbound. The gateway selects an available origin for each request, even on a reused connection. It does not replay a failed request to another candidate.
 
-- `origins` takes 1–16 tables. Each requires eight strings. `tag` is unique on the route, `node` identifies the PORT server, `peer` the publisher, and `account` and `site` must agree across candidates. `target` must be `127.0.0.1:port` or `[::1]:port`. Use separate snapshot `file` paths and keep both snapshots and `key_file` outside public roots. Eligible entries rank by ascending priority, then local region preference, then load, outstanding requests, latency and bandwidth. See [signed directory configuration](../DISTRIBUTION.md#签名目录与自动选源).
-- **Build support.** Both the default EDGE CLI and the TIDE-enabled CLI reject the legacy `tunnels` route field. Neither embeds tauPORT. Use `origins` for a signed directory or `target` for a fixed handoff. See [build profiles](../../xmake.lua) and [service validation](../../gateway/runtime/edge/config/config.cpp).
+- `origins` takes 1–16 tables. Each requires eight strings. `tag` is unique on the route, `node` identifies the tauPORT server, `peer` the publisher, and `account` and `site` must agree across candidates. `target` must be `127.0.0.1:port` or `[::1]:port`. Use separate snapshot `file` paths and keep both snapshots and `key_file` outside public roots. Eligible entries rank by ascending priority, then local region preference, then load, outstanding requests, latency and bandwidth. See [signed directory configuration](../DISTRIBUTION.md#签名目录与自动选源).
+- **Build support.** Both the default tauEDGE CLI and the tauTIDE-enabled CLI reject the legacy `tunnels` route field. Neither embeds tauPORT. Use `origins` for a signed directory or `target` for a fixed handoff. See [build profiles](../../xmake.lua) and [service validation](../../gateway/runtime/edge/config/config.cpp).
 
 ## Cache
 

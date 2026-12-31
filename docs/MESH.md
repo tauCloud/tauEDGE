@@ -4,7 +4,7 @@
 
 This guide lets a client on one node reach a service on another, then covers revoking access, rotating certificates and delivering configuration. Field constraints, grant checks, lease timing and error messages live in the [technical reference](reference/mesh.md).
 
-[Connect PORT](#connect-a-port-tunnel) · [Unix sockets](#use-a-unix-socket) · [Sites, exits and VNet](#publish-sites-exits-and-vnets) · [Revoke and change](#revoke-access-and-change-policy) · [Delivery](#deliver-a-prepared-local-configuration) · [Migration](#migrate-from-the-old-distribution-service)
+[Connect tauPORT](#connect-a-tauport-tunnel) · [Unix sockets](#use-a-unix-socket) · [Sites, exits and VNet](#publish-sites-exits-and-vnets) · [Revoke and change](#revoke-access-and-change-policy) · [Delivery](#deliver-a-prepared-local-configuration) · [Migration](#migrate-from-the-old-distribution-service)
 
 `tauedge mesh serve` carries **application traffic** between nodes. Grants decide who may follow which path. Leases say a service is currently available. To distribute gateway configuration, use a [configuration cluster](CLUSTER.md) instead. You also don't need mesh when the origin has a fixed address the gateway can reach.
 
@@ -13,11 +13,11 @@ west                                                     east
 PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0.0.1:18443 → PORT server
 ```
 
-The default `tauedge` build includes mesh. Mesh, the gateway and PORT or WAVE are separate processes with their own configuration and credentials.
+The default `tauedge` build includes mesh. Mesh, the gateway and tauPORT or tauWAVE are separate processes with their own configuration and credentials.
 
-## Connect a PORT tunnel
+## Connect a tauPORT tunnel
 
-In this example a PORT client on `west` reaches a PORT server on `east` through mesh.
+In this example a tauPORT client on `west` reaches a tauPORT server on `east` through mesh.
 
 **1. Prepare certificates.** Use a dedicated CA and issue four certificates, each with its own key.
 
@@ -32,7 +32,7 @@ Compute each leaf fingerprint where the certificate was issued and pass it on th
 openssl x509 -in east.pem -outform der | openssl dgst -sha256
 ```
 
-**2. Write `east/mesh.toml` on `east`.** Give each node its own private directory. `target` is the local port of the PORT server.
+**2. Write `east/mesh.toml` on `east`.** Give each node its own private directory. `target` is the local port of the tauPORT server.
 
 ```toml
 node = "east"
@@ -59,7 +59,7 @@ resource = "home"
 target = 18443
 ```
 
-**3. Write `west/mesh.toml` on `west`.** `bind` is the local entry point for the PORT client. `routes` lists grant IDs.
+**3. Write `west/mesh.toml` on `west`.** `bind` is the local entry point for the tauPORT client. `routes` lists grant IDs.
 
 ```toml
 node = "west"
@@ -118,9 +118,9 @@ tauedge mesh check -c west/mesh.toml
 tauedge mesh serve -c west/mesh.toml
 ```
 
-**7. Start PORT.** Set the PORT server's `endpoint` on `east` to `127.0.0.1:18443` and the PORT client's `endpoint` on `west` to `127.0.0.1:28443`. PORT's own certificate checks and tokens still apply. Do not give the client a direct fallback address that bypasses mesh.
+**7. Start tauPORT.** Set the tauPORT server's `endpoint` on `east` to `127.0.0.1:18443` and the tauPORT client's `endpoint` on `west` to `127.0.0.1:28443`. tauPORT's own certificate checks and tokens still apply. Do not give the client a direct fallback address that bypasses mesh.
 
-**8. Announce leases on both sides.** Let the service manager supply the PORT process ID and tie the adapter to the same lifecycle. The adapter withdraws the lease when PORT exits.
+**8. Announce leases on both sides.** Let the service manager supply the tauPORT process ID and tie the adapter to the same lifecycle. The adapter withdraws the lease when tauPORT exits.
 
 ```sh
 tauedge mesh maintain -c west/adapter.toml --pid "$PORT_CLIENT_PID"
@@ -140,7 +140,7 @@ tauedge mesh discover -c west/adapter.toml
 tauedge mesh monitor -c west/adapter.toml --route home
 ```
 
-Finish with a real connection from the PORT client. An active lease records what the adapter announced. It does not prove that the service on 18443 works. If the result is empty or traffic fails, use the [troubleshooting table](reference/mesh.md#recovery-and-diagnostics).
+Finish with a real connection from the tauPORT client. An active lease records what the adapter announced. It does not prove that the service on 18443 works. If the result is empty or traffic fails, use the [troubleshooting table](reference/mesh.md#recovery-and-diagnostics).
 
 ## Use a Unix socket
 
@@ -165,13 +165,13 @@ Every local process with that UID gets the same authority. A mismatched identity
 
 ## Publish sites, exits and VNets
 
-Follow the PORT steps with a different `kind`, origin target and set of actions.
+Follow the tauPORT steps with a different `kind`, origin target and set of actions.
 
 | `kind` | Origin | How the consumer uses it |
 |---|---|---|
 | `site` | `file = "assets/catalog.bin"`, one file up to 1 MiB | Send HTTP `GET /` to `bind` |
-| `exit` | `target` is the WAVE proxy port | Programs connect to `bind` with their usual WAVE login |
-| `vnet` | `target` is the WAVE VNet port | Point the WAVE link's dial address at `bind` and keep the original server name |
+| `exit` | `target` is the tauWAVE proxy port | Programs connect to `bind` with their usual tauWAVE login |
+| `vnet` | `target` is the tauWAVE VNet port | Point the tauWAVE link's dial address at `bind` and keep the original server name |
 
 **Put a site object behind the gateway.** The site entry point accepts only `GET /`, while the gateway forwards the path unchanged. Give the object its own host name instead of a path prefix such as `/catalog`. If the consumer has `bind = 28080`, add this route to the gateway listener. Set the grant's actions to `["read", "monitor"]`.
 
@@ -183,7 +183,7 @@ target = "127.0.0.1:28080"
 
 **Read a site through an intermediate node.** Only `read` and `monitor` on a `site` can take more than one hop. For `["west", "hub", "east"]`, first register the parent grant `["hub", "east"]` on `hub` and `east`. Then register the full path on all three nodes with `parent` set to the parent grant's ID. Two single-hop grants never combine on their own.
 
-**A VNet also needs its networks.** In the grant on both sides, set `source_net = "10.77.1.0/24"` and `destination_net = "10.77.0.0/24"` to the WAVE subnets at the start and end of the path. EDGE only compares the declared ranges. Authorize accounts, devices and remote networks in WAVE.
+**A VNet also needs its networks.** In the grant on both sides, set `source_net = "10.77.1.0/24"` and `destination_net = "10.77.0.0/24"` to the tauWAVE subnets at the start and end of the path. tauEDGE only compares the declared ranges. Authorize accounts, devices and remote networks in tauWAVE.
 
 **Add a backup origin.** A consumer can list several grants in `routes` by priority. The node switches origins only before it delivers data. A stream that has started is never replayed.
 
@@ -215,7 +215,7 @@ tauedge mesh invalidate -c east/adapter.toml --version 1
 
 ## Deliver a prepared local configuration
 
-A consumer can ask the origin to stage a PORT or WAVE configuration that is **already on the origin's machine**. The consumer only picks a version. It cannot name a path, upload content or run a command.
+A consumer can ask the origin to stage a tauPORT or tauWAVE configuration that is **already on the origin's machine**. The consumer only picks a version. It cannot name a path, upload content or run a command.
 
 1. On the origin, prepare the manifest, source file and service program as described in [local delivery](COMPONENTS.md#本机配置交付).
 2. Add the mapping immediately after the matching `[[service]]` on the origin.

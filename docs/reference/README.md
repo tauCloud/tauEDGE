@@ -1,8 +1,8 @@
 # tauEDGE technical reference
 
-[简体中文](README.zh-CN.md) · [Tutorial](../tutorial/README.md) · [Architecture](../ARCHITECTURE.md) · [All guides](../README.md)
+[简体中文](README.zh-CN.md) · [Architecture](../ARCHITECTURE.md) · [All guides](../README.md)
 
-These pages describe the current gateway executable. For a first deployment, start with [what EDGE can do](../tutorial/README.md). For a configuration question, choose a field below or jump to the process that reads your file.
+These pages describe the current gateway executable. For a first deployment, start with [what tauEDGE can do](../README.md). For a configuration question, choose a field below or jump to the process that reads your file.
 
 | Reference | Fields and concepts |
 |---|---|
@@ -29,9 +29,9 @@ These pages describe the current gateway executable. For a first deployment, sta
 | Program / 程序 | Configuration / 配置 |
 |---|---|
 | `tauedge run` | [shop.toml](../../examples/tutorial/shop.toml) · [gateway-pool.toml](../../examples/gateway-pool.toml) · [site-and-gateway.toml](../../examples/site-and-gateway.toml) |
-| `tauedge run` + TIDE | [AnyTLS](../../examples/gateway-anytls.toml) · [VLESS](../../examples/gateway-vless.toml) · [Hysteria 2](../../examples/gateway-hysteria2.toml) |
+| `tauedge run` + tauTIDE | [AnyTLS](../../examples/gateway-anytls.toml) · [VLESS](../../examples/gateway-vless.toml) · [Hysteria 2](../../examples/gateway-hysteria2.toml) |
 | `tauedge cluster serve / watch` | [center.toml + branch.toml](../CLUSTER.md#set-up-one-center) |
-| `tauedge mesh serve / maintain` | [mesh.toml + adapter.toml](../MESH.md#connect-a-port-tunnel) |
+| `tauedge mesh serve / maintain` | [mesh.toml + adapter.toml](../MESH.md#connect-a-tauport-tunnel) |
 | `tauwave run` | [site-wave.toml](../../examples/site-wave.toml) · [account-routing.toml](../../examples/account-routing.toml) |
 | `tauport-server / tauport-client` | [Server](../../examples/tunnel-server.toml) · [Client](../../examples/tunnel-client.toml) |
 

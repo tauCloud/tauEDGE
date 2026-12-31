@@ -1,49 +1,59 @@
 # tauEDGE
 
-[English](README.md) · 简体中文　|　[教程](docs/tutorial/README.zh-CN.md) · [技术参考](docs/reference/README.zh-CN.md) · [架构导读](docs/ARCHITECTURE.zh-CN.md) · [文档索引](docs/README.md)
+[English](README.md) · 简体中文
 
-**tauEDGE 是集网站发布、反向代理、多协议转发和原生集群管理于一体的网关。** 它可以像 NGINX 一样放在应用前面，提供静态文件、终止 HTTPS、按域名和路径分配请求。同一个网关还能同时转发 TCP 和 UDP 流量，把不同的代理协议交给各自的服务处理。
+tauEDGE 是一个用 C++23 编写的网关。它在一个进程里处理网站、反向代理和 TCP/UDP 转发，并自带多节点的配置同步与服务发现。
 
-假设你在多个机房运营一个网站和一组代理服务。入口收到连接后该交给谁？证书和账号放在哪里？要换后端，怎么让各机房分批切换？这三个问题分别决定入口、协议处理和集群的配置。
+## 架构
 
-[先了解 EDGE 能做什么 →](docs/tutorial/README.zh-CN.md)　·　[直接运行一个站点 →](docs/tutorial/01-site.zh-CN.md)
+![客户端经 HTTP、TLS、TCP 或 UDP 进入网关，网关按路由直连后端，或经 mesh、tauPORT、tauWAVE 到达其他位置。同步代理从配置中心取回快照并写入网关配置。](docs/diagrams/architecture.zh-CN.svg)
 
-## 一个端口号，网站和两种代理协议怎么共存？
+实线是网关本身，虚线都是可选部分，用到时再加。
 
-![TCP 上 EDGE 按 SNI 分开 HTTPS 和 AnyTLS，UDP 上 WAVE 区分 HTTP/3 与 Hysteria 2。](docs/diagrams/shared.zh-CN.svg)
-
-**TCP 18443** 上，EDGE 先看 TLS 握手里的服务器名称。网站连接交给自己的 HTTPS 入口，AnyTLS 连接原样交给 tauWAVE 认证。**UDP 18443** 上，EDGE 把数据报转给 WAVE。WAVE 处理 QUIC，接收 Hysteria 2，把普通网站请求交回 EDGE。[按步骤搭建一遍](docs/tutorial/04-shared.zh-CN.md)。
-
-单独发布 HTTP/3 网站时，EDGE 自己就可以处理 QUIC。图中用到 WAVE，是因为这个 UDP 端口还要接收 Hysteria 2。
-
-## 具体功能由谁提供？
-
-| 需求 | 实际处理方式 | 技术参考 |
+| 部分 | 作用 | 运行方式 |
 |---|---|---|
-| 发布网站和 API | EDGE 提供静态文件、流式反代、HTTP/1.1、HTTP/2、HTTP/3、WebSocket 和 gRPC。 | [网站入口](docs/reference/web.zh-CN.md) |
-| 转发连接 | EDGE 按 TLS SNI 分流，或把 TCP 字节流、UDP 数据报转给固定目标或上游池。后端可以是代理或 VPN 服务。 | [转发与选源](docs/reference/forwarding.zh-CN.md) |
-| 按策略选择网络出口 | 按会话匹配规则，选择直连、出站组或已有 Linux VPN 接口，控制域名解析。 | [路由和 DNS](docs/reference/routing.zh-CN.md) |
-| 由 EDGE 主动连接上游代理 | 编入 TIDE 后可使用 AnyTLS、VLESS（含 Vision 和 REALITY）或 Hysteria 2 客户端出站。 | [构建组合](docs/COMPONENTS.md) |
-| 管理多台网关 | 原生配置中心负责主节点选举、快照复制、分批发布和应用回执。 | [集群](docs/reference/cluster.zh-CN.md) |
-| 找到内网源站 | 原生 mesh 负责发现与授权。源站只能向外拨号时，可单独部署 tauPORT 反向隧道。 | [节点分发](docs/reference/mesh.zh-CN.md) · [隧道](docs/TUNNEL.md) |
-| 运维和对接控制系统 | 检查合并配置、重载监听、查询指标和连接、同步策略、上报用量。 | [命令与配置](docs/reference/config.zh-CN.md) · [运维接口](docs/reference/operations.zh-CN.md) |
+| 网关 | 静态文件、HTTP/1.1 到 HTTP/3 反向代理、WebSocket、gRPC、按 SNI 分流、TCP/UDP 转发 | `tauedge run` |
+| 配置集群 | 从中心向多台网关分批发布配置，并确认每台是否生效 | `tauedge cluster` |
+| mesh | 让节点按授权访问彼此的服务 | `tauedge mesh` |
+| [tauTIDE](https://github.com/tauCloud/tauTIDE) | 让网关用 AnyTLS、VLESS 或 Hysteria 2 连接上游 | 构建时加 `--tide=y` |
+| [tauPORT](https://github.com/tauCloud/tauPORT) | 反向隧道，用来接入只能向外连接的内网主机 | 独立进程 |
+| [tauWAVE](https://github.com/tauCloud/tauWAVE) | 代理用户认证、VPN 和设备组网 | 独立进程 |
 
-## 从默认构建开始
+一次请求在内部怎么走，见[架构说明](docs/ARCHITECTURE.zh-CN.md)。
 
-默认的 `tauedge` 已包含 `run`、`cluster` 和 `mesh`，按需启动为独立进程。代理用户认证和 VPN 端点交给 [tauWAVE](https://github.com/tauCloud/tauWAVE)，反向隧道交给 [tauPORT](https://github.com/tauCloud/tauPORT)。
+## 快速开始
 
-以下命令从仓库根目录运行，假设 `tauedge` 已在 PATH 中。还没有程序时，先[构建网关](docs/tutorial/build.zh-CN.md)。
+从 [Releases](https://github.com/tauCloud/tauEDGE/releases) 下载，或[从源码构建](docs/tutorial/build.zh-CN.md)。然后写一份 `edge.toml`：
 
-```sh
-tauedge --features
-tauedge check -c examples/tutorial/shop.toml
-tauedge run -c examples/tutorial/shop.toml
+```toml
+[node]
+id = "web"
+services = ["gateway"]
+
+[[inbound]]
+tag = "site"
+type = "reverse_proxy"
+listen = "127.0.0.1:18080"
+files = { root = "public" }
+
+[[inbound.routes]]
+path = "/api"
+target = "127.0.0.1:8080"
 ```
 
-打开[本机查询页](http://127.0.0.1:18080/)。此时网关能返回页面，查询订单还需要[启动 API](docs/tutorial/01-site.zh-CN.md)。按 Ctrl+C 停止。
+```sh
+tauedge check -c edge.toml
+tauedge run -c edge.toml
+```
 
-测试凭据只在本机回环使用。部署前换成自己的凭据，监听通配地址时检查 IPv4 和 IPv6 两套访问规则。
+`http://127.0.0.1:18080/` 返回 `public/` 里的文件，`/api` 下的请求转给 8080 端口上的服务。修改并保存配置后，网关会自动重载。
 
-**0.1.0 Beta 1** · [已知问题](RELEASE_NOTES.md#已知问题) · [安装与回退](docs/DEPLOY.md) · [验收范围](docs/QUALIFICATION.md) · [版本说明](RELEASE_NOTES.md) · [路线图](docs/PLAN.md)
+## 文档
 
-[AGPL-3.0](LICENSE) · 可向著作权人另行申请商业许可。参见[组件许可](LICENSING.md)和[贡献指南](CONTRIBUTING.md)。
+- **上手**：[网站和 API](docs/tutorial/site.zh-CN.md) · [HTTPS 与 HTTP/3](docs/tutorial/https.zh-CN.md) · [TCP/UDP 转发](docs/tutorial/forwarding.zh-CN.md) · [与代理共用端口](docs/tutorial/shared-port.zh-CN.md) · [集中发布配置](docs/tutorial/cluster.zh-CN.md)
+- **部署**：[安装与升级](docs/DEPLOY.md) · [网站](docs/WEB.zh-CN.md) · [集群](docs/CLUSTER.zh-CN.md) · [mesh](docs/MESH.zh-CN.md) · [接入 tauWAVE、tauPORT 和 tauTIDE](docs/INTEGRATIONS.zh-CN.md)
+- **查阅**：[配置字段](docs/reference/README.zh-CN.md) · [全部文档](docs/README.zh-CN.md) · [版本说明](RELEASE_NOTES.md) · [路线图](docs/PLAN.md)
+
+## 许可
+
+[AGPL-3.0](LICENSE)，也可以另行取得商业许可。见[组件许可](LICENSING.md)和[贡献指南](CONTRIBUTING.md)。

@@ -1,6 +1,6 @@
 # 命令、配置文件与重载
 
-[English](config.md) · [技术参考](README.zh-CN.md) · [文档索引](../README.md) · [项目首页](../../README.zh-CN.md)
+[English](config.md) · [技术参考](README.zh-CN.md) · [文档目录](../README.zh-CN.md) · [项目首页](../../README.zh-CN.md)
 
 用实际运行服务的那份程序来校验。以下命令各自独立，路径按本机调整。
 

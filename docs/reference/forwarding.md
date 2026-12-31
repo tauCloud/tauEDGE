@@ -1,22 +1,22 @@
 # TCP, UDP and TLS passthrough
 
-[Reference](README.md) · [简体中文](forwarding.zh-CN.md) · [Forwarding tutorial](../tutorial/03-forwarding.md) · [HTTP and sites](web.md)
+[Reference](README.md) · [简体中文](forwarding.zh-CN.md) · [Try it locally](../tutorial/forwarding.md) · [HTTP and sites](web.md)
 
-[Listeners](#listener-fields) · [Pools](#choosing-a-backend) · [TLS](#tls-passthrough) · [Routes](#route-selection) · [Outbounds](#proxy-traffic-and-outbounds) · [TIDE](#optional-tide-clients) · [Connections](#connection-management) · [Errors](#errors)
+[Listeners](#listener-fields) · [Pools](#choosing-a-backend) · [TLS](#tls-passthrough) · [Routes](#route-selection) · [Outbounds](#proxy-traffic-and-outbounds) · [tauTIDE](#optional-tautide-clients) · [Connections](#connection-management) · [Errors](#errors)
 
 A scanner sends a datagram to `127.0.0.1:51821`. Which application receives it? Three settings in [gateway.toml](../../examples/gateway.toml) explain the trip.
 
 | Decision | Field | Result |
 | --- | --- | --- |
-| Where does the client send data? | `inbound.listen` | EDGE listens on UDP port 51821. |
+| Where does the client send data? | `inbound.listen` | tauEDGE listens on UDP port 51821. |
 | Which service should receive it? | `inbound.target` or `inbound.upstream` | The destination is `127.0.0.1:51820`. |
-| Who delivers it? | `route.rules` → `route.final` | No explicit outbounds, so EDGE sends directly to its own loopback. |
+| Who delivers it? | `route.rules` → `route.final` | No explicit outbounds, so tauEDGE sends directly to its own loopback. |
 
-If the route selects a TIDE client, its `outbound.server` receives the proxy connection. The peer then reaches `127.0.0.1:51820` **on the peer's machine**. Check this distinction before changing a port.
+If the route selects a tauTIDE client, its `outbound.server` receives the proxy connection. The peer then reaches `127.0.0.1:51820` **on the peer's machine**. Check this distinction before changing a port.
 
 ## Listener fields
 
-Runnable loopback configuration from [gateway.toml](../../examples/gateway.toml). Start the [test application](../tutorial/03-forwarding.md) to see replies.
+Runnable loopback configuration from [gateway.toml](../../examples/gateway.toml). Start the [test application](../tutorial/forwarding.md) to see replies.
 
 ```toml
 [node]
@@ -79,9 +79,9 @@ upstream = "web"
 
 Durations use integer units such as `"500ms"`, `"10s"`, `"1m30s"` or `"1h"`. The last three controls require `health_interval`. A probed pool cannot serve UDP. Configuring **any** proxy or VPN outbound disables the option to use direct probes, even on a different route.
 
-Members start healthy. Only probes change that state, and a successful connect proves the port accepts TCP. It says nothing about the HTTP response or TLS certificate. Watch the `down` and `recovered` log entries. If no member is healthy, EDGE closes a new TCP connection.
+Members start healthy. Only probes change that state, and a successful connect proves the port accepts TCP. It says nothing about the HTTP response or TLS certificate. Watch the `down` and `recovered` log entries. If no member is healthy, tauEDGE closes a new TCP connection.
 
-**TCP retries.** Either strategy can try up to two additional healthy destinations on a refused or reset dial, host or network unreachable, or a timeout. Each attempt runs the routing rules again. A policy rejection ends the attempt. Once relay starts, EDGE never replays the stream to another backend.
+**TCP retries.** Either strategy can try up to two additional healthy destinations on a refused or reset dial, host or network unreachable, or a timeout. Each attempt runs the routing rules again. A policy rejection ends the attempt. Once relay starts, tauEDGE never replays the stream to another backend.
 
 **UDP selection.** A new client endpoint picks one target on its first packet. No per-packet retry occurs. With `failover` and no probes, UDP keeps picking the first member. Use `round_robin` to distribute different clients.
 
@@ -100,12 +100,12 @@ routes = [
 ]
 ```
 
-1. EDGE waits up to **5 seconds** for a ClientHello and looks up the visible server name (SNI) in `inbound.routes`, an array of tables. The client supplies the name. DNS resolution of the public name does not select the backend.
-2. Each table needs `host` (exact DNS name string) and `target` (destination string). EDGE lowercases ASCII letters and removes one trailing dot. Labels must be 1–63 characters, with letters, digits and interior hyphens only. The full name may contain up to 253 characters. IP literals, ports, wildcards and duplicate names are invalid. Leave `path` at `"/"`.
-3. A valid ClientHello with missing or unmatched SNI uses the optional top-level `inbound.target`. Without it EDGE closes the connection. Malformed hellos, invalid names and timeouts fail even with a fallback. Provide a fallback or at least one route.
-4. Routing policy still applies. EDGE passes the selected target, the `tls` protocol and any SNI to the router, then replays the original records to the chosen backend. In the example, port 18444 terminates website TLS and port 18445 belongs to a separate WAVE service.
+1. tauEDGE waits up to **5 seconds** for a ClientHello and looks up the visible server name (SNI) in `inbound.routes`, an array of tables. The client supplies the name. DNS resolution of the public name does not select the backend.
+2. Each table needs `host` (exact DNS name string) and `target` (destination string). tauEDGE lowercases ASCII letters and removes one trailing dot. Labels must be 1–63 characters, with letters, digits and interior hyphens only. The full name may contain up to 253 characters. IP literals, ports, wildcards and duplicate names are invalid. Leave `path` at `"/"`.
+3. A valid ClientHello with missing or unmatched SNI uses the optional top-level `inbound.target`. Without it tauEDGE closes the connection. Malformed hellos, invalid names and timeouts fail even with a fallback. Provide a fallback or at least one route.
+4. Routing policy still applies. tauEDGE passes the selected target, the `tls` protocol and any SNI to the router, then replays the original records to the chosen backend. In the example, port 18444 terminates website TLS and port 18445 belongs to a separate tauWAVE service.
 
-Omit `upstream`, `[inbound.tls]`, `handshake_timeout`, `sniff`, `sniff_timeout` and `sniff_override_destination` here. HTTP paths and headers remain encrypted. QUIC uses UDP and needs a separate listener. In the full example, UDP 18443 goes to WAVE on 18447, where HTTP/3 and Hysteria 2 are distinguished.
+Omit `upstream`, `[inbound.tls]`, `handshake_timeout`, `sniff`, `sniff_timeout` and `sniff_override_destination` here. HTTP paths and headers remain encrypted. QUIC uses UDP and needs a separate listener. In the full example, UDP 18443 goes to tauWAVE on 18447, where HTTP/3 and Hysteria 2 are distinguished.
 
 ## Route selection
 
@@ -138,13 +138,13 @@ The runtime can classify `http`, `tls`, `quic` and `dns` in `protocol` rules. Fo
 
 ## Proxy traffic and outbounds
 
-| What already exists? | EDGE configuration | Who authenticates the proxy session? |
+| What already exists? | tauEDGE configuration | Who authenticates the proxy session? |
 | --- | --- | --- |
-| A client already speaks a proxy protocol | `tcp` to a TCP service such as AnyTLS or VLESS. `udp` to a UDP service such as Hysteria 2. Other protocols work if all required streams or datagrams reach the right endpoints. | The downstream service, for example WAVE. EDGE forwards opaque data. |
+| A client already speaks a proxy protocol | `tcp` to a TCP service such as AnyTLS or VLESS. `udp` to a UDP service such as Hysteria 2. Other protocols work if all required streams or datagrams reach the right endpoints. | The downstream service, for example tauWAVE. tauEDGE forwards opaque data. |
 | Several services share a TLS port | `tls_passthrough` and exact visible SNI | The selected TLS backend. |
-| A plain client needs EDGE to reach a service through a peer | `tcp` or `udp` plus a TIDE-enabled `[[outbound]]` selected by a route | EDGE acts as the proxy client with the configured credential. WAVE or another compatible peer checks it. |
+| A plain client needs tauEDGE to reach a service through a peer | `tcp` or `udp` plus a tauTIDE-enabled `[[outbound]]` selected by a route | tauEDGE acts as the proxy client with the configured credential. tauWAVE or another compatible peer checks it. |
 
-A raw TCP forward to a SOCKS server carries its control connection. A separate UDP relay address negotiated by that protocol needs its own reachable path. EDGE has no native SOCKS or HTTP proxy outbound in either build. The gateway rejects `mixed`, `socks`, `http`, `anytls`, `vless`, `hysteria2` and VPN listeners as `inbound.type`. Configure proxy accounts and server credentials on WAVE.
+A raw TCP forward to a SOCKS server carries its control connection. A separate UDP relay address negotiated by that protocol needs its own reachable path. tauEDGE has no native SOCKS or HTTP proxy outbound in either build. The gateway rejects `mixed`, `socks`, `http`, `anytls`, `vless`, `hysteria2` and VPN listeners as `inbound.type`. Configure proxy accounts and server credentials on tauWAVE.
 
 ### Built-in outbound types
 
@@ -162,15 +162,15 @@ Groups require at least one existing member, with no duplicates or dependency cy
 
 [URL test timing](../../gateway/runtime/edge/core/outbound/urltest.hpp) includes the connection, optional TLS and the HTTP response head. A probe has a 15-second deadline. Probes pause after 30 minutes of group inactivity. A failed session dial discards that member's result for future selections. The failed session itself gets the error.
 
-Dialers (`direct`, VPN and TIDE clients) accept `connect_timeout`, a positive duration defaulting to `"10s"`. Direct and VPN outbounds also accept `routing_mark`, an optional nonzero 32-bit unsigned integer for Linux socket marking.
+Dialers (`direct`, VPN and tauTIDE clients) accept `connect_timeout`, a positive duration defaulting to `"10s"`. Direct and VPN outbounds also accept `routing_mark`, an optional nonzero 32-bit unsigned integer for Linux socket marking.
 
-### Optional TIDE clients
+### Optional tauTIDE clients
 
 Check `tauedge --features` for `anytls-outbound`, `vless-tls-outbound` or `hysteria2-outbound`. Prepare the [pinned component sources](../COMPONENTS.md#部署组合), then add `--tide=y` to the [Xmake configuration step](../tutorial/build.md). Each supports both TCP and UDP forwarding. The links below are complete loopback examples. A matching peer is required for traffic to pass.
 
 | `type` and example | Required credential | Protocol-specific fields |
 | --- | --- | --- |
-| [`anytls`](../../examples/gateway-anytls.toml) | Nonempty `password` string | `idle_session_check_interval` and `idle_session_timeout` default to `"30s"` each. TIDE uses 30 seconds for values ≤5 seconds. `min_idle_session` is a nonnegative integer, default 0. These settings control reusable proxy sessions. |
+| [`anytls`](../../examples/gateway-anytls.toml) | Nonempty `password` string | `idle_session_check_interval` and `idle_session_timeout` default to `"30s"` each. tauTIDE uses 30 seconds for values ≤5 seconds. `min_idle_session` is a nonnegative integer, default 0. These settings control reusable proxy sessions. |
 | [`vless`](../../examples/gateway-vless.toml) | `uuid` string, canonical or 32 hex digits | `flow` defaults to the empty string, or use `"xtls-rprx-vision"`. UDP `packet_encoding` defaults to `"xudp"`, the only accepted value. |
 | [`hysteria2`](../../examples/gateway-hysteria2.toml) | Nonempty `password` string | Fixed UDP endpoint. `congestion_control` is `"cubic"` (default) or `"bbr"`. `up_mbps` and `down_mbps` are nonnegative integers, default 0. `quic_connections` is 1–4, default 4 on an unmetered direct path. Nonzero bandwidth or a detour limits it to 1. |
 
@@ -243,4 +243,4 @@ tauedge check -c examples/gateway-pool.toml
 - [Build profile and address parsing](../../gateway/runtime/edge/config/config.cpp) · [Forwarding checks](../../edge/config/gateway.cpp) · [Outbound fields](../../gateway/runtime/edge/config/routing.cpp)
 - [Pool lifecycle](../../edge/node/gateway_upstreams.inc) · [Selection and probes](../../edge/services/gateway/upstream.cpp) · [TLS inspection](../../edge/services/gateway/tls_passthrough.cpp) · [UDP queues](../../edge/services/gateway/udp.cpp)
 - [Routing](../../gateway/runtime/edge/route/router.cpp) · [Retry conditions](../../gateway/runtime/edge/core/relay.cpp) · [Relay limits](../../gateway/runtime/edge/core/relay.hpp) · [Outbound construction](../../gateway/runtime/edge/node/pipeline.cpp) · [Clients and groups](../../gateway/runtime/edge/core/outbound)
-- [Failover and reload tests](../../edge/tests/gateway_tests.cpp) · [UDP capacity](../../edge/tests/gateway_capacity_tests.cpp) · [SNI fallback](../../edge/tests/tls_passthrough_tests.cpp) · [Gateway profile](../../edge/tests/gateway_profile_tests.cpp) · [TIDE and WAVE integration](../../scripts/e2e_gateway_tide.py)
+- [Failover and reload tests](../../edge/tests/gateway_tests.cpp) · [UDP capacity](../../edge/tests/gateway_capacity_tests.cpp) · [SNI fallback](../../edge/tests/tls_passthrough_tests.cpp) · [Gateway profile](../../edge/tests/gateway_profile_tests.cpp) · [tauTIDE and tauWAVE integration](../../scripts/e2e_gateway_tide.py)

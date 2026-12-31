@@ -47,7 +47,7 @@ files = { root = "reports" }
 | `node.proxy_workers` | optional integer | 1–32. Values above 1 require POSIX. |
 | `log.level` | string, `info` | `debug`, `info`, `warn` or `error`. |
 | `[[inbound]]` | table array | Unique `tag`, `type` and numeric `listen` address. See [web](web.md) and [stream forwarding](forwarding.md). |
-| `[[outbound]]`, `[route]`, `[dns]` | optional | Without an outbound EDGE supplies `direct`. See [session routing](routing.md). |
+| `[[outbound]]`, `[route]`, `[dns]` | optional | Without an outbound tauEDGE supplies `direct`. See [session routing](routing.md). |
 | `[[delivery]]` | optional array | Unique `service` + `instance`, positive integer `revision`, simple `source` filename ending in `.toml`. Service is `wave`, `port-client` or `port-server`. [Delivery steps](../COMPONENTS.md#本机配置交付). |
 
 ## Applying a change

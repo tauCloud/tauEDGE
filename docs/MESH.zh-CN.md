@@ -1,10 +1,10 @@
 # 用 mesh 连接两个节点上的服务
 
-[English](MESH.md) · [文档索引](README.md) · [命令、字段与排错](reference/mesh.zh-CN.md)
+[English](MESH.md) · [文档目录](README.zh-CN.md) · [命令、字段与排错](reference/mesh.zh-CN.md)
 
 本页介绍怎样让一个节点上的客户端访问另一个节点上的服务，以及怎样撤销访问、换证书和交付配置。字段约束、授权判定、租约时序和报错含义统一放在[技术参考](reference/mesh.zh-CN.md)。
 
-[连接 PORT](#连接一条-port-链路) · [Unix 套接字](#改用-unix-套接字) · [站点、出口与 VNet](#发布站点出口与-vnet) · [撤销与变更](#撤销访问和变更策略) · [配置交付](#交付本机预先审核的配置) · [旧版迁移](#从旧版分发服务迁移)
+[连接 tauPORT](#连接一条-tauport-链路) · [Unix 套接字](#改用-unix-套接字) · [站点、出口与 VNet](#发布站点出口与-vnet) · [撤销与变更](#撤销访问和变更策略) · [配置交付](#交付本机预先审核的配置) · [旧版迁移](#从旧版分发服务迁移)
 
 `tauedge mesh serve` 在节点之间转发**业务流量**，由授权决定谁能走哪条路径，由租约表示服务当前可用。只想给分节点下发网关配置时，用[配置集群](CLUSTER.zh-CN.md)即可。源站地址固定且网关能直接访问时，也不需要 mesh。
 
@@ -13,11 +13,11 @@ west                                                     east
 PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0.0.1:18443 → PORT server
 ```
 
-默认构建的 `tauedge` 已包含 mesh。mesh、网关和 PORT 或 WAVE 都是独立进程，各自管理配置和凭据。
+默认构建的 `tauedge` 已包含 mesh。mesh、网关和 tauPORT 或 tauWAVE 都是独立进程，各自管理配置和凭据。
 
-## 连接一条 PORT 链路
+## 连接一条 tauPORT 链路
 
-下例让 `west` 上的 PORT 客户端经 mesh 连接 `east` 上的 PORT 服务端。
+下例让 `west` 上的 tauPORT 客户端经 mesh 连接 `east` 上的 tauPORT 服务端。
 
 **1. 准备证书。** 使用专门的 CA，签发四张证书，每张单独用一把密钥。
 
@@ -32,7 +32,7 @@ PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0
 openssl x509 -in east.pem -outform der | openssl dgst -sha256
 ```
 
-**2. 在 `east` 写 `east/mesh.toml`。** 每个节点独占一个私有目录。`target` 是 PORT 服务端的本机端口。
+**2. 在 `east` 写 `east/mesh.toml`。** 每个节点独占一个私有目录。`target` 是 tauPORT 服务端的本机端口。
 
 ```toml
 node = "east"
@@ -59,7 +59,7 @@ resource = "home"
 target = 18443
 ```
 
-**3. 在 `west` 写 `west/mesh.toml`。** `bind` 是留给 PORT 客户端的本机入口，`routes` 填授权 ID。
+**3. 在 `west` 写 `west/mesh.toml`。** `bind` 是留给 tauPORT 客户端的本机入口，`routes` 填授权 ID。
 
 ```toml
 node = "west"
@@ -118,9 +118,9 @@ tauedge mesh check -c west/mesh.toml
 tauedge mesh serve -c west/mesh.toml
 ```
 
-**7. 启动 PORT。** `east` 上 PORT 服务端的 `endpoint` 设为 `127.0.0.1:18443`，`west` 上 PORT 客户端的 `endpoint` 设为 `127.0.0.1:28443`。PORT 自己的证书校验和令牌照常使用。不要给客户端配置绕过 mesh 的直连后备地址。
+**7. 启动 tauPORT。** `east` 上 tauPORT 服务端的 `endpoint` 设为 `127.0.0.1:18443`，`west` 上 tauPORT 客户端的 `endpoint` 设为 `127.0.0.1:28443`。tauPORT 自己的证书校验和令牌照常使用。不要给客户端配置绕过 mesh 的直连后备地址。
 
-**8. 在两端登记租约。** 让服务管理器提供 PORT 进程的 PID，并把适配器和 PORT 放在同一生命周期里。PORT 退出时，适配器会撤回租约。
+**8. 在两端登记租约。** 让服务管理器提供 tauPORT 进程的 PID，并把适配器和 tauPORT 放在同一生命周期里。tauPORT 退出时，适配器会撤回租约。
 
 ```sh
 tauedge mesh maintain -c west/adapter.toml --pid "$PORT_CLIENT_PID"
@@ -140,7 +140,7 @@ tauedge mesh discover -c west/adapter.toml
 tauedge mesh monitor -c west/adapter.toml --route home
 ```
 
-最后从 PORT 客户端发起一次真实连接。租约有效只说明适配器这样声明过，不能证明 18443 上的服务正常。结果为空或连不通时，查[排错表](reference/mesh.zh-CN.md#恢复与排错)。
+最后从 tauPORT 客户端发起一次真实连接。租约有效只说明适配器这样声明过，不能证明 18443 上的服务正常。结果为空或连不通时，查[排错表](reference/mesh.zh-CN.md#恢复与排错)。
 
 ## 改用 Unix 套接字
 
@@ -165,13 +165,13 @@ tauedge mesh monitor -c west/adapter.toml --route home
 
 ## 发布站点、出口与 VNet
 
-步骤与 PORT 相同，只需更换 `kind`、发布端目标和授权动作。
+步骤与 tauPORT 相同，只需更换 `kind`、发布端目标和授权动作。
 
 | `kind` | 发布端 | 消费端怎么用 |
 |---|---|---|
 | `site` | `file = "assets/catalog.bin"`，一个不超过 1 MiB 的文件 | 对 `bind` 发送 HTTP `GET /` |
-| `exit` | `target` 填 WAVE 代理端口 | 程序用原有的 WAVE 登录方式连接 `bind` |
-| `vnet` | `target` 填 WAVE VNet 端口 | WAVE link 的拨号地址改为 `bind`，保留原服务端名称 |
+| `exit` | `target` 填 tauWAVE 代理端口 | 程序用原有的 tauWAVE 登录方式连接 `bind` |
+| `vnet` | `target` 填 tauWAVE VNet 端口 | tauWAVE link 的拨号地址改为 `bind`，保留原服务端名称 |
 
 **把站点对象接到网关。** 站点入口只接受 `GET /`，而网关会原样转发路径。因此给对象单独分配一个域名，不要用 `/catalog` 这样的路径前缀。假设消费端设置了 `bind = 28080`，在网关监听器中添加以下路由。授权动作填 `["read", "monitor"]`。
 
@@ -183,7 +183,7 @@ target = "127.0.0.1:28080"
 
 **经中间节点读取站点。** 只有 `site` 的 `read` 和 `monitor` 可以多跳。以 `["west", "hub", "east"]` 为例，先在 `hub` 和 `east` 登记父授权 `["hub", "east"]`，再在三个节点都登记完整路径，并用 `parent` 指向父授权。两条单跳授权不会自动合并。
 
-**VNet 还要写明网段。** 两端的授权都填写 `source_net = "10.77.1.0/24"` 和 `destination_net = "10.77.0.0/24"`，依次对应路径起点和终点的 WAVE 子网。EDGE 只核对声明的范围，账号、设备和远程网段仍要在 WAVE 中授权。
+**VNet 还要写明网段。** 两端的授权都填写 `source_net = "10.77.1.0/24"` 和 `destination_net = "10.77.0.0/24"`，依次对应路径起点和终点的 tauWAVE 子网。tauEDGE 只核对声明的范围，账号、设备和远程网段仍要在 tauWAVE 中授权。
 
 **配置备用来源。** 消费端的 `routes` 可按优先级列出多条授权。网关只在交付数据前切换来源，已开始的流不会重放。
 
@@ -215,7 +215,7 @@ tauedge mesh invalidate -c east/adapter.toml --version 1
 
 ## 交付本机预先审核的配置
 
-消费端可以请求发布端启用一份**已经放在发布端本机**的 PORT 或 WAVE 配置，自己只能选择版本号，不能指定路径、上传内容或执行命令。
+消费端可以请求发布端启用一份**已经放在发布端本机**的 tauPORT 或 tauWAVE 配置，自己只能选择版本号，不能指定路径、上传内容或执行命令。
 
 1. 在发布端按[本机配置交付](COMPONENTS.md#本机配置交付)准备清单、源文件和独立程序。
 2. 在发布端对应的 `[[service]]` 后紧接着添加映射。

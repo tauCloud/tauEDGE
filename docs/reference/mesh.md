@@ -10,18 +10,18 @@ A **grant** describes which calls may follow a named path. A **lease** says a pa
 
 ## How one connection travels
 
-Run `tauedge mesh serve` on both nodes. Start PORT and its lease adapters independently. The [configuration cluster](cluster.md) distributes gateway files separately. Mesh **carries the actual stream**.
+Run `tauedge mesh serve` on both nodes. Start tauPORT and its lease adapters independently. The [configuration cluster](cluster.md) distributes gateway files separately. Mesh **carries the actual stream**.
 
 ```text
 west                                                     east
 PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0.0.1:18443 → PORT server
 ```
 
-In the [guide's PORT example](../MESH.md#connect-a-port-tunnel), `west` is the consumer and `east` the origin. The origin declares the one local port that a resource reaches. The client cannot choose another destination.
+In the [guide's tauPORT example](../MESH.md#connect-a-tauport-tunnel), `west` is the consumer and `east` the origin. The origin declares the one local port that a resource reaches. The client cannot choose another destination.
 
 1. Both adapters publish a lease to their own local mesh. The adapters stay outside the data path.
-2. A client connects to `west` on 28443. EDGE checks its local lease and the `connect` permission for `home`, then opens a mutually authenticated connection to `east`.
-3. `east` verifies the previous hop, grant and local origin lease before connecting to 18443. PORT still authenticates its own users. A valid mesh lease gives no assurance that a process is listening on 18443.
+2. A client connects to `west` on 28443. tauEDGE checks its local lease and the `connect` permission for `home`, then opens a mutually authenticated connection to `east`.
+3. `east` verifies the previous hop, grant and local origin lease before connecting to 18443. tauPORT still authenticates its own users. A valid mesh lease gives no assurance that a process is listening on 18443.
 
 ## Commands
 
@@ -44,7 +44,7 @@ One-shot adapter commands print JSON. Check lease activity with `status`. Only `
 
 ## Node policy
 
-[Types and defaults](../../apps/tauedge/mesh.hpp#L49) · [Validation](../../apps/tauedge/mesh_policy.cpp#L83) · [Full examples](../MESH.md#connect-a-port-tunnel)
+[Types and defaults](../../apps/tauedge/mesh.hpp#L49) · [Validation](../../apps/tauedge/mesh_policy.cpp#L83) · [Full examples](../MESH.md#connect-a-tauport-tunnel)
 
 Paths are strings relative to the containing TOML. A label matches `[a-z0-9][a-z0-9_-]{0,63}`. Ports are uint16 from 1 through 65535. Node, peer and service IDs share a namespace. Grant IDs have their own namespace. Omit unused optional fields. Arrays default to empty unless required.
 
@@ -88,15 +88,15 @@ Every `[[grant]]` needs a unique `id`, the three resource labels, `path` (array 
 | Kind | Two-node actions | Data path |
 |---|---|---|
 | `site` | `read`, `monitor`, `invalidate` | A fixed object, served by the consumer on `GET /`. |
-| `port` | `connect`, `monitor`, `write` | One TCP hop to the declared PORT service. |
-| `exit` | `connect`, `monitor`, `write` | One TCP hop to a WAVE proxy. WAVE owns the exit policy. |
-| `vnet` | `connect`, `monitor`, `write` | One TCP hop to a WAVE VNet listener. WAVE authenticates devices. |
+| `port` | `connect`, `monitor`, `write` | One TCP hop to the declared tauPORT service. |
+| `exit` | `connect`, `monitor`, `write` | One TCP hop to a tauWAVE proxy. tauWAVE owns the exit policy. |
+| `vnet` | `connect`, `monitor`, `write` | One TCP hop to a tauWAVE VNet listener. tauWAVE authenticates devices. |
 
 **Direction.** Register the path on every node along it. Each node needs its adjacent peers. The last node needs a local origin for the tuple. [Dispatch](../../apps/tauedge/mesh.cpp#L331) checks the caller against the preceding hop and compares grant ID, resource tuple, ordered path, parent and network strings. Each node checks its own actions and expiry. Only a call allowed at every hop succeeds. `monitor` and `connect` are independent permissions.
 
 **Delegation.** Only `site` allows paths longer than two nodes and only for `read` and `monitor`. Set `parent` (grant ID) on the child path. For `["west","hub","east"]`, register the full grant everywhere. Both hub and east also need the parent grant for `["hub","east"]`. The [parent check](../../apps/tauedge/mesh_policy.cpp#L226) requires the same resource, all child actions and an expiry at least as late. Apply the same rule recursively. Two-node grants omit `parent`. Separate direct grants never combine automatically.
 
-**VNet.** Only `vnet` requires `source_net` and `destination_net` (CIDR strings). Use network addresses with nonzero prefix lengths and one address family. The first node owns the source prefix and the last owns the destination. Within a tenant, [overlap](../../apps/tauedge/mesh_policy.cpp#L200) is allowed only for identical prefixes with the same owner. EDGE checks declarations. Configure device and subnet access separately in WAVE.
+**VNet.** Only `vnet` requires `source_net` and `destination_net` (CIDR strings). Use network addresses with nonzero prefix lengths and one address family. The first node owns the source prefix and the last owns the destination. Within a tenant, [overlap](../../apps/tauedge/mesh_policy.cpp#L200) is allowed only for identical prefixes with the same owner. tauEDGE checks declarations. Configure device and subnet access separately in tauWAVE.
 
 ## Lease lifetime
 
@@ -125,13 +125,13 @@ For `write`, define [`[service.delivery]`](../MESH.md#deliver-a-prepared-local-c
 
 | Field | Meaning |
 |---|---|
-| `config` | Local EDGE manifest containing exactly one matching `[[delivery]]` entry for the program and instance. |
+| `config` | Local tauEDGE manifest containing exactly one matching `[[delivery]]` entry for the program and instance. |
 | `bin_dir` | Directory holding the validator executable `tau<program>`. |
 | `directory` | Local source and destination directory. The manifest's `source` must be a filename only. |
 | `program` | `port-server` or `port-client` for `port`, `wave` for `vnet` or `exit`. |
 | `instance` | Instance label used in the manifest and filename. |
 
-The requester selects a version. [Staging](../../apps/tauedge/mesh_delivery.cpp#L137) reads up to 4 MiB of local source and requires the exact manifest revision. For new content it calls the service's `check -c` on a temporary file, rechecks the bytes and authorization, then atomically publishes `tauedge-<program>-<instance>.managed.toml`. The [stage deadline](../../apps/tauedge/mesh.cpp#L256) is 6 seconds. Identical bytes can return immediately. Changes require a higher version and the correct managed header. `validated-and-staged` acknowledges local placement only. Confirm activation separately in PORT or WAVE.
+The requester selects a version. [Staging](../../apps/tauedge/mesh_delivery.cpp#L137) reads up to 4 MiB of local source and requires the exact manifest revision. For new content it calls the service's `check -c` on a temporary file, rechecks the bytes and authorization, then atomically publishes `tauedge-<program>-<instance>.managed.toml`. The [stage deadline](../../apps/tauedge/mesh.cpp#L256) is 6 seconds. Identical bytes can return immediately. Changes require a higher version and the correct managed header. `validated-and-staged` acknowledges local placement only. Confirm activation separately in tauPORT or tauWAVE.
 
 ## Recovery and diagnostics
 
@@ -146,4 +146,4 @@ Each node owns its directory, `mesh.lock` and [`mesh.state`](../../apps/tauedge/
 | `discover` empty or `monitor` works but traffic fails | Check both service leases, clock, route order, exact grant descriptors and each hop's permissions. Verify `read` or `connect` separately and test the actual origin. |
 | `mesh operation denied` or closed control connection | Compare adapter and node identities in both directions. Check loopback access or both socket UIDs. [Audit JSON](../../apps/tauedge/mesh.cpp#L205) uses `epoch` for policy revision, `at` for Unix time and `decision` for the event. `allow` records a passed authorization check. A later `unavailable` or `deny` can still follow. Audit output omits certificates, tokens, objects and TOML content. |
 
-The [three-node test](../../scripts/e2e_mesh.py) covers delegation, live PORT and WAVE traffic, revocation, migration, restart and failure handling. After [building the separate programs](../COMPONENTS.md#部署组合), run `python3 -I -B scripts/e2e_mesh.py build-services/bin`. It needs a Python with TLS 1.3 and no virtual interface or administrator access.
+The [three-node test](../../scripts/e2e_mesh.py) covers delegation, live tauPORT and tauWAVE traffic, revocation, migration, restart and failure handling. After [building the separate programs](../COMPONENTS.md#部署组合), run `python3 -I -B scripts/e2e_mesh.py build-services/bin`. It needs a Python with TLS 1.3 and no virtual interface or administrator access.

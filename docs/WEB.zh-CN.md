@@ -1,6 +1,6 @@
 # 发布网站和反向代理
 
-[English](WEB.md) · [文档索引](README.md) · [入门教程](tutorial/01-site.zh-CN.md) · [字段、限制与错误码](reference/web.zh-CN.md)
+[English](WEB.md) · [文档目录](README.zh-CN.md) · [本机试用](tutorial/site.zh-CN.md) · [字段、限制与错误码](reference/web.zh-CN.md)
 
 本页按任务介绍怎样发布网站、接入源站、开启缓存，以及代理 WebSocket 和 gRPC。字段默认值、匹配规则、运行限制和错误码统一放在[技术参考](reference/web.zh-CN.md)。
 
@@ -52,7 +52,7 @@ curl --noproxy '*' -4fsS --http2 --cacert examples/tls/example-ca.pem https://lo
 curl --noproxy '*' -4fsS --http3-only --cacert examples/tls/example-ca.pem https://localhost:18443/
 ```
 
-三次都应返回包含 `Your site is live.` 的首页。`/api` 还需要 8080 上的应用，可按[教程](tutorial/02-api.zh-CN.md)启动。
+三次都应返回包含 `Your site is live.` 的首页。`/api` 还需要 8080 上的应用，可以用[示例订单服务](tutorial/site.zh-CN.md#接上订单服务)。
 
 ![同一域名的 TCP 与 UDP 请求经过各自入口，按路径选择文件或 HTTP 源站](diagrams/request.zh-CN.svg)
 
@@ -88,7 +88,7 @@ files = { root = "dist", index = "", cache_control = "public, max-age=300" }
 upstream_ca_file = "origin-ca.pem"
 ```
 
-源站还要验证网关身份，或者需要限制每条路由允许哪些节点读取时，参见[节点直连](DISTRIBUTION.md#节点直连)。从多个 PORT 源站中自动选择时，使用[签名目录](DISTRIBUTION.md#签名目录与自动选源)。
+源站还要验证网关身份，或者需要限制每条路由允许哪些节点读取时，参见[节点直连](DISTRIBUTION.md#节点直连)。从多个 tauPORT 源站中自动选择时，使用[签名目录](DISTRIBUTION.md#签名目录与自动选源)。
 
 ## 缓存公开资源
 
@@ -141,9 +141,9 @@ max_response_bytes = 8388608
 
 ## 与代理共用一个端口
 
-网站可以和 AnyTLS、Hysteria 2 共用同一个端口号。TCP 上由 EDGE 按 SNI 分流，UDP 上由 [tauWAVE](https://github.com/tauCloud/tauWAVE) 处理 QUIC，再把网站请求交回 EDGE。[教程](tutorial/04-shared.zh-CN.md)解释了每一条路径，这里只列部署步骤。需要 WAVE 0.1.0-alpha.3 或更高版本。
+网站可以和 AnyTLS、Hysteria 2 共用同一个端口号。TCP 上由 tauEDGE 按 SNI 分流，UDP 上由 [tauWAVE](https://github.com/tauCloud/tauWAVE) 处理 QUIC，再把网站请求交回 tauEDGE。[网站与代理共用端口](tutorial/shared-port.zh-CN.md)解释了每一条路径，这里只列部署步骤。需要 tauWAVE 0.1.0-alpha.3 或更高版本。
 
-1. 停止上面的双监听示例。从仓库根目录在三个终端分别启动源站、[WAVE](../examples/site-wave.toml) 和 [EDGE](../examples/site-and-gateway.toml)。
+1. 停止上面的双监听示例。从仓库根目录在三个终端分别启动源站、[tauWAVE](../examples/site-wave.toml) 和 [tauEDGE](../examples/site-and-gateway.toml)。
 
    ```sh
    python3 -m http.server 8080 --bind 127.0.0.1 --directory examples/www
@@ -159,6 +159,6 @@ max_response_bytes = 8388608
 
 2. 用上面的三条 curl 命令验证网站。`--http3-only` 可以防止客户端退回 TCP。
 3. 给代理域名配置单独的证书。示例证书只覆盖 `localhost`，不覆盖 `proxy.example.org`。不要关闭证书验证。
-4. 部署时更换全部示例凭据、证书和域名，同时更新 EDGE 两个网站监听器的 Host 路由。
+4. 部署时更换全部示例凭据、证书和域名，同时更新 tauEDGE 两个网站监听器的 Host 路由。
 
-WAVE 停止时，TCP 网站仍可访问，HTTP/3 和代理会中断。网站自己需要处理 `POST /auth`，或 Hysteria 2 要使用 `obfs`、`realm`、`masquerade` 时，请把 HTTP/3 和 Hysteria 2 分开监听。WAVE 能看到网站明文，部署前先读[共享 QUIC 入口的安全边界](NODE_ACCESS.md#共享-quic-入口)。
+tauWAVE 停止时，TCP 网站仍可访问，HTTP/3 和代理会中断。网站自己需要处理 `POST /auth`，或 Hysteria 2 要使用 `obfs`、`realm`、`masquerade` 时，请把 HTTP/3 和 Hysteria 2 分开监听。tauWAVE 能看到网站明文，部署前先读[共享 QUIC 入口的安全边界](NODE_ACCESS.md#共享-quic-入口)。

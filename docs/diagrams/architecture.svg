@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="452" viewBox="0 0 860 452" role="img" aria-labelledby="t d">
-<title id="t">What connects to the gateway</title>
-<desc id="d">The gateway reaches files and services directly. Mesh, PORT and WAVE are optional processes on the path. The cluster watcher only writes configuration.</desc>
+<title id="t">tauEDGE architecture</title>
+<desc id="d">Clients reach the gateway over HTTP, TLS, TCP or UDP. The gateway routes each request and connects to a backend directly, or through mesh, tauPORT or tauWAVE. A cluster agent can write the gateway configuration.</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
   .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
@@ -19,47 +19,73 @@
 <marker id="r" markerWidth="11" markerHeight="11" refX="7" refY="4" orient="auto" markerUnits="userSpaceOnUse" viewBox="0 0 8 8"><path d="M0 0L8 4L0 8Z" class="ar"/></marker>
 </defs>
 <rect width="860" height="452" class="bg"/>
-<rect x="16" y="136" width="112" height="60" rx="6" class="box"/>
-<text x="72.0" y="171.0" class="b m">Client</text>
-<rect x="196" y="24" width="150" height="290" rx="6" class="box"/>
-<text x="271" y="160" class="b m">tauedge run</text>
-<text x="271" y="182" class="s m">gateway</text>
-<path d="M128 166H189" class="" marker-end="url(#i)"/>
-<text x="160" y="156" class="halo m s">TCP</text>
-<text x="160" y="186" class="halo m s">UDP</text>
-<path d="M346 49H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="24" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="54" class="m">Local files</text>
-<path d="M346 109H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="84" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="114" class="m">A service you can dial</text>
-<path d="M346 169H407" class="" marker-end="url(#i)"/>
-<rect x="414" y="144" width="136" height="50" rx="6" class="box opt"/>
-<text x="482" y="174" class="b m">tauedge mesh</text>
-<path d="M550 169H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="144" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="174" class="m">A service on another node</text>
-<path d="M346 229H407" class="" marker-end="url(#i)"/>
-<rect x="414" y="204" width="136" height="50" rx="6" class="box opt"/>
-<text x="482" y="234" class="b m">tauPORT</text>
-<path d="M550 229H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="204" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="234" class="m">A host that only dials out</text>
-<path d="M346 289H407" class="" marker-end="url(#i)"/>
-<rect x="414" y="264" width="136" height="50" rx="6" class="box opt"/>
-<text x="482" y="294" class="b m">tauWAVE</text>
-<path d="M550 289H593" class="" marker-end="url(#i)"/>
-<rect x="600" y="264" width="248" height="50" rx="6" class="box"/>
-<text x="724" y="294" class="m">Proxy and VPN access</text>
-<rect x="16" y="372" width="146" height="56" rx="6" class="box opt"/>
-<text x="89.0" y="395.0" class="b m">cluster serve</text>
-<text x="89.0" y="415.0" class="s m">config center</text>
-<rect x="196" y="372" width="150" height="56" rx="6" class="box opt"/>
-<text x="271.0" y="395.0" class="b m">cluster watch</text>
-<text x="271.0" y="415.0" class="s m">on this host</text>
-<path d="M162 400H189" class="" marker-end="url(#i)"/>
-<path d="M271 372V321" class="" marker-end="url(#i)"/>
-<text x="284" y="350" class="halo s">writes the gateway TOML</text>
-<rect x="414" y="386" width="28" height="28" rx="4" class="box opt"/>
-<text x="454" y="405" class="s">Optional, separate process</text>
+<rect x="10" y="136" width="88" height="60" rx="6" class="box"/>
+<text x="54.0" y="171.0" class="b m">Client</text>
+<path d="M98 166H133" class="" marker-end="url(#i)"/>
+<rect x="140" y="16" width="400" height="300" rx="10" class="zone"/>
+<text x="154" y="40" class="b">tauEDGE</text>
+<text x="526" y="40" class="s e">gateway process</text>
+<text x="213.0" y="68" class="b m">Listeners</text>
+<rect x="154" y="82" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="109" class="m">HTTP/1.1 · 2</text>
+<rect x="154" y="138" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="165" class="m">HTTP/3</text>
+<rect x="154" y="194" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="221" class="m">TLS (SNI)</text>
+<rect x="154" y="250" width="118" height="44" rx="6" class="box"/>
+<text x="213.0" y="277" class="m">TCP · UDP</text>
+<text x="347.0" y="68" class="b m">Routing</text>
+<rect x="286" y="82" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="109" class="m">Host · path</text>
+<rect x="286" y="138" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="165" class="m">Static files</text>
+<rect x="286" y="194" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="221" class="m">Cache</text>
+<rect x="286" y="250" width="122" height="44" rx="6" class="box"/>
+<text x="347.0" y="277" class="m">Policy · DNS</text>
+<text x="474.0" y="68" class="b m">Outbounds</text>
+<rect x="422" y="82" width="104" height="44" rx="6" class="box"/>
+<text x="474.0" y="109" class="m">Direct</text>
+<rect x="422" y="138" width="104" height="44" rx="6" class="box"/>
+<text x="474.0" y="165" class="m">Pool</text>
+<rect x="422" y="194" width="104" height="44" rx="6" class="box opt"/>
+<text x="474.0" y="221" class="m">tauTIDE</text>
+<text x="279" y="68" class="s m">→</text>
+<text x="415" y="68" class="s m">→</text>
+<path d="M540 44H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="16" width="270" height="56" rx="6" class="box"/>
+<text x="715" y="49" class="m">Websites, APIs, TCP/UDP services</text>
+<path d="M540 126H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="98" width="104" height="56" rx="6" class="box opt"/>
+<text x="632.0" y="131.0" class="b m">mesh</text>
+<path d="M684 126H709" class="" marker-end="url(#i)"/>
+<rect x="716" y="98" width="134" height="56" rx="6" class="box"/>
+<text x="783.0" y="121.0" class="b m">Another node</text>
+<text x="783.0" y="141.0" class="s m">authorized services</text>
+<path d="M540 208H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="180" width="104" height="56" rx="6" class="box opt"/>
+<text x="632.0" y="213.0" class="b m">tauPORT</text>
+<path d="M684 208H709" class="" marker-end="url(#i)"/>
+<rect x="716" y="180" width="134" height="56" rx="6" class="box"/>
+<text x="783.0" y="203.0" class="b m">Private host</text>
+<text x="783.0" y="223.0" class="s m">only dials out</text>
+<path d="M540 290H573" class="" marker-end="url(#i)"/>
+<rect x="580" y="262" width="104" height="56" rx="6" class="box opt"/>
+<text x="632.0" y="295.0" class="b m">tauWAVE</text>
+<path d="M684 290H709" class="" marker-end="url(#i)"/>
+<rect x="716" y="262" width="134" height="56" rx="6" class="box"/>
+<text x="783.0" y="285.0" class="b m">Proxy and VPN</text>
+<text x="783.0" y="305.0" class="s m">signs users in</text>
+<rect x="580" y="376" width="150" height="56" rx="6" class="box opt"/>
+<text x="655.0" y="399.0" class="b m">Config center</text>
+<text x="655.0" y="419.0" class="s m">cluster serve</text>
+<rect x="265" y="376" width="150" height="56" rx="6" class="box opt"/>
+<text x="340.0" y="399.0" class="b m">Sync agent</text>
+<text x="340.0" y="419.0" class="s m">cluster watch</text>
+<path d="M580 404H422" class="" marker-end="url(#i)"/>
+<text x="500" y="394" class="halo m s">snapshots</text>
+<path d="M340 376V323" class="" marker-end="url(#i)"/>
+<text x="354" y="352" class="halo s">writes TOML, gateway reloads</text>
+<rect x="16" y="392" width="24" height="24" rx="4" class="box opt"/>
+<text x="50" y="409" class="s">Optional</text>
 </svg>

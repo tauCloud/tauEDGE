@@ -14,9 +14,9 @@ package set here with integration tests. See [package updates](docs/COMPONENTS.m
 
 | Path | What lives there | May depend on |
 |---|---|---|
-| `gateway/` | Standalone host, contracts and address codecs | PACE, glaze and optional TIDE client |
+| `gateway/` | Standalone host, contracts and address codecs | PACE, glaze and optional tauTIDE client |
 | `deps/src/tau_<name>/` | Generated package sources | Change these in the upstream repository |
-| `deps/src/tau_wave/runtime/edge` | Shared host, proxy and VPN services | FIN, TIDE and optional PORT |
+| `deps/src/tau_wave/runtime/edge` | Shared host, proxy and VPN services | tauFIN, tauTIDE and optional tauPORT |
 | `edge/` | Gateway, site routing, composition and integration tests | Core contracts, PACE and glaze |
 | `apps/` | Executables and SDKs | Node composition and shared libraries |
 
@@ -38,7 +38,7 @@ Windows CI uses the runner's default MSVC toolset. PACE 1.3.4 and later include 
 If a cached package repository cannot find PACE 1.4.1 or the development packages, run `xmake repo -P deps -u tau-repo` and `xmake repo -u tau-repo` before configuring again.
 To build against a local PACE checkout, set `PACE_PACKAGE_SOURCEDIR=/path/to/PACE` before `xmake f`.
 
-The mobile SDK builds the WAVE client runtime without gateway services. Run the host steps before selecting a cross toolchain.
+The mobile SDK builds the tauWAVE client runtime without gateway services. Run the host steps before selecting a cross toolchain.
 
 ```sh
 xmake f -c -P deps --components=all -y

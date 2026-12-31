@@ -10,18 +10,18 @@
 
 ## 一条连接怎么走
 
-两个节点都运行 `tauedge mesh serve`，PORT 和租约适配器各自独立启动。[配置集群](cluster.zh-CN.md)负责分发网关文件。Mesh 在这里**实际承载业务字节流**。
+两个节点都运行 `tauedge mesh serve`，tauPORT 和租约适配器各自独立启动。[配置集群](cluster.zh-CN.md)负责分发网关文件。Mesh 在这里**实际承载业务字节流**。
 
 ```text
 west                                                     east
 PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0.0.1:18443 → PORT server
 ```
 
-以[指南中的 PORT 链路](../MESH.zh-CN.md#连接一条-port-链路)为例，`west` 是消费端，`east` 是发布端。发布端为资源指定唯一的本机目标端口，客户端无法另选目的地。
+以[指南中的 tauPORT 链路](../MESH.zh-CN.md#连接一条-tauport-链路)为例，`west` 是消费端，`east` 是发布端。发布端为资源指定唯一的本机目标端口，客户端无法另选目的地。
 
 1. 两个适配器分别向本机 mesh 登记租约。业务数据不经过适配器。
-2. 客户端连接 `west` 的 28443。EDGE 核对本地租约和 `home` 授权的 `connect` 权限，再与 `east` 建立双向认证连接。
-3. `east` 核对上一跳、授权及本机发布端租约后，才连接 18443。PORT 仍会自行验证用户。即使租约有效，也要单独确认 18443 上确实有服务监听。
+2. 客户端连接 `west` 的 28443。tauEDGE 核对本地租约和 `home` 授权的 `connect` 权限，再与 `east` 建立双向认证连接。
+3. `east` 核对上一跳、授权及本机发布端租约后，才连接 18443。tauPORT 仍会自行验证用户。即使租约有效，也要单独确认 18443 上确实有服务监听。
 
 ## 命令
 
@@ -44,7 +44,7 @@ PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0
 
 ## 节点策略
 
-[类型和默认值](../../apps/tauedge/mesh.hpp#L49) · [加载校验](../../apps/tauedge/mesh_policy.cpp#L83) · [完整示例](../MESH.zh-CN.md#连接一条-port-链路)
+[类型和默认值](../../apps/tauedge/mesh.hpp#L49) · [加载校验](../../apps/tauedge/mesh_policy.cpp#L83) · [完整示例](../MESH.zh-CN.md#连接一条-tauport-链路)
 
 路径是相对于本 TOML 所在目录的字符串。标识符匹配 `[a-z0-9][a-z0-9_-]{0,63}`。端口为 uint16，取值 1–65535。本节点、对端和服务的 ID 不能重名。授权 ID 在授权列表中单独判重。未用的可选字段请省略。非必填数组默认为空。
 
@@ -88,15 +88,15 @@ PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0
 | 类型 | 两节点路径可用动作 | 数据路径 |
 |---|---|---|
 | `site` | `read`、`monitor`、`invalidate` | 固定对象，消费端通过 `GET /` 提供。 |
-| `port` | `connect`、`monitor`、`write` | 单跳 TCP 到登记的 PORT 服务。 |
-| `exit` | `connect`、`monitor`、`write` | 单跳 TCP 到 WAVE 代理，出口策略由 WAVE 决定。 |
-| `vnet` | `connect`、`monitor`、`write` | 单跳 TCP 到 WAVE VNet 监听器，设备由 WAVE 认证。 |
+| `port` | `connect`、`monitor`、`write` | 单跳 TCP 到登记的 tauPORT 服务。 |
+| `exit` | `connect`、`monitor`、`write` | 单跳 TCP 到 tauWAVE 代理，出口策略由 tauWAVE 决定。 |
+| `vnet` | `connect`、`monitor`、`write` | 单跳 TCP 到 tauWAVE VNet 监听器，设备由 tauWAVE 认证。 |
 
 **方向。** 路径上的每个节点都要登记这条授权和相邻节点。终点还须具备对应资源的本机发布端。[转发时](../../apps/tauedge/mesh.cpp#L331)会检查调用者是否为指定上一跳，逐项比对授权 ID、资源三项、有序路径、父授权和网段字符串。每个节点独立检查自己的动作和期限。所有跳都允许才能成功。`monitor` 与 `connect` 互相独立。
 
 **转授。** 超过两个节点的路径仅允许 `site` 的 `read` 和 `monitor`。在子授权中填写 `parent`（父授权 ID）。以 `["west","hub","east"]` 为例，三端都须登记完整子路径，hub 和 east 还须登记 `["hub","east"]` 的父授权。[父授权检查](../../apps/tauedge/mesh_policy.cpp#L226)要求资源一致、动作覆盖子授权、到期时间不早于子授权。更长路径逐层执行相同规则。两节点授权须省略 `parent`。多条直连授权不会自动合并。
 
-**VNet。** 只有 `vnet` 必填 `source_net` 和 `destination_net`（CIDR 字符串）。使用同一地址族、前缀长度非零的网络地址。源网段属于路径起点，目标网段属于终点。同一租户内只有前缀完全相同且所属节点一致时才允许[网段重叠](../../apps/tauedge/mesh_policy.cpp#L200)。EDGE 核对声明的范围。设备和子网访问权仍须在 WAVE 中配置。
+**VNet。** 只有 `vnet` 必填 `source_net` 和 `destination_net`（CIDR 字符串）。使用同一地址族、前缀长度非零的网络地址。源网段属于路径起点，目标网段属于终点。同一租户内只有前缀完全相同且所属节点一致时才允许[网段重叠](../../apps/tauedge/mesh_policy.cpp#L200)。tauEDGE 核对声明的范围。设备和子网访问权仍须在 tauWAVE 中配置。
 
 ## 租约生命周期
 
@@ -125,13 +125,13 @@ PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0
 
 | 字段 | 含义 |
 |---|---|
-| `config` | 本机 EDGE 清单，`[[delivery]]` 中恰好一项匹配程序和实例。 |
+| `config` | 本机 tauEDGE 清单，`[[delivery]]` 中恰好一项匹配程序和实例。 |
 | `bin_dir` | 校验程序 `tau<program>` 所在目录。 |
 | `directory` | 本机源文件和目标文件目录。清单的 `source` 只能是文件名。 |
 | `program` | `port` 可选 `port-server` 或 `port-client`，`vnet` 和 `exit` 使用 `wave`。 |
 | `instance` | 清单和输出文件名中的实例标识。 |
 
-请求方只能选择版本。[交付过程](../../apps/tauedge/mesh_delivery.cpp#L137)读取最多 4 MiB 的本机源文件，要求版本与清单完全一致。内容有变时调用独立程序的 `check -c` 检查临时文件，复核文件字节和权限后原子写入 `tauedge-<program>-<instance>.managed.toml`。[交付时限](../../apps/tauedge/mesh.cpp#L256)为 6 秒。字节完全一致可直接返回。更新已有文件要求原托管头正确且新版本更高。`validated-and-staged` 仅确认本机文件已就位。请在 PORT 或 WAVE 中另行确认是否生效。
+请求方只能选择版本。[交付过程](../../apps/tauedge/mesh_delivery.cpp#L137)读取最多 4 MiB 的本机源文件，要求版本与清单完全一致。内容有变时调用独立程序的 `check -c` 检查临时文件，复核文件字节和权限后原子写入 `tauedge-<program>-<instance>.managed.toml`。[交付时限](../../apps/tauedge/mesh.cpp#L256)为 6 秒。字节完全一致可直接返回。更新已有文件要求原托管头正确且新版本更高。`validated-and-staged` 仅确认本机文件已就位。请在 tauPORT 或 tauWAVE 中另行确认是否生效。
 
 ## 恢复与排错
 
@@ -146,4 +146,4 @@ PORT client → 127.0.0.1:28443 → EDGE ═══ mTLS ═══ EDGE → 127.0
 | `discover` 为空，或 `monitor` 成功但业务不通 | 核对两端服务租约、时钟、路由顺序、授权各项及逐跳权限。单独检查 `read` 或 `connect` 并测试真实目标服务。 |
 | `mesh operation denied` 或控制连接关闭 | 双向核对适配器和节点身份，检查回环访问或套接字两端 UID。[审计 JSON](../../apps/tauedge/mesh.cpp#L205)中 `epoch` 表示策略版本，`at` 表示 Unix 时间，`decision` 表示事件。`allow` 只说明通过一次授权检查，后续仍可能出现 `unavailable` 或 `deny`。审计不记录证书、令牌、对象或 TOML 内容。 |
 
-[三节点联测](../../scripts/e2e_mesh.py)覆盖转授、真实 PORT 和 WAVE 流量、撤销、迁移、重启和故障处理。[构建各独立程序](../COMPONENTS.md#部署组合)后运行 `python3 -I -B scripts/e2e_mesh.py build-services/bin`。需要支持 TLS 1.3 的 Python，无需虚拟网卡或管理员权限。
+[三节点联测](../../scripts/e2e_mesh.py)覆盖转授、真实 tauPORT 和 tauWAVE 流量、撤销、迁移、重启和故障处理。[构建各独立程序](../COMPONENTS.md#部署组合)后运行 `python3 -I -B scripts/e2e_mesh.py build-services/bin`。需要支持 TLS 1.3 的 Python，无需虚拟网卡或管理员权限。

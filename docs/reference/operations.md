@@ -2,7 +2,7 @@
 
 [Reference](README.md) · [简体中文](operations.zh-CN.md) · [Configuration and reload](config.md) · [Local API](../../api/management.yaml) · [Backend API](../../api/openapi.yaml)
 
-Which process owns the data you want? Query **tauEDGE** for gateway listeners and sessions. Query **tauWAVE** for proxy users, devices and quotas enforced there. Enabling TIDE adds outbound clients to EDGE. It does not move WAVE's proxy listeners into the gateway. Give each process a distinct node ID, keys, management port and ledger. Counting the same flow at both processes doubles the reported traffic.
+Which process owns the data you want? Query **tauEDGE** for gateway listeners and sessions. Query **tauWAVE** for proxy users, devices and quotas enforced there. Enabling tauTIDE adds outbound clients to tauEDGE. It does not move tauWAVE's proxy listeners into the gateway. Give each process a distinct node ID, keys, management port and ledger. Counting the same flow at both processes doubles the reported traffic.
 
 [Configuration](#configuration) · [Local API](#local-api) · [Backend requests](#backend-requests) · [Accounting](#accounting) · [Offline commands](#offline-commands)
 
@@ -92,7 +92,7 @@ Only `users/kick` takes a body. Cancellation leaves future admission unchanged. 
 
 ## Backend requests
 
-Append the following paths to `backend.url` after removing a final slash. EDGE signs the complete path including the configured prefix with its backend key. Each exchange has a 10 s deadline, a 16 KiB response header limit and a 1 MiB response body limit. Redirects are disabled. See [backend integration](../CONTROL.md#后端对接) and [OpenAPI](../../api/openapi.yaml).
+Append the following paths to `backend.url` after removing a final slash. tauEDGE signs the complete path including the configured prefix with its backend key. Each exchange has a 10 s deadline, a 16 KiB response header limit and a 1 MiB response body limit. Redirects are disabled. See [backend integration](../CONTROL.md#后端对接) and [OpenAPI](../../api/openapi.yaml).
 
 | Endpoint | Expected response |
 | --- | --- |
@@ -101,13 +101,13 @@ Append the following paths to `backend.url` after removing a final slash. EDGE s
 | `POST /edge/{node}/status` | 2xx for the heartbeat, including process totals and sync state |
 | `POST /edge/{node}/traffic` | 2xx with the exact receipt, e.g. `{"seq":4}`. Commit increments and deduplicate by `(node, seq)` atomically |
 
-A full policy has a positive `revision` and exactly the sections listed in `managed`. `routes` replaces node `[route]`, leaving website `inbound.routes` local. `limits` replaces `[[account]]`. `users` covers proxy listeners in WAVE. An EDGE gateway has no such listeners, so if delegated the users map must be empty. [Policy scope](../CONTROL.md#托管与生效)
+A full policy has a positive `revision` and exactly the sections listed in `managed`. `routes` replaces node `[route]`, leaving website `inbound.routes` local. `limits` replaces `[[account]]`. `users` covers proxy listeners in tauWAVE. An tauEDGE gateway has no such listeners, so if delegated the users map must be empty. [Policy scope](../CONTROL.md#托管与生效)
 
 With delegation, startup requires a usable cached policy or a valid online replacement before serving. Later sync failures retain the last applied policy. Reporting runs independently, so traffic retries may arrive before registration. [Offline behavior](../CONTROL.md#离线运行和恢复)
 
 ## Accounting
 
-**Why is `stats/users` empty when `status` shows active sessions?** Process totals include sessions without an account. The ledger and traffic reports count only sessions mapped to an account at admission, grouped by `(period, account_id, device_id, inbound_tag, user)`. Gateway traffic alone does not create a WAVE user record.
+**Why is `stats/users` empty when `status` shows active sessions?** Process totals include sessions without an account. The ledger and traffic reports count only sessions mapped to an account at admission, grouped by `(period, account_id, device_id, inbound_tag, user)`. Gateway traffic alone does not create a tauWAVE user record.
 
 - **Durability.** The node persists one outstanding batch before sending it. An empty, invalid or mismatched receipt leaves that batch pending across restarts. New increments wait until the matching receipt is durable. No delta means no request.
 - **Periods.** Set a larger `billing_period` and restart to start a new period. The number never advances with the calendar. Reusing the current value restores usage. Moving backwards or returning to zero fails startup. Prior rows remain available through `GET /api/v1/stats/users?period=202611&offset=0`. [Period changes](../CONTROL.md#切换账期)
@@ -115,7 +115,7 @@ With delegation, startup requires a usable cached policy or a valid online repla
 
 ## Offline commands
 
-**Stop the owning process first.** Back up the ledger, adjacent lock file, keys and configuration. Commands require exclusive access. Keep the lock file in place. Use the matching process and configuration, `tauedge` for EDGE or `tauwave` for WAVE. Command-line archive paths are relative to the working directory.
+**Stop the owning process first.** Back up the ledger, adjacent lock file, keys and configuration. Commands require exclusive access. Keep the lock file in place. Use the matching process and configuration, `tauedge` for tauEDGE or `tauwave` for tauWAVE. Command-line archive paths are relative to the working directory.
 
 These are **separate command examples**. Substitute real paths and a settled historical period. For a read-only lookup, use `stats/users`.
 

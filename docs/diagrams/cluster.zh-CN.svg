@@ -35,7 +35,7 @@
 <text x="500.0" y="39.0" class="b m">cluster watch</text>
 <text x="500.0" y="59.0" class="s m">同步代理</text>
 <rect x="677" y="16" width="150" height="56" rx="6" class="box"/>
-<text x="752.0" y="39.0" class="b m">tauedge run</text>
+<text x="752.0" y="39.0" class="b m">tauEDGE</text>
 <text x="752.0" y="59.0" class="s m">网关</text>
 <path d="M500 72V440" class="life"/>
 <path d="M752 72V440" class="life"/>

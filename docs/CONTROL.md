@@ -1,6 +1,6 @@
 # 节点策略与用量上报
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/operations.zh-CN.md) / [Reference](reference/operations.md)
+[文档目录](README.zh-CN.md) · [字段参考](reference/operations.zh-CN.md)
 
 **Backend and accounting**　Give each process its own node identity, signing key and ledger. Select the settings managed by the backend and choose a single accounting point for each traffic path. See the [backend contract](../api/openapi.yaml).
 
@@ -15,7 +15,7 @@
 | 注册与上报 | 配置账本，设置 `backend.enabled = true` 和 `managed = []` | 保留本地策略，发送注册、心跳和用量 |
 | 后端托管 | 启用上报，在 `managed` 列出托管段 | 启动前取得可用策略，运行中定期同步 |
 
-每个进程使用独立的 `node.id`、签名密钥、账本与锁文件。在同一台主机运行时，也要分别登记节点。网关只能上报自己处理的会话，代理用户的认证和配额在 WAVE 执行。统计同一条经网关转发的业务流时，请先选定计量位置，避免把两个进程的流量重复相加。委托策略不会授予[本机管理权限](NODE_ACCESS.md)。
+每个进程使用独立的 `node.id`、签名密钥、账本与锁文件。在同一台主机运行时，也要分别登记节点。网关只能上报自己处理的会话，代理用户的认证和配额在 tauWAVE 执行。统计同一条经网关转发的业务流时，请先选定计量位置，避免把两个进程的流量重复相加。委托策略不会授予[本机管理权限](NODE_ACCESS.md)。
 
 ## 配置一个托管的 SOCKS 入口
 
@@ -162,7 +162,7 @@ tauwave run -c node.toml
 
 ### 离线归档并移除旧账期
 
-本节及后面的恢复、迁移命令沿用上面的 WAVE 节点。处理 EDGE 网关的账本时，使用 `tauedge` 和网关自己的配置、账本及归档路径。不要跨进程复用账本文件。
+本节及后面的恢复、迁移命令沿用上面的 tauWAVE 节点。处理 tauEDGE 网关的账本时，使用 `tauedge` 和网关自己的配置、账本及归档路径。不要跨进程复用账本文件。
 
 **归档命令会从原账本移除指定旧账期的全部记录。** 只想查看历史数据时，请使用上面的管理接口。归档前先确认节点已成功切换到后续账期，再正常停机并备份账本。仅修改配置文件里的账期编号不会使当前账期变得可归档。
 

@@ -2,7 +2,7 @@
 
 [简体中文](README.zh-CN.md) · [Technical reference](../docs/reference/README.md) · [Architecture](../docs/ARCHITECTURE.md)
 
-The default `tauedge` executable builds from this repository. This directory contains gateway validation, listeners, node adapters and tests. The rest of the host is under [gateway/](../gateway/README.md). Its runtime was extracted from WAVE and is maintained here. Updating a WAVE checkout does not change the running gateway.
+The default `tauedge` executable builds from this repository. This directory contains gateway validation, listeners, node adapters and tests. The rest of the host is under [gateway/](../gateway/README.md). Its runtime was extracted from tauWAVE and is maintained here. Updating a tauWAVE checkout does not change the running gateway.
 
 ## Trace a request in the source
 
@@ -19,4 +19,4 @@ The default `tauedge` executable builds from this repository. This directory con
 
 [The build definition](xmake.lua) lists the suites compiled into `tauedge_core_tests`. Start with [gateway profile](tests/gateway_profile_tests.cpp), [publishing reloads](tests/publishing_reload_tests.cpp) and [capacity](tests/gateway_capacity_tests.cpp). Verify process boundaries with [shared ports](../scripts/e2e_site_gateway.py), [cluster](../scripts/e2e_cluster.py) and [mesh](../scripts/e2e_mesh.py).
 
-[Archived combined runtime notes](legacy.md) cover historical builds. Use the [current component guide](../docs/COMPONENTS.md) for separate WAVE proxy/VPN and PORT tunnel processes.
+[Archived combined runtime notes](legacy.md) cover historical builds. Use the [current component guide](../docs/COMPONENTS.md) for separate tauWAVE proxy/VPN and tauPORT tunnel processes.

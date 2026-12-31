@@ -1,6 +1,6 @@
 # 会话路由和 DNS
 
-[English](routing.md) · [技术参考](README.zh-CN.md) · [文档索引](../README.md) · [项目首页](../../README.zh-CN.md)
+[English](routing.md) · [技术参考](README.zh-CN.md) · [文档目录](../README.zh-CN.md) · [项目首页](../../README.zh-CN.md)
 
 入口先决定**去哪儿**，例如返回本地文件或访问 `localhost:8080`。需要连接后端时，会话路由再决定**从哪个出口去**。网关直接返回文件时，不会建立回源连接。
 

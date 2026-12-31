@@ -1,8 +1,8 @@
 # 多节点站点分发
 
-[文档索引 / Docs](README.md)　·　[中文教程](tutorial/README.zh-CN.md)　·　[English tutorial](tutorial/README.md)　·　[字段参考](reference/web.zh-CN.md) / [Reference](reference/web.md)
+[文档目录](README.zh-CN.md) · [字段参考](reference/web.zh-CN.md)
 
-**Multi-site delivery**　Use direct TLS when the edge can reach the origin. When only the origin can initiate a connection, use the [three-site example](../examples/distribution/) with two PORT servers and a single PORT client.
+**Multi-site delivery**　Use direct TLS when the edge can reach the origin. When only the origin can initiate a connection, use the [three-site example](../examples/distribution/) with two tauPORT servers and a single tauPORT client.
 
 [Direct TLS](#节点直连) · [Three sites](#一个源站两个边缘站点) · [Local exercise](#在本机运行) · [Failover](#一个边缘节点接入主备源站) · [Directory](#节点目录与灰度切换) · [Signed updates](#签名目录与自动选源) · [Verification](#自动验证) · [Separate hosts](#分机部署)
 
@@ -92,7 +92,7 @@ done
 
 ## 节点目录与灰度切换
 
-可选的站点目录由 PORT 双方维护。例如，在 `east-server.toml` 的 `[[tunnel]]` 下追加下列字段。
+可选的站点目录由 tauPORT 双方维护。例如，在 `east-server.toml` 的 `[[tunnel]]` 下追加下列字段。
 
 ```toml
 directory = { peer="origin", account="team", site="catalog", lease_seconds=15 }
@@ -104,20 +104,20 @@ directory = { peer="origin", account="team", site="catalog", lease_seconds=15 }
 directory = { peer="east", account="team", site="catalog", lease_seconds=15, revision=1, site_version=1, objects=[{path="/shared/catalog.txt", version=1}] }
 ```
 
-两端的 `peer` 分别指向对方 PORT 配置里的 `node.id`。服务标签、账号、站点及令牌也必须匹配。启用后，控制连接定期续租。断开、租约到期或明确撤回时，服务端停止给该发布者分配新请求。发布方每次修改快照都要递增 `revision`，并发送完整版本列表。撤回时设 `withdrawn=true`，恢复时再次递增版本并取消撤回。服务端在进程内保留版本记录，拒绝较旧或有冲突的快照。
+两端的 `peer` 分别指向对方 tauPORT 配置里的 `node.id`。服务标签、账号、站点及令牌也必须匹配。启用后，控制连接定期续租。断开、租约到期或明确撤回时，服务端停止给该发布者分配新请求。发布方每次修改快照都要递增 `revision`，并发送完整版本列表。撤回时设 `withdrawn=true`，恢复时再次递增版本并取消撤回。服务端在进程内保留版本记录，拒绝较旧或有冲突的快照。
 
-**使用固定目标时，PORT 的目录版本不会自动使 EDGE 的缓存失效。** 需要灰度发布时，先让一个边缘节点切换回源目标，验证内容和[站点指标](MANAGEMENT.md#站点与源站指标)后再逐站切换。对同一地址上更新的公开文件，建议将内容版本写入文件名。每次都要检查发布权限的资源应关闭共享缓存。站点授权与 [VNet 设备授权](NETWORKS.md#按在线设备更新路由)分别管理。
+**使用固定目标时，tauPORT 的目录版本不会自动使 tauEDGE 的缓存失效。** 需要灰度发布时，先让一个边缘节点切换回源目标，验证内容和[站点指标](MANAGEMENT.md#站点与源站指标)后再逐站切换。对同一地址上更新的公开文件，建议将内容版本写入文件名。每次都要检查发布权限的资源应关闭共享缓存。站点授权与 [VNet 设备授权](https://github.com/tauCloud/tauWAVE/blob/main/docs/NETWORKS.zh-CN.md#按在线设备更新路由)分别管理。
 
 ## 签名目录与自动选源
 
-EDGE Alpha 5 和 PORT Alpha 3 支持在同一台主机上交接站点状态。保留上文两端配对的 `directory`，在 east 的 PORT 服务端 `[[tunnel]]` 里增加两个字段。输出目录要预先建立，仅允许 PORT 写入。准备独立、随机的 32 至 128 字节单行密钥，禁止复用隧道令牌。密钥和快照都要放在站点目录外。
+tauEDGE Alpha 5 和 tauPORT Alpha 3 支持在同一台主机上交接站点状态。保留上文两端配对的 `directory`，在 east 的 tauPORT 服务端 `[[tunnel]]` 里增加两个字段。输出目录要预先建立，仅允许 tauPORT 写入。准备独立、随机的 32 至 128 字节单行密钥，禁止复用隧道令牌。密钥和快照都要放在站点目录外。
 
 ```toml
 export_file = "run/east-catalog.state"
 export_key_file = "keys/east-catalog.key"
 ```
 
-将 east 网关的整条 `[[inbound.routes]]` 替换为下列配置。两个进程中的相对路径分别以配置文件所在目录为准，最终必须指向相同文件。快照由 PORT 创建，启动 EDGE 时可以还不存在。密钥必须已经可读。
+将 east 网关的整条 `[[inbound.routes]]` 替换为下列配置。两个进程中的相对路径分别以配置文件所在目录为准，最终必须指向相同文件。快照由 tauPORT 创建，启动 tauEDGE 时可以还不存在。密钥必须已经可读。
 
 ```toml
 [[inbound.routes]]
@@ -135,16 +135,16 @@ file = "run/east-catalog.state"
 key_file = "keys/east-catalog.key"
 ```
 
-- 每条路由可列出 1 至 16 个同账号、同站点的来源。更多来源分别配置独立的隧道标签、授权、回环端口、快照和密钥。快照中的 `node` 指 PORT 服务端，`peer` 指发布端。网关仅向本地配置的固定回环目标直连，禁止动态改写目的地。
-- PORT 约每 200 毫秒采样，变化时更新，空闲时约每秒续签。EDGE 按需读取，每个监听器针对同一来源最多每 25 毫秒读一次。超过 2.5 秒、身份不符、签名错误、离线或没有空闲工作连接的来源退出选源。没有可用来源时返回 503，已发送的请求不会自动重试。
-- 候选按 `priority` 从小到大排序，同优先级先选与 EDGE 的 `node.region` 匹配的来源，再比较负载、并发占用、带宽和延迟。连续三次回源失败开始短暂冷却。并发计数和观测延迟按监听器维护。多个独立网关之间没有全局配额。
+- 每条路由可列出 1 至 16 个同账号、同站点的来源。更多来源分别配置独立的隧道标签、授权、回环端口、快照和密钥。快照中的 `node` 指 tauPORT 服务端，`peer` 指发布端。网关仅向本地配置的固定回环目标直连，禁止动态改写目的地。
+- tauPORT 约每 200 毫秒采样，变化时更新，空闲时约每秒续签。tauEDGE 按需读取，每个监听器针对同一来源最多每 25 毫秒读一次。超过 2.5 秒、身份不符、签名错误、离线或没有空闲工作连接的来源退出选源。没有可用来源时返回 503，已发送的请求不会自动重试。
+- 候选按 `priority` 从小到大排序，同优先级先选与 tauEDGE 的 `node.region` 匹配的来源，再比较负载、并发占用、带宽和延迟。连续三次回源失败开始短暂冷却。并发计数和观测延迟按监听器维护。多个独立网关之间没有全局配额。
 - 每个请求先选源并检查路由授权，再查缓存。更新对象时同时递增 `revision` 和对象的 `version`，保留同站点版本下其他对象的记录。整站刷新时递增 `revision` 与 `site_version`。授权变化、重启、版本更新及过期均有独立处理，已失效版本不再命中。版本记录保存在进程内，尚未跨重启持久化。
 
 至少验证一次源站断线、整站和单个对象更新、错误密钥、撤回及回滚。密钥持有者也能签名，需隔离进程权限并保护回环端口。详见[节点授权](NODE_ACCESS.md)。
 
 ## 自动验证
 
-以下测试在 POSIX 环境中运行，使用临时回环端口和令牌。第一项验证双站认证、断源缓存、独立过期和恢复。第二项启动三个网关、三个 PORT 服务端和两个发布端，验证账号与站点隔离、租约到期、版本回退拒绝、手动切换和缓存隔离。第三项覆盖签名绑定、状态过期、健康切换、版本变更及撤回。
+以下测试在 POSIX 环境中运行，使用临时回环端口和令牌。第一项验证双站认证、断源缓存、独立过期和恢复。第二项启动三个网关、三个 tauPORT 服务端和两个发布端，验证账号与站点隔离、租约到期、版本回退拒绝、手动切换和缓存隔离。第三项覆盖签名绑定、状态过期、健康切换、版本变更及撤回。
 
 ```sh
 python3 -I -B scripts/e2e_distribution.py "$(command -v tauedge)" --server "$(command -v tauport-server)" --client "$(command -v tauport-client)"
@@ -155,6 +155,6 @@ python3 -I -B scripts/e2e_signed_directory.py "$(command -v tauedge)" --server "
 ## 分机部署
 
 - 只为边缘站点开放必要的访客端口，按[网站发布文档](WEB.zh-CN.md)启用 HTTPS。通过 DNS 或现有负载均衡器选择边缘站点。各节点不会自动发现其他站点。目录快照只发送给配置过的直接对端。需立即更新的静态资源可在文件名中加入内容版本。
-- 为每个边缘节点部署自己的证书和私钥。源站的每条连接填写可达的数字 IP、对应证书的 `server_name` 和受信的 CA。源站验证边缘节点证书，边缘节点验证服务标签对应的令牌证明。每条链路单独生成并安全分发令牌，参见[反向隧道](TUNNEL.md#分机部署)。节点的 `id` 只用于标识，不能授予访问权限。
+- 为每个边缘节点部署自己的证书和私钥。源站的每条连接填写可达的数字 IP、对应证书的 `server_name` 和受信的 CA。源站验证边缘节点证书，边缘节点验证服务标签对应的令牌证明。每条链路单独生成并安全分发令牌，参见[反向隧道](https://github.com/tauCloud/tauPORT/blob/main/docs/TUNNEL.zh-CN.md#分机部署)。节点的 `id` 只用于标识，不能授予访问权限。
 - 避免把管理 API、敏感目录或需要用户鉴权的业务放到共享监听器。已授权的边缘节点能访问对应的整个源站监听器。访客不需要隧道令牌，本机进程还可以直接访问回环端口。分离不同信任域的监听器和令牌，并隔离不受信任的本机进程。
 - 撤销或轮换隧道令牌只改变回源权限。已发布的公开对象可能仍留在边缘或浏览器缓存中。对于必须按请求检查权限的数据，禁用共享缓存。

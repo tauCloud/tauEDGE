@@ -19,7 +19,7 @@ provides the optional tunnel service. See [build profiles](../docs/COMPONENTS.md
 | `config` | `tauedge.toml` read and written with glaze, `validate()`, which reports every problem with its TOML path, conf.d drop-ins, `diff()` and `config_source` (snapshots, `reload()`, file watch, subscriptions). |
 | `route` | sing-box-style routing: rule fields and matchers (`rule.hpp`: domain/suffix/keyword/regex sets, CIDR sets, ports, logical and/or, invert), protocol sniffing (`sniff.hpp`: TLS and QUIC SNI, HTTP Host, DNS), the `router` session handler (`router.hpp`: sniff, match, then route/reject/hijack-dns through outbounds looked up by tag) and the DNS client (`dns_client.hpp`: servers with detours, rules with route/reject, strategies, TTL cache, coalescing). `core` sees the DNS client only as `core/resolver.hpp`. |
 | `services/gateway` | TCP/UDP forwarding, upstream selection and probing, TLS passthrough, HTTP and HTTPS service publishing. |
-| `services/tunnel` | Native authenticated TLS pools and [frp v1](../docs/FRP.md) with optional yamux over TLS. |
+| `services/tunnel` | Native authenticated TLS pools and [frp v1](https://github.com/tauCloud/tauPORT/blob/main/docs/FRP.zh-CN.md) with optional yamux over TLS. |
 | `services/vpn` | WireGuard responder and an IKEv2 PSK responder prototype with ESP forwarding. |
 | `services/vnet` | Per-account IPv4 and IPv6 forwarding, persistent address leases, source checks and device allowlists. |
 | `backend` | Outbound REST client, encrypted policy cache and durable usage ledger with offline archive and restore. |
@@ -39,8 +39,8 @@ connections on `127.0.0.1:18080` to `127.0.0.1:8080`. The second forwards UDP da
 | `gateway` | `tcp`, `udp`, `reverse_proxy` and `tls_passthrough` listeners |
 | `proxy` | `mixed`, `socks`, `http`, `anytls`, `vless`, `hysteria2` inbounds and supported proxy outbounds |
 | `tun` | The TUN client, including the embedded SDK |
-| `tunnel` | [Reverse TCP and UDP tunnels](../docs/TUNNEL.md) configured by `[[tunnel]]` in the full CLI |
-| `vpn` and `vnet` | [WireGuard](../docs/WIREGUARD.md) via `[wireguard]` or the [IKEv2 prototype](../docs/IPSEC.md) via `[ikev2]` in the full CLI |
+| `tunnel` | [Reverse TCP and UDP tunnels](https://github.com/tauCloud/tauPORT/blob/main/docs/TUNNEL.zh-CN.md) configured by `[[tunnel]]` in the full CLI |
+| `vpn` and `vnet` | [WireGuard](https://github.com/tauCloud/tauWAVE/blob/main/docs/WIREGUARD.zh-CN.md) via `[wireguard]` or the [IKEv2 prototype](https://github.com/tauCloud/tauWAVE/blob/main/docs/IPSEC.zh-CN.md) via `[ikev2]` in the full CLI |
 
 The list limits which services a configuration may use. It opens no ports on its own. A gateway routing to
 a proxy needs both services. `direct`, `block`, `selector` and `urltest` are shared. Without the list, the CLI
@@ -101,7 +101,7 @@ or TUN. If every member is down, new connections close and new UDP mappings are 
 
 ### Reverse tunnels
 
-Each [`[[tunnel]]`](../docs/TUNNEL.md) has a fixed tag, a TCP endpoint and a loopback `local` address.
+Each [`[[tunnel]]`](https://github.com/tauCloud/tauPORT/blob/main/docs/TUNNEL.zh-CN.md) has a fixed tag, a TCP endpoint and a loopback `local` address.
 With the default protocol the client registers a pool of TLS 1.3 connections with its own service token. A server endpoint accepts
 up to 32 configured tags on one certificate. Each tag has an independent token and local handoff. Clients
 cannot choose a public port or register a service outside that list.
@@ -113,7 +113,7 @@ The server's loopback port is accessible to local processes. A UDP source port c
 previous mapping is still active. Authenticate visitors separately at the application or network boundary.
 Reloading a changed certificate or token revokes the old work connections and active sessions.
 
-With [`protocol = "frp"`](../docs/FRP.md), each service uses a dedicated TLS endpoint and on-demand
+With [`protocol = "frp"`](https://github.com/tauCloud/tauPORT/blob/main/docs/FRP.zh-CN.md), each service uses a dedicated TLS endpoint and on-demand
 work connections. TCP and UDP clients specify a fixed `remote_port`. HTTP and HTTPS use one `domain`
 and require matching Gateway routes for Host or SNI on a tauEDGE server. Enable token authentication
 for heartbeats and new work connections. Set `tcp_mux = true` to match the official frp default and
@@ -122,7 +122,7 @@ set `transport.tcpMux = false` on the official peer. Both modes work with frpc a
 
 ### WireGuard and account networks
 
-The [WireGuard responder](../docs/WIREGUARD.md) serves a static peer list on a dedicated UDP socket.
+The [WireGuard responder](https://github.com/tauCloud/tauWAVE/blob/main/docs/WIREGUARD.zh-CN.md) serves a static peer list on a dedicated UDP socket.
 The inner MTU defaults to 1420 bytes and also bounds outbound padding.
 Configure both `vpn` and `vnet` when listing services. Each public key identifies a device. Specify its
 IPv4 or IPv6 addresses directly or use `auto_address = true` with `[vnet]` pools. Inspect assignments
@@ -132,7 +132,7 @@ An omitted `allow` permits direct device addresses only. Subnet traffic requires
 An empty list denies all outgoing traffic.
 Both directions must be allowed for request and reply traffic.
 
-To preserve automatic assignments across membership changes, configure [`vnet.lease_file`](../docs/WIREGUARD.md#离线维护地址租约).
+To preserve automatic assignments across membership changes, configure [`vnet.lease_file`](https://github.com/tauCloud/tauWAVE/blob/main/docs/WIREGUARD.zh-CN.md#离线维护地址租约).
 With the node stopped, run `tauedge leases -c node.toml --init` once. After adding or removing devices,
 run `tauedge leases -c node.toml` offline. Refresh preserves addresses for remaining account and device
 pairs. Startup, checks and reloads only read the lease file.
@@ -144,7 +144,7 @@ traffic reports and connection cancellation do not cover WireGuard peers. No sys
 
 ### IKEv2 PSK prototype
 
-The full CLI can also run an [IKEv2 responder](../docs/IPSEC.md) on a single UDP NAT-T port. Enable
+The full CLI can also run an [IKEv2 responder](https://github.com/tauCloud/tauWAVE/blob/main/docs/IPSEC.zh-CN.md) on a single UDP NAT-T port. Enable
 `vpn` and `vnet`, then configure `[ikev2]` and reciprocal `[[ikev2.peers]]` entries as in the
 [two-device example](../examples/ikev2.toml). Each device needs its own identity, PSK file and fixed
 host address. ESP forwarding is limited to the configured partner in the same account and address family.
@@ -192,7 +192,7 @@ device is running requires a restart. TUN device settings, node identity and rol
 next start. Enabling or changing persistent accounting and its backend requires a restart. With accounting
 active, a reload changing these settings or the node ID is rejected as a whole. Management key contents
 can rotate on reload. Changes to the management listener or key paths require a restart.
-WireGuard supports [key rotation](../docs/WIREGUARD.md#轮换密钥)
+WireGuard supports [key rotation](https://github.com/tauCloud/tauWAVE/blob/main/docs/WIREGUARD.zh-CN.md#轮换密钥)
 on reload. Only peers whose keys changed lose their sessions. Changes to the WireGuard listener, MTU,
 device list, peer order, addresses, subnets, pools or access rules require a restart.
 Idle generations drain their probes, DNS requests and connection pools. The node
@@ -400,7 +400,7 @@ named interface.
   per-tag registration and frp rotation. [frp interoperability](../scripts/e2e_frp.py) takes an additional
   path to a directory containing frpc and frps. Add `--keepalive` to run the separate 95-second idle test.
 - [WireGuard interoperability](../scripts/wireguard-interop/wireguard_test.go) uses wireguard-go clients and
-  in-memory TUN devices. See the [WireGuard guide](../docs/WIREGUARD.md) for lease and key rotation tests.
+  in-memory TUN devices. See the [WireGuard guide](https://github.com/tauCloud/tauWAVE/blob/main/docs/WIREGUARD.zh-CN.md) for lease and key rotation tests.
 - [IKEv2 loopback tests](../scripts/ikev2-interop/main.go) use two independent Go test initiators to
   exercise PSK authentication, bidirectional ESP forwarding, replay rejection and session cleanup.
 - `scripts/e2e_proxy.sh` (Linux, macOS) and `scripts/e2e_proxy.ps1` (Windows) run `tauedge run` as a local proxy

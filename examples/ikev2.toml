@@ -1,4 +1,4 @@
-# Loopback only. These public demo PSKs must be replaced before deployment. See docs/IPSEC.md.
+# Loopback only. These public demo PSKs must be replaced before deployment. See docs/IPSEC.zh-CN.md in tauWAVE.
 [node]
 id = "ike-demo"
 services = ["vpn", "vnet"]

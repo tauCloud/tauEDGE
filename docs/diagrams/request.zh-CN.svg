@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="860" height="400" viewBox="0 0 860 400" role="img" aria-labelledby="t d">
 <title id="t">一个网站，两个监听器</title>
-<desc id="d">TCP 和 UDP 监听器各自配置路由。文件由 EDGE 直接读取，API 请求转给后端。</desc>
+<desc id="d">TCP 和 UDP 监听器各自配置路由。文件由 tauEDGE 直接读取，API 请求转给后端。</desc>
 <style>
   text { font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; font-size: 15px; fill: #1f2328 }
   .b { font-weight: 600 } .s { font-size: 13.5px; fill: #59636e } .r { fill: #c4320a } .m { text-anchor: middle } .e { text-anchor: end }
@@ -23,7 +23,7 @@
 <text x="81.0" y="191.0" class="b m">浏览器</text>
 <text x="81.0" y="211.0" class="s m">或 curl</text>
 <rect x="236" y="16" width="380" height="324" rx="10" class="zone"/>
-<text x="250" y="40" class="b">tauedge</text>
+<text x="250" y="40" class="b">tauEDGE</text>
 <text x="602" y="40" class="s e">一个进程</text>
 <rect x="254" y="52" width="344" height="128" rx="6" class="box"/>
 <text x="270" y="78" class="b">TCP 18443</text>
