@@ -44,6 +44,6 @@ Open [the local page](http://127.0.0.1:18080/). The form works immediately. [Sta
 
 Keep test credentials on loopback. Replace them for deployment and check both address families when using wildcard listeners.
 
-**Development branch** · [Beta 1 candidate](docs/releases/beta1-candidate.md) · [Installation and rollback](docs/DEPLOY.md) · [Validation](docs/QUALIFICATION.md) · [Releases](RELEASE_NOTES.md) · [Roadmap](docs/PLAN.md)
+**0.1.0 Beta 1** · [Known issues](RELEASE_NOTES.md#known-issues) · [Installation and rollback](docs/DEPLOY.md) · [Validation](docs/QUALIFICATION.md) · [Releases](RELEASE_NOTES.md) · [Roadmap](docs/PLAN.md)
 
 [AGPL-3.0](LICENSE) · Commercial licensing available. See [component licenses](LICENSING.md) and [contributing](CONTRIBUTING.md).

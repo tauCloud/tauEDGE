@@ -44,6 +44,6 @@ tauedge run -c examples/tutorial/shop.toml
 
 测试凭据只在本机回环使用。部署前换成自己的凭据，监听通配地址时检查 IPv4 和 IPv6 两套访问规则。
 
-**开发分支** · [Beta 1 候选](docs/releases/beta1-candidate.md) · [安装与回退](docs/DEPLOY.md) · [验收范围](docs/QUALIFICATION.md) · [版本说明](RELEASE_NOTES.md) · [路线图](docs/PLAN.md)
+**0.1.0 Beta 1** · [已知问题](RELEASE_NOTES.md#已知问题) · [安装与回退](docs/DEPLOY.md) · [验收范围](docs/QUALIFICATION.md) · [版本说明](RELEASE_NOTES.md) · [路线图](docs/PLAN.md)
 
 [AGPL-3.0](LICENSE) · 可向著作权人另行申请商业许可。参见[组件许可](LICENSING.md)和[贡献指南](CONTRIBUTING.md)。

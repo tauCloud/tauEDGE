@@ -75,4 +75,4 @@ Start with [what EDGE can do](tutorial/README.md), or use the [technical referen
 
 - [运行时与测试 / Runtime and tests](../edge/README.md) · [网关源码 / Gateway sources](../gateway/README.md) · [贡献 / Contributing](../CONTRIBUTING.md)
 - [验收方法 / Qualification](QUALIFICATION.md) · [历史压测 / Benchmarks](benchmarks/) · [实现审查 / Review](REVIEW.md)
-- [路线图 / Roadmap](PLAN.md) · [Beta 1 candidate](releases/beta1-candidate.md) · [版本记录 / Release notes](../RELEASE_NOTES.md) · [许可 / Licensing](../LICENSING.md)
+- [路线图 / Roadmap](PLAN.md) · [Beta 1 验收 / Validation](releases/beta1-candidate.md) · [版本记录 / Release notes](../RELEASE_NOTES.md) · [许可 / Licensing](../LICENSING.md)

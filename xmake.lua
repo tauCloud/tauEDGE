@@ -2,7 +2,7 @@
 -- Layout: deps/src/ pins upstream tauCloud components with their own licenses;
 -- edge/ holds tauEDGE-only logic (tauedge_core); apps/ holds the executables.
 set_project("tauedge")
-local edge_version = "0.1.0-alpha.5"
+local edge_version = "0.1.0-beta.1"
 set_version(edge_version)
 add_defines('TAU_HOST_VERSION="' .. edge_version .. '"')
 set_xmakever("3.0.0")

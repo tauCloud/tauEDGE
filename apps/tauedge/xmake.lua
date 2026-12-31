@@ -2,7 +2,7 @@ target("tauedge")
     set_kind("binary")
     add_files("*.cpp")
     add_deps("tau_node_cli")
-    add_tests("version", {runargs = "--version", plain = true, pass_outputs = "tauedge 0.1.0-alpha.5\n"})
+    add_tests("version", {runargs = "--version", plain = true, pass_outputs = "tauedge 0.1.0-beta.1\n"})
     local examples = {"gateway", "gateway-pool", "gateway-web", "gateway-site", "gateway-tunnel", "gateway-tunnel-udp", "site-and-gateway"}
     if has_config("tide") then
         table.insert(examples, "gateway-anytls")
